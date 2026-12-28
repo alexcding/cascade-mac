@@ -1807,7 +1807,7 @@ public final class AppViewModel {
         createdSession(session)
     }
 
-    /// Sidebar right-click Fork Session, and the chat's fork button: a new session, named after
+    /// Sidebar right-click Fork: a new session, named after
     /// this one with the next number, whose agent carries this one's conversation on in a copy of
     /// its worktree. The backend makes the worktree and the record; the fork opens like any new one.
     func forkSession(_ id: String) {

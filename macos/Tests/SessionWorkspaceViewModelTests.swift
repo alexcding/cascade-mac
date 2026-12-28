@@ -7,6 +7,12 @@ import Testing
     var state = SessionWorkspaceState()
     var tabShell: TerminalSession?
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { tabShell }
+    var pins: [String] = []
+    var renames: [String] = []
+    var suggestion: () async throws -> String = { throw SessionNameUnavailable() }
+    func toggleWorkspacePin(_ session: String) { pins.append(session) }
+    func renameWorkspaceSession(_ session: String, to name: String) { renames.append("\(session)=\(name)") }
+    func suggestWorkspaceName(_ session: String) async throws -> String { try await suggestion() }
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
@@ -32,6 +38,54 @@ import Testing
     func buildDestination(runtime: BuildWorkspaceViewModel) -> BuildDestinationViewModel {
         native.buildDestination(runtime: runtime)
     }
+}
+
+/// The title menu's Pin and Auto Rename: the agent's name is saved, but never over one typed meanwhile.
+@MainActor @Test func theTitleMenuPinsAndNamesItsSession() async {
+    let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.togglePin(); await model.autoRename()
+    #expect(service.pins.isEmpty && service.renames.isEmpty && model.namingError == nil, "no session, nothing to name")
+    service.state.session = WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/s", title: "",
+                                             branch: "s", url: "", createdAt: nil)
+    model.togglePin()
+    #expect(service.pins == ["s"])
+    await model.autoRename()
+    #expect(service.renames.isEmpty && model.namingError != nil && !model.naming)
+    model.run()
+    #expect(model.namingError == nil, "a Run has the title to itself")
+    service.suggestion = { "Better name" }
+    await model.autoRename()
+    #expect(service.renames == ["s=Better name"] && model.namingError == nil && !model.naming)
+    service.suggestion = { service.state.session?.name = "Typed"; return "Late name" }
+    await model.autoRename()
+    #expect(service.renames == ["s=Better name"], "a name typed while the agent thought stays")
+}
+
+/// The chat's glass menu: there only beside the conversation, and what it opens comes in the pane, once.
+@MainActor @Test func theQuickMenuOpensChangesInThePane() {
+    #expect(!SessionQuickMenu.fits(1200) && SessionQuickMenu.fits(1280))
+    let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
+    func session(_ url: String) -> WorkspaceSession {
+        WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/s", title: "", branch: "s", url: url, createdAt: nil)
+    }
+    service.state.session = session("session:s")
+    service.state.connected = true; service.state.canPresent = true
+    model.setActive(true)
+    #expect(model.pullRequestNumber == nil)
+    context.setPane(.off)
+    model.openChanges()
+    #expect(service.actions.last == .operation(.changes))
+    let asked = service.actions.count
+    context.setPane(.diff)
+    model.openChanges()
+    #expect(service.actions.count == asked && context.pane == .diff, "Changes on screen stays")
+    service.state.session = session("https://github.com/o/r/pull/482")
+    #expect(model.pullRequestNumber == "#482")
+    service.state.session = session("https://x.atlassian.net/browse/PROJ-1")
+    #expect(model.pullRequestNumber == nil, "a ticket is no pull request")
 }
 
 /// The toolbar's toggle shows and hides the pane as it was; Diff's tab opens through the app,
@@ -455,4 +509,11 @@ import Testing
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["build-title"])
     service.state.project?.ide = "vscode"
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["title"])
+    // Its project's name goes before its own, but never twice, nor where there is no session.
+    service.state.title = "Title"
+    #expect(model.projectName == "Project")
+    service.state.title = "Project"
+    #expect(model.projectName == nil)
+    service.state.title = "Title"; service.state.session = nil
+    #expect(model.projectName == nil)
 }

@@ -34,7 +34,6 @@ import Testing
     var threadSinces: [String?] = []
     /// What a first read answers instead: the end of a long conversation.
     var threadEnd: JSONValue?
-    var forks = 0
     /// The session's worktree.
     var cwd = "/work"
     /// Its own: what is left in the box is kept under it for the next time.
@@ -89,7 +88,6 @@ import Testing
                           },
                           files: { _, _ in ["entries": [["path": "src/a.swift", "kind": "file"]]] }),
             showTerminal: { self.terminalShown += 1 },
-            fork: { self.forks += 1 },
             stage: { _ in self.staged += 1; return "/tmp/My\\ Shot.png" })
     }
 }
@@ -756,33 +754,6 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     fixture.watcher?.show(asked)
     try await chat.decide(asked, "acceptForSession")
     #expect(fixture.answers.last! == ("p6", "pass") && fixture.terminalShown == 2)
-}
-
-/// Fork Session carries the whole conversation on, so the chat offers it (under its
-/// composer) once the agent has answered, and not before.
-@MainActor @Test func theChatOffersForkOnceTheAgentHasAnswered() async throws {
-    let fixture = ChatFixture(), chat = fixture.model()
-    chat.fork()
-    #expect(!chat.canFork && fixture.forks == 0, "Nothing to carry on yet")
-    let question = try JSONDecoder().decode([TranscriptTurn].self, from: Data("""
-        [{"id":"u1","role":"user","blocks":[{"type":"text","text":"one"}]}]
-        """.utf8))
-    fixture.transcript = AgentTranscript(revision: "r1", turns: question, hooks: "installed")
-    await chat.refresh()
-    chat.fork()
-    #expect(!chat.canFork && fixture.forks == 0, "A question alone is not a conversation to fork")
-    let answered = try JSONDecoder().decode([TranscriptTurn].self, from: Data("""
-        [{"id":"u1","role":"user","blocks":[{"type":"text","text":"one"}]},
-         {"id":"a1","role":"assistant","blocks":[{"type":"text","text":"first"}]}]
-        """.utf8))
-    fixture.transcript = AgentTranscript(revision: "r2", turns: answered, hooks: "installed")
-    await chat.refresh()
-    #expect(chat.canFork)
-    chat.fork()
-    #expect(fixture.forks == 1)
-    chat.retire()
-    chat.fork()
-    #expect(fixture.forks == 1, "A retired chat forks nothing")
 }
 
 @MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {

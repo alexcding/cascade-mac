@@ -25,9 +25,6 @@ struct ChatPageComposerView: View {
         var tokens: Int?
         var window: Int?
         var percent: Double?
-        /// Fork Session; none for another Mac's.
-        var fork: (() -> Void)?
-        var canFork = false
         /// The model panel, handed what closes it; none where the model is only named.
         var panel: ((_ close: @escaping () -> Void) -> AnyView)?
     }
@@ -57,7 +54,7 @@ struct ChatPageComposerView: View {
             addButton
         } chips: {
             if !composer.dictation.active {
-                if let terminal { fork(terminal) } else { permission }
+                if terminal == nil { permission }
                 if let mode = composer.mode { modeChip(mode) }
             }
         } agent: {
@@ -201,16 +198,6 @@ struct ChatPageComposerView: View {
     private func modeChip(_ mode: ChatPageComposer.Mode) -> some View {
         Button { composer.leaveMode() } label: { ComposerChip(symbol: Self.symbol(mode: mode.id), title: mode.label, active: true) }
             .buttonStyle(.plain).help(mode.help).accessibilityIdentifier("chat-composer-mode")
-    }
-
-    @ViewBuilder private func fork(_ terminal: Terminal) -> some View {
-        if let fork = terminal.fork {
-            Button(action: fork) { ComposerChip(symbol: "arrow.triangle.branch", title: String(localized: "Fork Session"), interactive: terminal.canFork) }
-                .buttonStyle(.plain)
-                .disabled(!terminal.canFork).opacity(terminal.canFork ? 1 : 0.5)
-                .help(String(localized: "Fork Session: a new session that carries this conversation on"))
-                .accessibilityIdentifier("chat-composer-fork")
-        }
     }
 
     /// How full the conversation is.

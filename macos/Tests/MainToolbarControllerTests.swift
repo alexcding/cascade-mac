@@ -214,6 +214,17 @@ import Testing
         #expect(controller.room.afterLeading > 500)
     }
 
+    // The project before a session's name has its own room, and the name no more than its words: with room to
+    // spare the whole is as wide as it asks to be, so neither has been cut nor stretched.
+    @Test func aSessionsTitleLeavesItsProjectRoom() {
+        let title = NSHostingController(rootView: PageTitle(project: "cascade-mac", title: "Fix login"))
+        let alone = NSHostingController(rootView: PageTitle(title: "Fix login"))
+        let offered = NSSize(width: 300, height: 40)
+        let whole = title.sizeThatFits(in: offered).width, name = alone.sizeThatFits(in: offered).width
+        #expect(abs(whole - title.view.fittingSize.width) < 1 && whole < 300, "\(whole)")
+        #expect(whole > name + 60, "\(whole) \(name)")
+    }
+
     // A title has the width it asks for while there is room, its limit at most, and gives way before the
     // items after it do: they stay in the toolbar, beside a title cut short.
     @Test(.timeLimit(.minutes(1)), arguments: [3, 60, 400]) func aTitleIsCutOnlyWhereThereIsNoRoom(letters: Int) async throws {

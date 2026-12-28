@@ -62,7 +62,7 @@ import SwiftUI
             return [item("build-title", style: .title, priority: .high) { SessionWorkspaceBuildTitle(model: model) }]
         }
         return [item("title", style: .title, priority: .high) {
-            PageTitle(title: model.title) {
+            PageTitle(project: model.projectName, title: model.title) {
                 if model.session != nil {
                     SessionWorkspaceEditorButton(model: model)
                 } else if let url = model.activePageURL {

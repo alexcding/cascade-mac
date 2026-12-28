@@ -115,6 +115,11 @@ struct UIElement: Equatable, Sendable, Encodable {
             || label.range(of: unspaced, options: .regularExpression) != nil
     }
 
+    /// Whether pressing it starts or stops a build.
+    func runsBuild(_ id: String) -> Bool {
+        found[id].flatMap { Self.string($0, .identifier) }.map(SessionQuickMenu.buildIdentifiers.contains) ?? false
+    }
+
     /// Whether it is in a dialog, a sheet or a modal window: where an app asks a person to decide.
     func inDialog(_ id: String) -> Bool {
         if let window = window(of: id),

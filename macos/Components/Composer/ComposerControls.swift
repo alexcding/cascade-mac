@@ -69,15 +69,66 @@ private struct TrayShape: Shape {
     }
 }
 
+extension Glass {
+    /// The message box's and the session's glass menu's: clear, in the page's own colour, as clear glass alone is grey on a plain page.
+    @MainActor static var sheet: Glass { .clear.tint(Theme.paneBackground.opacity(0.3)) }
+}
+
+/// A soft shadow round a sheet of clear glass, the message box's and the session's glass menu's. Only outside the shape:
+/// under it, it would show through the glass and grey it.
+struct GlassShadow: View {
+    let shape: RoundedRectangle
+
+    var body: some View {
+        ZStack {
+            shape.fill(.black).shadow(color: Theme.glassShadow, radius: 12, y: 4)
+            shape.fill(.black).blendMode(.destinationOut)
+        }
+        .compositingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The top and bottom edge of a sheet of glass on a light page. Glass lights them white, which a white page hides, while its
+/// sides show: a fine line stands in for them, gone by the end of the corners, where the glass's own edge goes on.
+struct GlassRim: View {
+    let shape: RoundedRectangle
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .light {
+            // The glass draws less of its own edge the further round a corner, as measured on the page.
+            let corner = shape.cornerSize.height
+            let fade = Gradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.6), location: 0.12),
+                                        .init(color: .black.opacity(0.36), location: 0.5), .init(color: .clear, location: 1)])
+            shape.strokeBorder(Theme.glassRim, lineWidth: 0.5)
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(gradient: fade, startPoint: .top, endPoint: .bottom).frame(height: corner)
+                        Spacer(minLength: 0)
+                        LinearGradient(gradient: fade, startPoint: .bottom, endPoint: .top).frame(height: corner)
+                    }
+                }
+                // Out over the glass's white rim, which is just outside its shape and would show as a white line round this one.
+                .padding(.vertical, -0.5)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// What a message box, or what stands in its place, is made of. Behind the content, not around it, so the text and marks on
-/// it keep their own colours. The system's glass with nothing over it: a wash hides its rim and what shows through, and it
-/// reads as a blur. How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass). What is behind it is
+/// it keep their own colours. The system's clear glass, lightly in the page's colour (`Glass.sheet`), with a soft shadow round it
+/// (`GlassShadow`) and, on a light page, a line for the edges that page hides (`GlassRim`). How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass). What is behind it is
 /// faint in the glass's own shape, so nothing of that shows past its corners.
 struct ComposerGlass: View {
     var body: some View {
         ZStack {
+            GlassShadow(shape: ComposerMetrics.shape)
             ComposerMetrics.shape.fill(Theme.paneBackground.opacity(0.7))
-            Color.clear.glassEffect(.regular, in: ComposerMetrics.shape)
+            Color.clear.glassEffect(.sheet, in: ComposerMetrics.shape)
+            GlassRim(shape: ComposerMetrics.shape)
         }
     }
 }

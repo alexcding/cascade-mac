@@ -184,7 +184,7 @@ extension AppViewModel: VoiceHosting {
         case .press(let id):
             // The words count on what presses (a row or a tab names a session, a chat, a page).
             if let element = control.element(id),
-               !["row", "tab", "cell"].contains(element.kind) && AppControl.needsPerson(element.label) || control.inDialog(id) {
+               !["row", "tab", "cell"].contains(element.kind) && AppControl.needsPerson(element.label) || control.inDialog(id) || control.runsBuild(id) {
                 throw BackendError.operation(String(localized: "Only you can press “\(element.label)”."))
             }
         case .type(_, let id, _):

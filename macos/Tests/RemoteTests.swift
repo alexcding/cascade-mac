@@ -271,8 +271,8 @@ private func event(_ json: String) throws -> ServerEvent {
     model.setChatShown(true)
     let chat = try #require(model.chat)
     #expect(model.showsChat && terminal.coveredByChat && model.chosenChat)
-    // Files here are not that Mac's, and the session is forked there.
-    #expect(!chat.takesFiles && !chat.forks)
+    // Files here are not that Mac's.
+    #expect(!chat.takesFiles)
     await chat.refresh()
     #expect(remote.calls.contains("transcript ab s1"), "read from that Mac, by the session")
 

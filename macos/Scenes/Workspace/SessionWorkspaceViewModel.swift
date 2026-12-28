@@ -25,6 +25,8 @@ import Observation
     var canPresent = false
     /// What the toolbar calls this workspace: the session's label, or "Terminal".
     var title = ""
+    /// The session's own row is in the sidebar's Pinned section.
+    var pinned = false
     var editorID: String?
     var editorLabel: String?
     var launchError: String?
@@ -105,6 +107,13 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     /// What a tab's page asks of the app beyond the pane: a link, a reveal, a turn's diff, Settings,
     /// another chat the list must read again for.
     func performPaneChatAction(_ action: ChatViewModel.Action, threadID: String, in context: WorkspaceContext)
+
+    // The title menu's Pin, Rename and Auto Rename, by the session's id, so an answer that comes after the
+    // person went to another session still names the one it was asked for.
+    func toggleWorkspacePin(_ session: String)
+    func renameWorkspaceSession(_ session: String, to name: String)
+    /// A name for the session from what it is about now, written by its agent's CLI; not saved.
+    func suggestWorkspaceName(_ session: String) async throws -> String
 }
 extension WorkspaceServing {
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { nil }
@@ -131,12 +140,15 @@ extension WorkspaceServing {
     func paneChatStarted(_ shell: ChatThreadShell) {}
     func paneWorktreeChats(_ worktree: String) -> [ChatThreadShell] { [] }
     func performPaneChatAction(_ action: ChatViewModel.Action, threadID: String, in context: WorkspaceContext) {}
+    func toggleWorkspacePin(_ session: String) {}
+    func renameWorkspaceSession(_ session: String, to name: String) {}
+    func suggestWorkspaceName(_ session: String) async throws -> String { throw SessionNameUnavailable() }
 }
 
 @MainActor @Observable final class SessionWorkspaceViewModel {
     enum Action: Equatable {
         case operation(WorkspaceOperation), run, prepareRun, remove, restart, selectTab(String), closeTab(String), reopen(String)
-        case newTab, moveTab(String, before: String?), fork
+        case newTab, moveTab(String, before: String?)
     }
     struct ReviewInputs: Equatable {
         let pane: WorkspacePane?
@@ -164,6 +176,17 @@ extension WorkspaceServing {
     }
     var session: WorkspaceSession? { state.session }
     var title: String { state.title }
+    /// The session's project, named before it in the title.
+    var projectName: String? {
+        guard session != nil, let name = state.project?.name, !name.isEmpty, name != title else { return nil }
+        return name
+    }
+    var pinned: Bool { state.pinned }
+    /// Auto Rename is waiting for the agent's name.
+    private(set) var naming = false
+    /// Why the last Auto Rename gave no name, until the next one.
+    private(set) var namingError: String?
+    @ObservationIgnored private var namingErrorExpiry: Task<Void, Never>?
     var terminal: TerminalSession? { state.terminal }
     var removingSession: Bool { state.removingSession }
     var buildTerminal: TerminalSession? { state.buildTerminal }
@@ -452,6 +475,21 @@ extension WorkspaceServing {
     /// What the strip's "+" opens, as Raycast's plus menu lists it: each tool, then a web page.
     func newTabItems() -> [CompactTabNewItem] { newTabChoices { [weak self] in self?.openWebPage() } }
 
+    // MARK: The chat's glass menu (`SessionQuickMenu`)
+
+    /// Changes in the pane, which it brings in. Asked for again, the app would put them away.
+    func openChanges() { if canOpenTab, listsWorktree, !showsChanges { toggleChanges() } }
+    /// "#482" for a session started from a pull request.
+    var pullRequestNumber: String? {
+        guard let parts = session.flatMap({ URL(string: $0.url) })?.pathComponents,
+              let at = parts.lastIndex(of: "pull"), at + 1 < parts.count, Int(parts[at + 1]) != nil else { return nil }
+        return "#" + parts[at + 1]
+    }
+    func openPullRequest() {
+        guard canOpenTab, pullRequestNumber != nil, let url = session.flatMap({ URL(string: $0.url) }) else { return }
+        _ = openInBrowser(url)
+    }
+
     /// Web Page from the "+": the new tab shown becomes one, else a new tab is opened as one, its
     /// address field ready to type in.
     func openWebPage() {
@@ -505,7 +543,7 @@ extension WorkspaceServing {
         guard let context, context.openFile(path, line: max(line ?? 1, 1)) != nil else { return }
         context.setPane(.term)
     }
-    func run() { if canRun { onAction(.run) } }
+    func run() { namingError = nil; if canRun { onAction(.run) } }
     /// The run destination menu's lists, loaded when the build title appears so the menu opens on them.
     func prepareRun() { if canRun { onAction(.prepareRun) } }
     /// A pick in the run destination menu, saved at once.
@@ -524,8 +562,32 @@ extension WorkspaceServing {
     }
     func remove() { if canRemove { onAction(.remove) } }
     func restart() { if canRestart { onAction(.restart) } }
-    /// The chat's Fork Session: a new session carrying this one's conversation on.
-    func fork() { if canRestart, agentDriver != nil { onAction(.fork) } }
+    func togglePin() { if let session { service?.toggleWorkspacePin(session.id) } }
+    /// `id` is the session the prompt was opened on.
+    func rename(_ id: String, to name: String) { service?.renameWorkspaceSession(id, to: name) }
+    func suggestName(_ id: String) async throws -> String {
+        guard let service else { throw SessionNameUnavailable() }
+        return try await service.suggestWorkspaceName(id)
+    }
+    /// Has the agent name the session and saves the name, unless it was renamed by hand meanwhile.
+    func autoRename() async {
+        guard !naming, let session, let service else { return }
+        naming = true; namingError = nil; namingErrorExpiry?.cancel()
+        defer { naming = false }
+        do {
+            let name = try await service.suggestWorkspaceName(session.id)
+            guard let current = self.session, current.id == session.id, current.name == session.name else { return }
+            service.renameWorkspaceSession(session.id, to: name)
+        } catch {
+            namingError = error.localizedDescription
+            // Told for a while, then the title has its place back for how a Run goes.
+            namingErrorExpiry?.cancel()
+            namingErrorExpiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { self?.namingError = nil }
+            }
+        }
+    }
     func openTerminal() { if showsTerminal { perform(.openTerminal) } }
     /// Types a slash command into the running agent. Mid-turn input would queue behind the
     /// turn, so the controls wait for the agent to go idle.
@@ -734,8 +796,7 @@ extension WorkspaceServing {
                     }),
                 showTerminal: { [weak self] in self?.setChatShown(false) },
                 openLink: { [weak self] url in self?.openInBrowser(url) ?? false },
-                openFile: { [weak self] path, line in self?.openFileFromChat(path, line: line) },
-                fork: { [weak self] in self?.fork() })
+                openFile: { [weak self] path, line in self?.openFileFromChat(path, line: line) })
             if let left { chat?.takeUnsent(from: left) }
         }
         defer {

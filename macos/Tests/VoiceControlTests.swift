@@ -2026,6 +2026,25 @@ private enum VoiceRecordingFixture {
         return (window, list)
     }
 
+    /// The glass menu's Run and Stop start and end a build: a task or `cascade-control` may not press them.
+    @Test func theGlassMenusRunIsKnownAsABuildsButton() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Build buttons"
+        window.contentView = NSHostingView(rootView: VStack {
+            Button("Run Tidepool") {}.accessibilityIdentifier("session-quick-run")
+            Button("End the build") {}.accessibilityIdentifier("session-quick-stop")
+            Button("Changes") {}.accessibilityIdentifier("session-quick-changes")
+        })
+        window.moveAside(); window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        window.layoutIfNeeded()
+        let control = AppControl()
+        let buttons = await control.look().filter { $0.window == window.title && $0.kind == "button" }
+        #expect(buttons.filter { control.runsBuild($0.id) }.map(\.label) == ["Run Tidepool", "End the build"])
+        #expect(buttons.contains { $0.label == "Changes" })
+    }
+
     @Test func aRowsMenuIsReadUnopenedAndItsItemPickedInTheOpenMenu() async throws {
         let picks = Picks()
         let (window, list) = window(["payments", "billing"], picks: picks)

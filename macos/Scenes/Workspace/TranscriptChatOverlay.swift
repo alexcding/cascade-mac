@@ -29,6 +29,8 @@ struct TranscriptChatOverlay: View {
     let active: Bool
     /// Shown anew, until it is active to take the keyboard from the terminal under it.
     @State private var appearing = true
+    /// Wide enough for the glass menu beside the conversation.
+    @State private var roomy = false
 
     private struct AgentState: Equatable { let busy: Bool, idle: Bool, asking: Bool, startedAt: Date? }
     private struct Keyboard: Equatable { let active: Bool, request: Int, shown: Bool }
@@ -41,6 +43,13 @@ struct TranscriptChatOverlay: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.paneBackground)
+        .onGeometryChange(for: Bool.self) { SessionQuickMenu.fits($0.size.width) } action: { roomy = $0 }
+        .overlay(alignment: .topTrailing) {
+            // Once the conversation is drawn: glass put up over a view with nothing in it yet stays grey.
+            if roomy, chat.native?.inSight == true, let workspace, workspace.session != nil {
+                SessionQuickMenu(model: workspace).padding(.top, 12).padding(.trailing, SessionQuickMenu.trailing)
+            }
+        }
         .onAppear { chat.appear() }
         .onDisappear { chat.disappear() }
         .onChange(of: AgentState(busy: busy, idle: idle, asking: asking, startedAt: startedAt), initial: true) { _, state in
@@ -81,7 +90,6 @@ struct TranscriptChatOverlay: View {
         return .init(input: workspace?.terminal?.chatInput, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
-                     fork: chat.forks ? { chat.fork() } : nil, canFork: chat.canFork,
                      panel: workspace.map { workspace in { close in AnyView(modelPanel(workspace, close: close)) } })
     }
 

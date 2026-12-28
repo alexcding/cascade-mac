@@ -563,9 +563,31 @@ private struct SessionWorkspaceBuildMenu: View {
                 .accessibilityIdentifier("build-destination")
             }
             .disabled(!model.canRun || starting || running)
+            Divider()
+            SessionWorkspaceNameMenu(model: model)
         }
         // macOS 27 leaves a menu's icons out unless they are asked for.
         .labelStyle(.titleAndIcon)
+    }
+}
+
+/// The session itself, as its sidebar row's menu has it: Pin, Rename, and Auto Rename, which has the agent name it.
+private struct SessionWorkspaceNameMenu: View {
+    let model: SessionWorkspaceViewModel
+
+    var body: some View {
+        Button(model.pinned ? String(localized: "Unpin") : String(localized: "Pin"),
+               systemImage: model.pinned ? "pin.slash" : "pin", action: model.togglePin)
+            .accessibilityIdentifier("session-pin")
+        Button(String(localized: "Rename…"), systemImage: "pencil") {
+            guard let id = model.session?.id else { return }
+            SessionRenamePrompt.show(name: model.title, over: NSApp.mainWindow,
+                                     suggest: { try await model.suggestName(id) }) { model.rename(id, to: $0) }
+        }
+        .accessibilityIdentifier("session-rename")
+        Button(String(localized: "Auto Rename"), systemImage: "sparkles") { Task { await model.autoRename() } }
+            .disabled(model.naming)
+            .accessibilityIdentifier("session-auto-rename")
     }
 }
 
@@ -638,7 +660,7 @@ private struct SessionWorkspaceRunListsStatus: View {
     }
 }
 
-/// A buildable session's title: the session's name alone, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
+/// A buildable session's title: its project's name and its own, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
 struct SessionWorkspaceBuildTitle: View {
     let model: SessionWorkspaceViewModel
     @State private var showsLog = false
@@ -649,15 +671,17 @@ struct SessionWorkspaceBuildTitle: View {
                 SessionWorkspaceBuildMenu(model: model) { showsLog = true }
             } label: {
                 HStack(spacing: 6) {
-                    WidthCap(width: PageTitle<EmptyView>.maxWidth) {
+                    if let project = model.projectName { TitleProject(name: project) }
+                    TitleCap(width: PageTitle<EmptyView>.maxWidth) {
                         Text(model.title).font(.windowTitle).lineLimit(1).truncationMode(.tail)
                     }
+                    .layoutPriority(1)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(Theme.textSecondary)
                         .accessibilityHidden(true)
                 }
             }
-            .help(model.title)
+            .help(model.projectName.map { "\($0) / \(model.title)" } ?? model.title)
             .accessibilityIdentifier("build-menu")
             .task(id: model.canRun) { model.prepareRun() }
             .popover(isPresented: $showsLog, arrowEdge: .bottom) {
@@ -674,26 +698,38 @@ struct SessionWorkspaceBuildTitle: View {
         .padding(.leading, PageTitle<EmptyView>.leadingInset)
     }
 
-    /// Why Run is slow or did not start: nothing else shows it.
+    /// Why Run is slow or did not start, and how Auto Rename goes: nothing else shows it.
     @ViewBuilder private var status: some View {
-        if model.warmup.running || model.warmup.failed {
-            WidthCap(width: 280) { SessionWorkspaceWarmupLine(state: model.warmup) }
+        if model.naming {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text(String(localized: "Asking the agent for a name…"))
+                    .font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            }
+        } else if let error = model.namingError {
+            failure(error)
+        } else if model.warmup.running || model.warmup.failed {
+            TitleCap(width: 280) { SessionWorkspaceWarmupLine(state: model.warmup) }
                 .help(SessionWorkspaceWarmupLine.help(model.warmup))
         } else if let error = model.build?.error, model.build?.quietError == false {
             // The title's menu is where another scheme or destination is picked.
-            WidthCap(width: 280) {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline).foregroundStyle(Theme.danger)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-                .help(error)
+            failure(error)
         }
+    }
+
+    private func failure(_ error: String) -> some View {
+        TitleCap(width: 280) {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline).foregroundStyle(Theme.danger)
+                .lineLimit(1).truncationMode(.tail)
+        }
+        .help(error)
     }
 }
 
 /// As wide as its content up to `width`. A frame's `maxWidth` takes the whole of it once offered,
 /// which leaves a gap after a short line.
-private struct WidthCap: Layout {
+struct TitleCap: Layout {
     let width: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

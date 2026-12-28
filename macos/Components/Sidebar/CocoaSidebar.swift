@@ -849,41 +849,11 @@ struct CocoaSidebar: NSViewRepresentable {
             else { answer(alert.runModal()) }
         }
 
-        /// The system's own text prompt, as a sheet on the sidebar's window. An empty name puts
-        /// the worktree folder back; whether anything changed is the app's to decide.
         @objc private func renameSession(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey else { return }
-            let alert = NSAlert()
-            alert.window.setAccessibilityIdentifier("rename-session-dialog")
-            alert.messageText = String(localized: "Rename Task")
-            alert.informativeText = String(localized: "Leave it empty to show the worktree folder's name.")
-            alert.addButton(withTitle: String(localized: "Rename"))
-            alert.addButton(withTitle: String(localized: "Cancel"))
-            let field = NSTextField(string: node.entry.title)
-            field.placeholderString = String(localized: "Task name")
-            field.setAccessibilityIdentifier("rename-session-input")
-            field.setAccessibilityLabel(String(localized: "Task name"))
-            let generator = parent.onSuggestSessionName.flatMap { suggest in
-                id.hasPrefix("remote-") ? nil : SessionNameGenerator(field: field, suggest: { try await suggest(id) })
-            }
-            if let generator {
-                alert.accessoryView = generator.view
-            } else {
-                field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
-                alert.accessoryView = field
-            }
-            let rename = { [weak self] (response: NSApplication.ModalResponse) in
-                generator?.cancel()
-                guard response == .alertFirstButtonReturn else { return }
-                self?.parent.onRenameSession(id, field.stringValue)
-            }
-            // NSAlert focuses its default button on show, so the field is focused after it.
-            if let window = outline?.window {
-                alert.beginSheetModal(for: window, completionHandler: rename)
-                alert.window.makeFirstResponder(field)
-            } else {
-                alert.window.initialFirstResponder = field
-                rename(alert.runModal())
+            let suggest = id.hasPrefix("remote-") ? nil : parent.onSuggestSessionName.map { suggest in { try await suggest(id) } }
+            SessionRenamePrompt.show(name: node.entry.title, over: outline?.window, suggest: suggest) { [weak self] name in
+                self?.parent.onRenameSession(id, name)
             }
         }
         /// No prompt: the fork is named after this session with the next number, and opens at once.

@@ -41,7 +41,7 @@ extension AppViewModel: WorkspaceCoordinating {
             changingSession: session.map { changingSessions.contains($0.id) } ?? false,
             removingSession: session.map { isRemoving($0.id) } ?? false,
             openingExternal: workspaceLaunch.opening.contains(context.id), canPresent: coordinator.canPresent,
-            title: title, editorID: project?.ide,
+            title: title, pinned: session.map { sidebarOrder.pinned.contains("session:\($0.id)") } ?? false, editorID: project?.ide,
             editorLabel: workspaceLaunch.editorLabel(project),
             launchError: workspaceLaunch.errors[context.id],
             reviewBase: base,
@@ -68,10 +68,9 @@ extension AppViewModel: WorkspaceCoordinating {
         restartSession(current)
     }
 
-    func forkWorkspaceSession(_ id: String, in context: WorkspaceContext) {
-        guard viewer.contexts[context.id] === context else { return }
-        forkSession(id)
-    }
+    func toggleWorkspacePin(_ session: String) { togglePin("session:\(session)") }
+    func renameWorkspaceSession(_ session: String, to name: String) { renameSession(session, to: name) }
+    func suggestWorkspaceName(_ session: String) async throws -> String { try await suggestSessionName(session) }
 
     func performWorkspaceOperation(_ action: WorkspaceOperation, in context: WorkspaceContext) {
         guard ownsWorkspace(context) else { return }

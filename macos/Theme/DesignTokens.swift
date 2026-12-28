@@ -73,6 +73,8 @@ struct ThemePalette: Sendable {
     let segmentThumbShadow: ThemeColor
     /// The soft fill of a control on the message box.
     let composerFill: ThemeColor
+    /// The soft shadow round a sheet of glass, and the line at its top and bottom, which only a light page needs.
+    let glassShadow, glassRim: ThemeColor
 }
 
 extension ThemePalette {
@@ -122,7 +124,10 @@ extension ThemePalette {
         attentionRule: .init(light: 0xEAD7A6, dark: 0x4A3A14),
         attentionText: .init(light: 0x8A5A00, dark: 0xF5C45C),
         segmentThumbShadow: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.14, darkAlpha: 0.45),
-        composerFill: .init(light: 0x0D0D0D, dark: 0xFCFCFC, lightAlpha: 0.05, darkAlpha: 0.08)
+        composerFill: .init(light: 0x0D0D0D, dark: 0xFCFCFC, lightAlpha: 0.05, darkAlpha: 0.08),
+        glassShadow: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.08, darkAlpha: 0.08),
+        // As the system's own toolbar buttons have it on a white page: 231 of 255 at the foot, fainter than the sides.
+        glassRim: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.095, darkAlpha: 0)
     )
 }
 
@@ -167,6 +172,8 @@ enum Theme {
     static var attentionText: Color { palette.attentionText.color }
     static var segmentThumbShadow: Color { palette.segmentThumbShadow.color }
     static var composerFill: Color { palette.composerFill.color }
+    static var glassShadow: Color { palette.glassShadow.color }
+    static var glassRim: Color { palette.glassRim.color }
 
     enum Typography {
         /// 11.5 — `.hook-pill`.
