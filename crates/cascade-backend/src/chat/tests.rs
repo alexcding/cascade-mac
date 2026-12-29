@@ -790,6 +790,39 @@ async fn a_thread_is_read_in_parts() {
     assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
 }
 
+/// A page of history comes by itself, its first items under the turn they are of.
+#[tokio::test]
+async fn a_page_of_a_thread_is_read_by_its_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let mut lines = vec![json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}).to_string()];
+    lines.extend((0..120).map(|n| json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"model": "m", "content": [{"type": "text", "text": format!("step {n}")}]}}).to_string()));
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let read = |before: &str| {
+        let query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s", "before": before});
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf())
+    };
+    let (mut before, mut said) = (String::new(), Vec::new());
+    loop {
+        let page = read(&before).await;
+        let messages = page["snapshot"]["thread"]["messages"].as_array().unwrap().clone();
+        assert!(messages.len() <= 50 && messages.iter().all(|message| message["turnId"] == "turn:u"));
+        said.splice(0..0, messages.iter().map(|message| (message["id"].clone(), message["text"].clone())));
+        if page["earlier"] == false {
+            break;
+        }
+        before = page["before"].as_str().unwrap().to_owned();
+    }
+    assert_eq!((said.len(), &said[0].1, &said[120].1), (121, &json!("go"), &json!("step 119")));
+    let whole = transcript_thread_in(&app, serde_json::from_value(json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"})).unwrap(), home.path().to_path_buf()).await;
+    let whole = whole["snapshot"]["thread"]["messages"].as_array().unwrap().iter().map(|message| (message["id"].clone(), message["text"].clone())).collect::<Vec<_>>();
+    assert_eq!(said, whole, "the same names as a read of it all gives");
+    assert_eq!(read("1:5").await, json!({"gone": true}));
+}
+
 #[tokio::test]
 async fn an_attachment_is_read_back_as_base64_and_only_by_its_id() {
     let dir = tempfile::tempdir().unwrap();

@@ -54,11 +54,47 @@ pub(crate) async fn transcript_thread_in(app: &AppState, query: TranscriptQuery,
     let Some((agent, found)) = found else {
         return json!({"revision": "", "snapshot": null});
     };
+    if query.before.is_some() {
+        return page_of_transcript(agent, &query, found);
+    }
     if found.get("turns").is_none() {
         let revision = found["revision"].as_str().unwrap_or_default();
         return json!({ "revision": format!("{revision}:{changed}") });
     }
     thread_of_transcript(app, agent, &query, found).await
+}
+
+/// `{before, earlier, snapshot:{thread}}` for a page of history: what the agent asks and whether it works are not of it.
+/// `{gone}` when the conversation it was asked of is another by now.
+fn page_of_transcript(agent: Agent, query: &TranscriptQuery, found: Value) -> Value {
+    if found["gone"] == true {
+        return found;
+    }
+    let (thread_id, project_id) = names(agent, query);
+    let source = Source {
+        agent,
+        thread_id: &thread_id,
+        project_id: &project_id,
+        worktree: query.worktree(),
+        turns: found["turns"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        ask: found["ask"].as_str(),
+        at_prompt: &Value::Null,
+        waiting: &[],
+        written: DateTime::UNIX_EPOCH,
+    };
+    let thread = build(&source).inspect_err(|error| tracing::warn!(%error, "chat: a page did not make a thread")).ok();
+    json!({ "before": found["before"], "earlier": found["earlier"], "snapshot": { "thread": thread } })
+}
+
+/// The thread and project a conversation is told under: the reader's, or its own.
+fn names(agent: Agent, query: &TranscriptQuery) -> (String, String) {
+    let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
+        let run_id = query.run_id.as_deref().filter(|run| !run.is_empty());
+        let mut hasher = DefaultHasher::new();
+        (agent.profile().id, query.worktree(), run_id).hash(&mut hasher);
+        format!("transcript-{:016x}", hasher.finish())
+    });
+    (thread_id, query.project_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| STANDALONE_PROJECT_ID.to_owned()))
 }
 
 /// `{revision, snapshot:{snapshotSequence, thread}}` for `found`, what `agents::transcript` read
@@ -84,18 +120,14 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         .unwrap_or(0);
     // The whole of it, read next, is the newer of the two.
     let sequence = (written.max(changed.timestamp_millis()) - i64::from(partial)).max(0);
-    let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
-        let mut hasher = DefaultHasher::new();
-        (agent.profile().id, query.worktree(), run_id).hash(&mut hasher);
-        format!("transcript-{:016x}", hasher.finish())
-    });
-    let project_id = query.project_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| STANDALONE_PROJECT_ID.to_owned());
+    let (thread_id, project_id) = names(agent, query);
     let source = Source {
         agent,
         thread_id: &thread_id,
         project_id: &project_id,
         worktree: query.worktree(),
         turns,
+        ask: None,
         at_prompt: &found["atPrompt"],
         waiting: &waiting,
         written: DateTime::from_timestamp_millis(written).unwrap_or(DateTime::UNIX_EPOCH),
@@ -122,6 +154,8 @@ pub(super) struct Source<'a> {
     pub project_id: &'a str,
     pub worktree: &'a str,
     pub turns: &'a [Value],
+    /// The person's message the first of them answers, when they start in the middle of a turn.
+    pub ask: Option<&'a str>,
     pub at_prompt: &'a Value,
     pub waiting: &'a [Waiting],
     /// When the transcript was last written: the time of anything it gives none for.
@@ -224,7 +258,7 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
         event
     };
 
-    let mut turn_id: Option<String> = None;
+    let mut turn_id: Option<String> = source.ask.map(|ask| format!("turn:{ask}"));
     let mut latest: Option<Map<String, Value>> = None;
     let mut latest_user_at = Value::Null;
     let mut model = String::new();

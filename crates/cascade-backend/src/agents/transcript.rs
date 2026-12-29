@@ -6,6 +6,7 @@
 //! its text, its thinking, and each tool call with that call's output attached.
 
 mod follow;
+pub(crate) mod page;
 
 use super::{Agent, Part};
 use serde_json::{json, Map, Value};

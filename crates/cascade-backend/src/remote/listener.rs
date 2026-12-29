@@ -558,6 +558,8 @@ struct SessionTranscript {
     from: Option<String>,
     #[serde(default)]
     lines: Option<usize>,
+    #[serde(default)]
+    before: Option<String>,
     /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
     #[serde(default)]
     asks: bool,
@@ -607,7 +609,7 @@ async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
         "format": asked.format, "runId": run, "threadId": asked.thread_id, "projectId": session.project_id,
-        "last": asked.last, "from": asked.from, "lines": asked.lines,
+        "last": asked.last, "from": asked.from, "lines": asked.lines, "before": asked.before,
     }));
     let query = serde_json::Result::<crate::agents::TranscriptQuery>::map_err(query, |error| ApiError::bad_request(error.to_string()))?;
     let mut answer = routes::agent_transcript(State(state.clone()), Query(query)).await.0;
