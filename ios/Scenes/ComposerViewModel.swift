@@ -170,7 +170,22 @@ final class ComposerViewModel {
     func left() {
         if voice.active { draft = text }
         voice.cancel()
-        // The draft may be another by the time the box is back.
+        rest()
+    }
+
+    /// An iPhone went back to the list, and the task is still the one picked: dictation ends as Stop ends it, with its last
+    /// words, which are in the draft once they are written. Another task picked before that is `left`.
+    func covered() {
+        guard voice.phase == .listening || voice.phase == .finishing else { return left() }
+        covers = true
+        voice.finish()
+        rest()
+    }
+    /// The words of this dictation come to a box that is off the screen: they bring up no keyboard.
+    private var covers = false
+
+    /// The draft may be another by the time the box is back.
+    private func rest() {
         conflict = nil
         selection = nil
         dismissed = nil
@@ -323,6 +338,7 @@ final class ComposerViewModel {
     func dictate() {
         guard canDictate else { return }
         dictatesInline = focused
+        covers = false
         let original = draft
         var place: Int?
         if focused, let selection, case .selection(let range) = selection.indices, range.upperBound <= draft.endIndex {
@@ -391,7 +407,7 @@ final class ComposerViewModel {
         draft = next.text
         selection = TextSelection(insertionPoint: String.Index(utf16Offset: next.caret, in: draft))
         // A message sent by voice alone brings up no keyboard.
-        if dictatesInline || !submit { focused = true }
+        if !covers, dictatesInline || !submit { focused = true }
         if submit { send() }
     }
 }

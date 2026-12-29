@@ -370,17 +370,8 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        @Bindable var directory = directory
         let regular = width == .regular
-        Group {
-            if regular {
-                columns
-            } else {
-                SidebarStage(open: $directory.sidebar, listed: directory.active?.model.snapshot != nil, chat: NavigationStack { shown },
-                             list: SessionSidebar(directory: directory), bar: SidebarBar(directory: directory))
-                    .ignoresSafeArea()
-            }
-        }
+        columns
         .background {
             // Measure the window, so bringing up the keyboard never switches layouts.
             Color.clear
@@ -389,13 +380,18 @@ struct SessionsView: View {
                 } action: { directory.split = $0 }
                 .ignoresSafeArea()
         }
+        .onChange(of: regular, initial: true) { directory.stacked = !regular }
         .onChange(of: connections.macs, initial: true) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
             if directory.arriving == nil { directory.dismissOverlay() }
             directory.reconcile()
         }
         .onChange(of: app.wanted, initial: true) { directory.showWanted() }
-        .onChange(of: directory.active.map { "\($0.id) \($0.model.revision)" }) { directory.showWanted() }
+        // Here rather than in the chat, which is on no screen while an iPhone shows the list.
+        .onChange(of: directory.active.map { "\($0.id) \($0.model.revision)" }, initial: true) {
+            directory.reconcile()
+            directory.showWanted()
+        }
         // By what is on screen, not by a view's own task: a screen that came up as its Mac was paired had that
         // task ended at once, and never started again.
         .onChange(of: phase == .active ? directory.monitored.map(\.id) : [], initial: true) { listen() }
@@ -418,9 +414,6 @@ struct SessionsView: View {
     private var columns: some View {
         SessionColumns(directory: directory) {
             SessionSidebar(directory: directory)
-                .overlay(alignment: .bottom) { SidebarBar(directory: directory) }
-                .navigationTitle("Tasks")
-                .navigationBarTitleDisplayMode(.inline)
         } detail: {
             shown
                 // The transcript also tracks horizontal drags on code blocks and tables.
@@ -428,14 +421,14 @@ struct SessionsView: View {
                     guard drag.startLocation.x < SessionSidebar.swipeEdge,
                           drag.translation.width > max(SessionSidebar.swipeEdge, abs(drag.translation.height) * 1.5) else { return }
                     directory.sidebar = true
-                }, isEnabled: !directory.sidebar)
+                }, isEnabled: !directory.sidebar && !directory.stacked)
         }.ignoresSafeArea()
     }
 
     private var shown: some View {
         ZStack {
             if let host = directory.active {
-                SessionDetail(host: host, directory: directory, compact: width != .regular).id(host.id).transition(.identity)
+                SessionDetail(host: host, directory: directory).id(host.id).transition(.identity)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -447,8 +440,9 @@ struct SessionsView: View {
 }
 
 /// Changing SwiftUI split view styles replaces the chat and ends dictation. Update
-/// the same two columns in place as the window changes shape.
-private struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepresentable {
+/// the same two columns in place as the window changes shape. In a compact window the
+/// system stacks them: the list, and the chat pushed over it.
+struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepresentable {
     let directory: SessionDirectory
     @ViewBuilder let sidebar: Sidebar
     @ViewBuilder let detail: Detail
@@ -457,9 +451,10 @@ private struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepr
 
     func makeUIViewController(context: Context) -> UISplitViewController {
         let columns = UISplitViewController(style: .doubleColumn)
-        columns.setViewController(context.coordinator.sidebar, for: .primary)
-        columns.setViewController(context.coordinator.detail, for: .secondary)
         columns.delegate = context.coordinator
+        context.coordinator.primary.delegate = context.coordinator
+        columns.setViewController(context.coordinator.primary, for: .primary)
+        columns.setViewController(context.coordinator.secondary, for: .secondary)
         return columns
     }
 
@@ -467,35 +462,101 @@ private struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepr
         let coordinator = context.coordinator
         coordinator.sidebar.rootView = sidebar
         coordinator.detail.rootView = detail
-        let split = directory.split, open = directory.sidebar
-        let secondary = coordinator.detail.navigationController?.view ?? coordinator.detail.view!
-        secondary.accessibilityElementsHidden = directory.overlayVisible
-        let behavior: UISplitViewController.SplitBehavior = split ? .tile : .overlay
-        if columns.preferredSplitBehavior != behavior {
-            columns.preferredSplitBehavior = behavior
-            columns.preferredDisplayMode = open ? (split ? .oneBesideSecondary : .oneOverSecondary) : .secondaryOnly
-        } else if coordinator.visible != open {
-            if open { columns.show(.primary) } else { columns.hide(.primary) }
-        }
-        coordinator.visible = open
+        coordinator.apply(to: columns)
     }
 
-    final class Coordinator: NSObject, UISplitViewControllerDelegate {
+    final class Coordinator: NSObject, UISplitViewControllerDelegate, UINavigationControllerDelegate {
         let sidebar: UIHostingController<Sidebar>
         let detail: UIHostingController<Detail>
+        let primary: UINavigationController, secondary: UINavigationController
         let directory: SessionDirectory
-        var visible: Bool
+        /// Whether the columns show the list, as last told to them or by them.
+        private var visible: Bool
+        /// Stacked, or on the way to it or from it: what it says of its columns then is not the person's doing.
+        private var stacked = true
+        /// Unstacking takes the chat off the list, which is not going back to it.
+        private var expanding = false
 
         init(_ view: SessionColumns) {
             sidebar = UIHostingController(rootView: view.sidebar)
             detail = UIHostingController(rootView: view.detail)
+            // The column's own material shows behind the list.
+            sidebar.view.backgroundColor = .clear
+            primary = UINavigationController(rootViewController: sidebar)
+            secondary = UINavigationController(rootViewController: detail)
             directory = view.directory
             visible = directory.sidebar
         }
 
+        private var mode: UISplitViewController.DisplayMode {
+            directory.sidebar ? (directory.split ? .oneBesideSecondary : .oneOverSecondary) : .secondaryOnly
+        }
+
+        func apply(to columns: UISplitViewController) {
+            let open = directory.sidebar
+            secondary.view.accessibilityElementsHidden = directory.overlayVisible && !directory.stacked
+            // A finger that goes sideways over a tab is for its page or its simulator. The way back is at the edge there.
+            primary.interactiveContentPopGestureRecognizer?.isEnabled = directory.active?.workspace.showingTabs != true
+            let behavior: UISplitViewController.SplitBehavior = directory.split ? .tile : .overlay
+            if columns.isCollapsed {
+                columns.preferredSplitBehavior = behavior
+                columns.preferredDisplayMode = mode
+                if visible != open {
+                    // The search's keyboard goes first: a chat that opens as it leaves is laid out for less room than it has.
+                    if !open { UIView.performWithoutAnimation { _ = primary.view.endEditing(true) } }
+                    columns.show(open ? .primary : .secondary)
+                }
+            } else if columns.preferredSplitBehavior != behavior {
+                stacked = false
+                columns.preferredSplitBehavior = behavior
+                columns.preferredDisplayMode = mode
+            } else if visible != open {
+                if open { columns.show(.primary) } else { columns.hide(.primary) }
+            }
+            visible = open
+        }
+
+        private func shown(_ list: Bool) {
+            visible = list
+            if directory.sidebar != list { directory.sidebar = list }
+        }
+
         func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
-            visible = displayMode != .secondaryOnly
-            if directory.sidebar != visible { directory.sidebar = visible }
+            guard !stacked, svc.traitCollection.horizontalSizeClass != .compact else { return }
+            shown(displayMode != .secondaryOnly)
+        }
+
+        /// Made compact, the window keeps to the chat, unless the list was over it.
+        func splitViewController(_ svc: UISplitViewController, topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
+            stacked = true
+            return directory.overlayVisible ? .primary : .secondary
+        }
+
+        func splitViewControllerDidExpand(_ svc: UISplitViewController) {
+            stacked = false
+            expanding = false
+            svc.preferredDisplayMode = mode
+            visible = directory.sidebar
+        }
+
+        func splitViewController(_ svc: UISplitViewController, displayModeForExpandingToProposedDisplayMode proposed: UISplitViewController.DisplayMode) -> UISplitViewController.DisplayMode {
+            expanding = true
+            return mode
+        }
+
+        /// Gone back to the list, or on to the chat. It is told as soon as that is settled, so a row tapped while the list
+        /// still comes in is answered: a swipe back is settled once the finger lets go of it, and may be let go of for the chat.
+        func navigationController(_ navigation: UINavigationController, willShow controller: UIViewController, animated: Bool) {
+            guard !expanding, navigation.splitViewController?.isCollapsed == true else { return }
+            let list = controller === sidebar
+            guard let way = navigation.transitionCoordinator, way.isInteractive else { return shown(list) }
+            way.notifyWhenInteractionChanges { [weak self] in if !$0.isCancelled { self?.shown(list) } }
+        }
+
+        /// A screen on its way may be caught and sent back: what is there in the end is what counts.
+        func navigationController(_ navigation: UINavigationController, didShow controller: UIViewController, animated: Bool) {
+            guard !expanding, navigation.splitViewController?.isCollapsed == true else { return }
+            shown(navigation.topViewController === sidebar)
         }
     }
 }
@@ -516,7 +577,6 @@ private struct Late<Content: View>: View {
 private struct SessionDetail: View {
     let host: SessionHost
     let directory: SessionDirectory
-    let compact: Bool
     private var model: SessionsViewModel { host.model }
     private var workspace: SessionCoordinator { host.workspace }
 
@@ -534,17 +594,7 @@ private struct SessionDetail: View {
             }
         }
         .toolbar {
-            if compact {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { directory.sidebar.toggle() } label: {
-                        Self.lines.renderingMode(.template)
-                    }.accessibilityLabel("Show tasks").accessibilityValue(workspace.selected?.label ?? "")
-                }
-            }
             ToolbarItemGroup(placement: .topBarTrailing) { actions }
-        }
-        .onChange(of: model.revision, initial: true) {
-            if directory.active === host { workspace.reconcile(model) }
         }
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
             SessionActionsSheet(model: model, workspace: workspace) { directory.completed($0, on: host) }
@@ -579,11 +629,6 @@ private struct SessionDetail: View {
     private func note(_ text: LocalizedStringKey, systemImage: String) -> some View {
         Label(text, systemImage: systemImage)
             .font(.footnote).padding(.horizontal, 14).padding(.vertical, 8).glassEffect(.regular, in: .capsule)
-    }
-
-    /// ChatGPT's menu button. An image, as glass gives symbols and images their full colour and makes shapes grey.
-    private static let lines = Image(size: CGSize(width: 20, height: 9)) { page in
-        for (y, width) in [(0.0, 20.0), (7, 13)] { page.fill(Path(roundedRect: CGRect(x: 0, y: y, width: width, height: 2), cornerRadius: 1), with: .color(.black)) }
     }
 
     @ViewBuilder private var actions: some View {
@@ -646,7 +691,8 @@ private struct SessionDetail: View {
             let session = chat.session
             if !session.cli.isEmpty || session.chatID != nil {
                 ConversationView(model: chat, composer: workspace.composer, sessions: model,
-                                 visible: directory.showsDetail(of: host), covered: directory.arriving != nil) { directory.arrived(session.id) }
+                                 visible: directory.showsDetail(of: host), covered: directory.arriving != nil,
+                                 listed: directory.stacked && directory.sidebar) { directory.arrived(session.id) }
             } else {
                 ContentUnavailableView("Shell task", systemImage: "terminal",
                                        description: Text("It has no agent to talk to. Use its shell on your Mac."))

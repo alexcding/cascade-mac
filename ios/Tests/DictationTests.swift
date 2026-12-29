@@ -127,6 +127,44 @@ import Testing
         #expect(last?.action == .cancel && last?.target == target)
     }
 
+    /// An iPhone goes back to the list while it listens: the last words are waited for, not dropped.
+    @Test func goingBackToTheListKeepsTheLastWords() async throws {
+        let remote = Remote(), (_, composer) = try await box(on: remote)
+        composer.draft = "Fix"
+        composer.dictate()
+        try await waitFor { composer.voice.phase == .listening }
+        composer.voice.receivePreview("the")
+        composer.covered()
+        #expect(composer.voice.phase == .finishing && !composer.focused)
+        try await waitFor { !composer.voice.active }
+        #expect(composer.draft == "Fix final" && composer.voice.failure == nil)
+        #expect(!composer.focused, "no keyboard over the chat when it is gone back to")
+        #expect(await remote.dictationFrames.last?.action == .finish)
+        // At rest there is nothing to end.
+        composer.covered()
+        #expect(!composer.voice.active && composer.draft == "Fix final")
+    }
+
+    /// Another task is picked before those are written: what was heard by then is in the first one's draft.
+    @Test func anotherTaskPickedKeepsWhatWasHeard() async throws {
+        let remote = Remote(), session = try #require(await remote.tasks.first)
+        let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
+        let container = AppContainer(remote: remote, store: Store(), discovery: Discovery(), reach: ReachStore(),
+                                     makeDictation: { DictationCapture(microphone: Microphone()) })
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        let other = Session(id: "other", projectId: "p", name: "Other", title: "", branch: "", worktree: "", cli: "codex")
+        workspace.select(session, run: "live")
+        let composer = try #require(workspace.composer)
+        composer.dictate()
+        try await waitFor { composer.voice.phase == .listening }
+        composer.voice.receivePreview("Fix the test")
+        composer.covered()
+        workspace.select(other, run: "live")
+        #expect(!composer.voice.active && workspace.conversation?.draft == "")
+        workspace.select(session, run: "live")
+        #expect(workspace.conversation?.draft == "Fix the test")
+    }
+
     /// Begun with the cursor in the box it goes on there; begun at rest and sent, it brings up no keyboard.
     @Test(arguments: [true, false]) func dictationGoesOnWhereTheCursorWas(typing: Bool) async throws {
         let remote = Remote(), session = try #require(await remote.tasks.first)

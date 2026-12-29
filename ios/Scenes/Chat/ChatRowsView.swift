@@ -214,7 +214,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         give()
         reread()
     }
+    /// From the first of its way in: a chat pushed over the list is seen as it comes, not once it is there.
+    override func viewIsAppearing(_ animated: Bool) { super.viewIsAppearing(animated); onScreen = true; wake() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onScreen = true; wake() }
+    /// A swipe back to the list that began on the bars at the edge takes the finger from them.
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let railHold { railHold.isEnabled = false; railHold.isEnabled = true }
+    }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); rest() }
     func rest() { onScreen = false; link?.isEnabled = false; link = nil }
 
@@ -533,12 +540,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let size = CGSize(width: scroller.bounds.width, height: height)
         if abs(height - scroller.contentSize.height) > 0.25 || scroller.contentSize.width != size.width {
             programmatic = true
+            // Made shorter, the scroll view may move the page itself: it goes by what came over it from where it was.
+            let was = scroller.contentOffset.y
             scroller.contentSize = size
             // A long reply is read behind the page, and is as tall as it is only then. The view stays on what it shows;
             // the page goes down by what came over that, or it would be somewhere else in the chat.
             let over = CGFloat(rune.offset()) - sent.x
             if !opening, !railAnimating, abs(over) > 0.5 {
-                scroller.contentOffset.y += over
+                scroller.contentOffset.y = was + over
                 lastY = scroller.contentOffset.y
                 lastContent += over
                 if gliding { glideAt += over }
@@ -709,6 +718,24 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard let pan = gesture as? UIPanGestureRecognizer else { return true }
         let velocity = pan.velocity(in: scroller)
         return abs(velocity.x) > abs(velocity.y)
+    }
+
+    /// The way back to the list, in the navigation the chat is pushed in.
+    private func goesBack(_ gesture: UIGestureRecognizer) -> Bool {
+        var navigation = navigationController
+        while let one = navigation {
+            if one.interactivePopGestureRecognizer === gesture || one.interactiveContentPopGestureRecognizer === gesture { return true }
+            navigation = one.navigationController
+        }
+        return false
+    }
+    /// The bars at the edge take a finger as it lands: the way back still sees it go sideways.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        gesture === railHold && goesBack(other)
+    }
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        // Further in, a finger that goes sideways moves a table or a block of code.
+        gesture is UIPanGestureRecognizer && gesture.location(in: view).x < SessionSidebar.swipeEdge && goesBack(other)
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
