@@ -307,7 +307,7 @@ your existing font and theme choices. Debug has its own saved preferences.
   default. For draft entry, see [Dictation](#dictation).
 - **Shortcuts** lets you remap menu commands.
 - **Remote** manages pairing and access for [other Macs, iPhones, and iPads](../docs/remote/README.md),
-  and can keep this Mac from sleeping while they may connect.
+  and can keep this Mac from sleeping, and its screen on, while they may connect.
 - **System** shows process resource usage and database/snapshot diagnostics.
 - **Activity** provides event search, category/error filtering, copy, and log
   clearing with confirmation.

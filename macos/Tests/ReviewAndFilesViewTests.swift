@@ -30,10 +30,18 @@ private let base = URL(string: "http://127.0.0.1:9")!
     let (context, model, held) = workspace { $0.state.diff = diff }
     diff.show()
     defer { diff.disconnect(); withExtendedLifetime(held) {} }
-    let bar = ReviewBar(context: context, model: model), window = NSWindow.aside(bar, width: 520, height: ReviewBar.height)
+    let bar = ReviewBar(context: context, model: model), window = NSWindow.aside(bar, width: 520, height: TabRow.height)
     defer { window.close() }
     try await settle { bar.button("commit-changes")?.isEnabled == true && bar.button("review-section-Changes") != nil }
     #expect(bar.button("review-section-History") != nil && bar.button("toggle-file-tree")?.isEnabled == true)
+    // At the pane's least width both sections are still there to press.
+    let wide = bar.frame.size
+    bar.setFrameSize(NSSize(width: 320, height: TabRow.height))
+    bar.layoutSubtreeIfNeeded()
+    let track = try #require(bar.first(TabTrack.self))
+    track.layoutSubtreeIfNeeded()
+    #expect(track.places.map(\.id) == ["Changes", "History"] && track.places.allSatisfy { $0.frame.width > 60 }, "\(track.places)")
+    bar.setFrameSize(wide)
     window.layoutIfNeeded()
     window.picture("review-bar")
 

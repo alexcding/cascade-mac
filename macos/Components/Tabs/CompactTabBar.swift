@@ -15,8 +15,10 @@ enum CompactTabMetrics {
     static let trackTitleInset: CGFloat = trackCloseInset + trackCloseSize + 2
     /// How far in from a track tab's leading edge a click is a click on Close.
     static let trackCloseHit: CGFloat = 32
-    /// Safari's compact bar: a 36pt field inside a 40pt pill, 15pt text.
-    static let pillHeight: CGFloat = 40
+    /// The rows under the pane's strip: capsules as high as their buttons (`BarButton`), and the row they stand in.
+    static let pillHeight: CGFloat = 32
+    static let rowHeight: CGFloat = 44
+    /// The strip's own row.
     static let barHeight: CGFloat = 56
     /// The least a tab can be and still show its title, and the least the selected tab can be and
     /// still be typed into. An icon-only tab is exactly its icon slot.
@@ -31,6 +33,8 @@ enum CompactTabMetrics {
     static let tabPadding: CGFloat = 6
     static let closeSlotWidth: CGFloat = 24
     static let pillInset: CGFloat = 2
+    /// What a tab's own 22-point buttons take of its trailing end.
+    static func buttons(_ count: Int) -> CGFloat { count == 0 ? 0 : 8 + 22 * CGFloat(count) }
 }
 
 /// How the tabs fit the width the pill is given, as Safari degrades: titled tabs sharing the row
@@ -40,34 +44,26 @@ struct CompactTabLayout<ID: Hashable>: Equatable {
     let visible: [ID]
     let iconOnly: Bool
 
-    /// `minTitled` is the least an unselected tab may shrink to before every one goes to its icon.
-    init(ids: [ID], activeID: ID?, available: CGFloat, minTitled: CGFloat = CompactTabMetrics.minTitledTabWidth) {
-        func width(_ count: Int, inactive: CGFloat) -> CGFloat {
+    /// `minTitled` is the least an unselected tab may shrink to before every one goes to its icon, `minActive` the least the selected one may, and
+    /// `squeezed` what it goes down to before a tab is left out.
+    init(ids: [ID], activeID: ID?, available: CGFloat, minTitled: CGFloat = CompactTabMetrics.minTitledTabWidth,
+         minActive: CGFloat = CompactTabMetrics.minActiveTabWidth, squeezed: CGFloat? = nil) {
+        func width(_ count: Int, inactive: CGFloat, active: CGFloat) -> CGFloat {
             guard count > 0 else { return 0 }
-            return CompactTabMetrics.minActiveTabWidth + CGFloat(count - 1) * (inactive + CompactTabMetrics.tabSpacing)
+            return active + CGFloat(count - 1) * (inactive + CompactTabMetrics.tabSpacing)
                 + 2 * CompactTabMetrics.pillInset
         }
         // Unmeasured yet: lay out as if there were room, rather than flashing the icon-only state.
-        guard available > 0, width(ids.count, inactive: minTitled) > available else {
+        guard available > 0, width(ids.count, inactive: minTitled, active: minActive) > available else {
             visible = ids; iconOnly = false; return
         }
         var kept = ids
-        while kept.count > 1, width(kept.count, inactive: CompactTabMetrics.iconTabWidth) > available,
+        while kept.count > 1, width(kept.count, inactive: CompactTabMetrics.iconTabWidth, active: squeezed ?? minActive) > available,
               let index = kept.firstIndex(where: { $0 != activeID }) {
             kept.remove(at: index)
         }
         visible = kept; iconOnly = true
     }
-}
-
-/// Something a track's "+" opens.
-struct CompactTabNewItem: Identifiable {
-    let id: String
-    let title: String
-    /// A few words on what it is for, shown on a new tab's card and not in the menu.
-    var detail = ""
-    let symbol: String
-    let action: () -> Void
 }
 
 /// Down/Up over a suggestion list of `count` rows: positions nil (none) through count-1, wrapping.

@@ -306,6 +306,8 @@ struct ConversationView: View {
     let visible: Bool
     /// The sidebar is over it until it is there, which it tells.
     let covered: Bool
+    /// An iPhone shows the list, with the chat gone from the screen.
+    var listed = false
     let arrived: () -> Void
     @State private var retry = 0
     @State private var renderedRevision: String?
@@ -393,7 +395,7 @@ struct ConversationView: View {
             if let error = model.sendError {
                 Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
-            MessageComposer(model: composer, working: working)
+            MessageComposer(model: composer, working: working, listed: listed)
                 .id(composer.target.run)
         }
     }

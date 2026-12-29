@@ -471,7 +471,7 @@ The box is one sheet of the system's clear Liquid Glass (`ComposerSheet`; `Compo
 conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). New Task's box has a grey tray on top
 with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows no permission
 mode, which the app does not know, but the session's own model and context.
-Over a session's chat, at its top right, is a glass menu (`SessionQuickMenu`): the IDE and Run, its changes, and its
+Over a session's chat, at its top right, is a thin glass strip of icons (`SessionQuickMenu`): the IDE and Run, its changes, and its
 pull request if it was started from one. It stands beside the conversation and is not there where the margin has no room for it.
 
 ## The Simulator pane
@@ -903,7 +903,7 @@ user collapses from the divider is told back to the workspace.
   must not reach into that zone: a view drawn into the top safe area covers the strip and takes its
   clicks. `SessionWorkspacePane` places the body under it.
   The session toolbar is the title leading (its project's name, quiet, then a slash and its own) and Terminal / Chat trailing. An Xcode project's title
-  (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the log is nowhere else), and a menu each for the scheme and
+  (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the pane's Output), and a menu each for the scheme and
   the run destination, then the session's Pin, Rename… and Auto Rename (its agent names it, saved at once). There is nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and
   in the message box in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
@@ -911,36 +911,32 @@ user collapses from the divider is told back to the workspace.
   switcher at its foot (`AgentSwitchNoticeView`), which switches when the modifiers are let go, as
   ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch
   (`WindowToolbarItem.agentMode`, `AgentModeSwitch`): the review bar's own switch (`PillBar`), icons only, its
-  chosen side Liquid Glass, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is New Tab's "+" and the pane's own toggle (the
+  chosen side Liquid Glass, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is Maximize Panel, only while the pane is open, and the pane's own toggle (the
   `sidebar.right` symbol) in one glass capsule, at the window's
-  edge, which the strip keeps clear of (`PaneControls.inset`). They are one toolbar item with one view (`PaneControls`), never items
+  edge, which the strip keeps clear of (`PaneControls.inset`). They are drawn as AppKit draws its own symbols, size and ink measured. They are one toolbar item with one view (`PaneControls`), never items
   put in, hidden or shown: AppKit slides those over half a second whatever the animation context says, and going to a session whose
-  pane is open must not move anything. New Tab is there only
-  while the pane is open, and drops the same list as a native menu (`ToolbarMenu`). The toggle is our
+  pane is open must not move anything. The toggle is our
   own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
-  through the workspace, which the column follows. Maximize Panel is in that capsule too, after
-  New Tab. Maximized, the screen's column is folded and its
+  through the workspace, which the column follows. Maximized, the screen's column is folded and its
   toolbar items go with it.
-  Every tab is in the one strip and the one order (`WorkspaceContext.tabs`): web pages, open
-  files, and the tools (`WorkspaceTool`) — Diff, the Simulator, Files (which browses the worktree
-  as a tree), Terminal (a shell of its own in the
-  worktree) and Chat (a headless chat of its own in the session's worktree, `PaneChatView`; see "Chat sessions"). The active tab decides what
-  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
-  the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
-  changed files' toggle); over a web page that row is its navigation and address (`AddressRow`),
-  whose suggestions hang under it. A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the Liquid
+  Glass switch Terminal / Chat is: Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
+  listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built. An icon goes
+  back to its kind's tab shown last, or opens the first. Under the icons is one row and never two, one component for every kind (`TabRow`):
+  the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
+  (`AddressRow`); Files has the row once a file is open beside its explorer. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
+  kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' glass track) share it equally with no glass, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Diff's tab goes through the app, which loads the changes first, and over it
+  the pane's next row is its review controls (`ReviewBar`: Changes and History as tabs, Commit and Push, the
+  changed files' toggle); over a web page it is Back and Forward, then the pages' tabs (`AddressRow`),
+  the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing in this row is glass, for any kind. A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
-  `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, as Raycast Agents' panel has: no address row, only
-  a centred grid of cards for what it can become (`BrowserStartPage`), what the toolbar's "+" lists;
-  a tool picked replaces it, and Web Page brings its address row. A pane with no tab opens a New Tab
-  for itself, so the strip is never empty, and New Tab takes that one rather than opening a second. The
-  Files explorer is a Files tab that stays
+  `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A new web page has its address row and the favorites (`BrowserWebStart`). A pane brought in with no tab opens Diff, or a web page
+  where there are no changes to show, so it is never empty. The Files explorer stays
   open, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
   with as many tabs as are opened, as pages are (`WorkspaceToolTab`); the others have one each. Closing
-  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, after
-  the toolbar's "+", folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
+  the last web page, or the last tab of all, leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, before the pane's toggle, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
   `MainToolbarController` edits the toolbar in place, taking out and putting in only the items
   that changed, rather than making a new toolbar, which re-laid out every item and jolted the
   whole bar.

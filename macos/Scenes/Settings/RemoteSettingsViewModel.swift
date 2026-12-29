@@ -28,6 +28,8 @@ import Observation
     private(set) var saving = false
     /// This Mac does not go to sleep by itself while other Macs may connect (`RemoteKeepAwake`).
     private(set) var keepsAwake: Bool
+    /// Nor does its screen turn off, so it does not lock by itself. Only while it is kept awake.
+    private(set) var keepsScreenOn: Bool
     /// What meets devices on other networks; nil in a build with no iCloud, where nothing offers it.
     var meeting: RemoteMeeting?
     /// Connect from anywhere was turned on or off.
@@ -61,6 +63,7 @@ import Observation
          defaults: UserDefaults = .standard) {
         self.makeBrowser = makeBrowser; self.name = name; self.defaults = defaults
         keepsAwake = defaults.bool(forKey: RemoteKeepAwake.key)
+        keepsScreenOn = defaults.bool(forKey: RemoteKeepAwake.screenKey)
     }
 
     var enabled: Bool { status?.enabled == true }
@@ -142,6 +145,13 @@ import Observation
         guard !retired, keepsAwake != value else { return }
         keepsAwake = value
         defaults.set(value, forKey: RemoteKeepAwake.key)
+        if let status { onStatus(status) }
+    }
+
+    func setKeepsScreenOn(_ value: Bool) {
+        guard !retired, keepsScreenOn != value else { return }
+        keepsScreenOn = value
+        defaults.set(value, forKey: RemoteKeepAwake.screenKey)
         if let status { onStatus(status) }
     }
 

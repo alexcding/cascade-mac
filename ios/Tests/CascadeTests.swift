@@ -1073,6 +1073,36 @@ actor Remote: RemoteServing {
         #expect(list.sidebar)
     }
 
+    /// Where the list is a screen of its own a tap is answered at once, one on the task already shown too.
+    @Test func aStackedListPushesThePickedChatAtOnce() {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container), host = list.hosts[0]
+        list.stacked = true
+        for _ in 0..<2 {
+            list.sidebar = true
+            list.search = "a"
+            list.select(session, on: host)
+            #expect(!list.sidebar && list.arriving == nil && list.search == "")
+            #expect(host.workspace.selected == session)
+        }
+    }
+
+    /// Its rows are the only way back to the open chat there.
+    @Test func aStackedListKeepsTheMacInUseWhenItNoLongerAnswers() async throws {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container), host = list.hosts[0]
+        await host.model.refresh()
+        try #require(host.model.snapshot != nil)
+        await remote.disconnect()
+        await host.model.refresh()
+        try #require(host.model.error != nil)
+        #expect(list.connected.isEmpty)
+        list.stacked = true
+        #expect(list.connected.map { $0.model.mac } == [mac])
+    }
+
     @Test func offlineMacDoesNotBlockSessionsAndActionsOnAnotherMac() async throws {
         let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
         let app = AppCoordinator()
@@ -1085,6 +1115,8 @@ actor Remote: RemoteServing {
         #expect(first.model.error != nil)
         #expect(second.model.snapshot?.tasks == [session])
         #expect(list.connected.map { $0.model.mac } == [other], "the sidebar lists the connected ones alone")
+        list.stacked = true
+        #expect(list.connected.map { $0.model.mac } == [other], "nothing is known of the first one")
         list.form = .init(host: second, action: .fork(session))
         let form = try #require(list.form)
         _ = try await form.host.model.perform(.init(op: .fork, task: session.id))

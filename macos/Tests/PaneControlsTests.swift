@@ -13,7 +13,7 @@ import XCTest
         let controller = MainToolbarController {
             let toggle = button("pane-visibility", "sidebar.right")
             return WindowToolbar(leading: [.title("Session")], pane: [.paneControls(shown.open
-                ? [button("pane-new-tab", "plus"), button("pane-maximize", "arrow.up.left.and.arrow.down.right"), toggle] : [toggle])])
+                ? [button("pane-maximize", "arrow.up.left.and.arrow.down.right"), toggle] : [toggle])])
         }
         let split = NSSplitViewController()
         for item in [NSSplitViewItem(sidebarWithViewController: Self.column(200)), NSSplitViewItem(viewController: Self.column(500)),
@@ -41,7 +41,7 @@ import XCTest
             XCTAssertTrue(seen.count <= 2, "\(open): \(seen)")
             XCTAssertTrue(window.toolbar?.items.last === item)
             XCTAssertEqual(view.arrangedSubviews.filter { !$0.isHidden }.map { $0.accessibilityIdentifier() },
-                           open ? ["pane-new-tab", "pane-maximize", "pane-visibility"] : ["pane-visibility"])
+                           open ? ["pane-maximize", "pane-visibility"] : ["pane-visibility"])
         }
     }
 
@@ -52,8 +52,7 @@ import XCTest
         let controller = MainToolbarController {
             let toggle = button("pane-visibility", "sidebar.right", PaneControls.toggleWidth)
             return WindowToolbar(leading: [.title(String(repeating: "A long session title ", count: 8))], trailing: [.agentMode(showsChat: false, of: 1) { _ in }],
-                                 pane: [.paneControls(shown.open ? [button("pane-new-tab", "plus", PaneControls.newTabWidth),
-                                                                    button("pane-maximize", "arrow.up.left.and.arrow.down.right", PaneControls.maximizeWidth), toggle] : [toggle])])
+                                 pane: [.paneControls(shown.open ? [button("pane-maximize", "arrow.up.left.and.arrow.down.right", PaneControls.maximizeWidth), toggle] : [toggle])])
         }
         let split = NSSplitViewController(), metrics = MainWindowMetrics.self
         let sidebar = NSSplitViewItem(sidebarWithViewController: Self.column(metrics.sidebarMin)), pane = NSSplitViewItem(inspectorWithViewController: Self.column(metrics.paneMin))

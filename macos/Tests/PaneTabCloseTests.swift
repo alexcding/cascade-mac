@@ -109,6 +109,48 @@ func anOpenedPaneTabOpensOutAndTheOthersMakeRoom(at index: Int) {
     #expect(abs((places.last?.frame.maxX ?? 0) - (1000 - CompactTabMetrics.trackInset)) < 0.5)
 }
 
+/// The pane's second row: the tabs share the address bar's capsule, and short of room an address keeps enough to be typed in.
+@MainActor @Test func aFlatRowsTabsShareTheCapsuleAndAnAddressKeepsItsRoom() {
+    let track = TabTrack(flat: true)
+    func widths(_ count: Int, in width: CGFloat) -> [CGFloat] {
+        track.frame = NSRect(x: 0, y: 0, width: width, height: TabRow.height)
+        track.show((0..<count).map { TabTrack.Tab(id: "\($0)", title: "Tab \($0)") }, active: "0", scope: "one", edits: 0)
+        track.layoutSubtreeIfNeeded()
+        #expect(track.activeFrame == track.places.first?.frame && abs((track.places.last?.frame.maxX ?? 0) - (width - CompactTabMetrics.pillInset)) < 0.5)
+        return track.places.map(\.frame.width)
+    }
+    #expect(widths(1, in: 300) == [296] && widths(2, in: 300) == [147, 147])
+    #expect(widths(4, in: 300).dropFirst().allSatisfy { $0 == CompactTabMetrics.iconTabWidth })
+    track.addressed = true
+    #expect(widths(4, in: 246) == [128, 36, 36, 36], "none is left out while there is room to press it")
+    #expect(widths(2, in: 310) == [180, 124] && widths(2, in: 800) == [397, 397])
+}
+
+/// More tabs than there is room for even as icons: the row scrolls to every one, and to the one selected.
+@MainActor @Test func aFlatRowScrollsToTheTabsThatDoNotFit() throws {
+    let track = TabTrack(flat: true), names = (0..<12).map(String.init), width: CGFloat = 300
+    track.frame = NSRect(x: 0, y: 0, width: width, height: TabRow.height)
+    func show(_ active: String) {
+        track.show(names.map { TabTrack.Tab(id: $0, title: "Tab \($0)") }, active: active, scope: "one", edits: 0)
+        track.layoutSubtreeIfNeeded()
+    }
+    func place(_ id: String) -> NSRect { track.places.first { $0.id == id }?.frame ?? .zero }
+    func inView(_ frame: NSRect) -> Bool { frame.width > 0 && frame.minX >= 0 && frame.maxX <= width }
+    show("11")
+    #expect(track.places.map(\.id) == names && inView(place("11")) && !inView(place("0")))
+    #expect(abs(place("11").maxX - (width - CompactTabMetrics.trackInset)) < 0.5, "at its end there is nothing beyond")
+    track.scroll(by: -5000)
+    #expect(place("0").minX == CompactTabMetrics.trackInset && track.activeFrame == nil, "nothing is put over a tab scrolled away")
+    // Shown again with nothing changed, it stays where the person scrolled to; another picked is brought into view.
+    show("11")
+    #expect(inView(place("0")))
+    show("6")
+    #expect(inView(place("6")) && track.activeFrame == place("6"))
+    track.scroll(by: 5000)
+    track.held = true
+    #expect(inView(place("6")), "typed in, it is in view")
+}
+
 /// A press selects or closes; a tab dragged past the next one's middle takes its place and lands there.
 @MainActor @Test func paneTabsArePressedClosedAndDragged() throws {
     let strip = Strip(["A", "B", "C"], active: "A")

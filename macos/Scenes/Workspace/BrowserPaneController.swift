@@ -37,8 +37,8 @@ final class BrowserSurfaceHost: NSView {
     private var pageID: String?
     private var observing: Observing?
 
-    /// What stands in for the page: a new tab's choices, a web page's favorites and history, or word that it is not loaded.
-    private enum Stand: Equatable { case choices(String), web(String), unloaded }
+    /// What stands in for the page: a new one's favorites and history, or word that it is not loaded.
+    private enum Stand: Equatable { case web(String), unloaded }
     private var stand: Stand?
     private var standView: NSView?
 
@@ -101,15 +101,13 @@ final class BrowserSurfaceHost: NSView {
         surfaces.show(controls.isBlank || page.remoteViewport != nil ? nil : page.webView,
                       among: context.pages.compactMap { $0.remoteViewport == nil ? $0.webView : nil })
         surfaces.setAccessibilityHidden(page.dialogs.request != nil)
-        // Made a web page, a blank tab has its favorites and this session's history until it loads one.
-        let next: Stand? = controls.isBlank ? (controls.showsAddressRow ? .web(page.id) : .choices(page.id)) : page.webView == nil ? .unloaded : nil
+        // A blank page has the favorites and this session's history until it loads one.
+        let next: Stand? = controls.isBlank ? .web(page.id) : page.webView == nil ? .unloaded : nil
         guard next != stand else { return }
         stand = next
         standView?.removeFromSuperview()
         standView = switch next {
         case .web: BrowserWebStart(context: context, controls: controls)
-        // Web Page makes the tab one, its address row appearing with the field ready to type in.
-        case .choices: BrowserStartPage { [workspace] in workspace.newTabChoices { [weak controls] in controls?.setEditingAddress(true) } }
         case .unloaded: UnloadedPageNote()
         case nil: nil
         }

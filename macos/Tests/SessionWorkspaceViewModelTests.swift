@@ -75,7 +75,7 @@ import XCTest
 
 /// The chat's glass menu: there only beside the conversation, and what it opens comes in the pane, once.
 @MainActor @Test func theQuickMenuOpensChangesInThePane() {
-    #expect(!SessionQuickMenu.fits(1200) && SessionQuickMenu.fits(1280))
+    #expect(!SessionQuickMenu.fits(940) && SessionQuickMenu.fits(944))
     let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
     let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
     model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
@@ -406,11 +406,57 @@ import XCTest
     #expect(alone.tools.isEmpty && alone.activeID == nil && alone.pane == .term)
 }
 
-// The "+" menu and the New Tab list in a fixed order: Diff, Files, Web Page, Terminal, Chat,
-// Simulator last; an open Diff offered again goes as Diff.
-@MainActor @Test func newTabChoicesComeInAFixedOrder() {
-    let items = ["files", "terminal", "changes", "chat", "simulator", "page"].map { CompactTabNewItem(id: $0, title: $0, symbol: "circle") {} }
-    #expect(SessionWorkspaceViewModel.newTabOrder(items).map(\.id) == ["changes", "files", "page", "terminal", "chat", "simulator"])
+// The strip's icons: one a kind, in a fixed order, Simulator and Output only where there is one. An icon goes back to its kind's
+// tab, or opens the first, and a tab closed gives way to another of its kind.
+@MainActor @Test func theStripListsTheKindsThereAreAndGoesBackToEachsTab() async throws {
+    let context = WorkspaceContext(id: "task:kinds", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.onAction = { [weak service, weak context] action in
+        guard let context else { return }
+        switch action {
+        case .selectTab(let id): context.tab(id).map(context.select)
+        case .newTab: context.openBlankPage()
+        default: service?.record(action, in: context)
+        }
+    }
+    #expect(model.paneKinds == [.web], "no worktree")
+    service.state.session = WorkspaceSession(id: "kinds", projectId: "p", workspace: "/tmp", worktree: "/tmp/kinds", title: "", branch: "kinds", url: "", createdAt: nil)
+    service.state.connected = true; service.state.canPresent = true
+    model.setActive(true)
+    #expect(model.paneKinds == [.diff, .files, .terminal, .web, .chat])
+    service.state.buildTerminal = TerminalSession()
+    #expect(model.paneKinds.last == .output)
+
+    model.showKind(.terminal)
+    model.addTab(.terminal)
+    let second = WorkspaceToolTab(.terminal, number: 2)
+    #expect(context.activeID == second.id && PaneTabRow.shows(context))
+    context.select(.tool(.terminal))
+    model.showKind(.files)
+    #expect(context.kind == .files && !PaneTabRow.shows(context), "the explorer alone has no row")
+    model.showKind(.terminal)
+    #expect(context.activeID == WorkspaceToolTab.terminal.id && context.tabs(of: .terminal).count == 2, "the one shown last")
+    context.close(.tool(.terminal))
+    #expect(context.activeID == second.id, "another of its kind")
+
+    model.showKind(.output)
+    #expect(context.kind == .output && !context.snapshot.tools!.contains("output"), "never saved")
+    service.state.buildTerminal = nil
+    model.leaveEnded(.output)
+    #expect(context.kind != .output && !model.paneKinds.contains(.output))
+
+    context.tabs.forEach(context.close)
+    #expect(context.openFile("/tmp/kinds/a.swift", line: 1) != nil)
+    #expect(PaneTabRow.shows(context), "a file alone has its tab, to close it by")
+    context.tabs.forEach(context.close)
+    try await settle { context.tabs.isEmpty }
+    context.fillerPageID = context.openBlankPage().id
+    model.addTab(.web)
+    model.addTab(.web)
+    #expect(context.tabs(of: .web).count == 3 && context.pages.allSatisfy(\.controls.isBlank), "as many empty web tabs as are asked for")
+    context.tabs.forEach(context.close)
+    let blank = context.openBlankPage()
+    #expect(model.offersClose(blank) && model.shutsPane(closing: .page(blank)) && !model.showsInspector, "the last New Tab shuts the pane")
 }
 
 // Maximize Panel lasts only while the pane is open: shut by any route, the pane comes back at its
@@ -584,15 +630,7 @@ import XCTest
     }
 
     context.openBlankPage()
-    var cards: [HoverTile] { views(HoverTile.self, in: body.view).filter { $0.accessibilityIdentifier().hasPrefix("start-tool-") } }
-    try await settle { !cards.isEmpty }
-    #expect(cards.map { $0.accessibilityIdentifier() } == model.newTabChoices {}.map { "start-tool-\($0.id)" })
-    #expect(cards.allSatisfy { !$0.frame.isEmpty && ($0.cell as? NSButtonCell)?.accessibilityLabel()?.isEmpty == false })
-
-    let page = try #require(cards.first { $0.accessibilityIdentifier() == "start-tool-page" })
-    page.performClick(nil)
-    try await settle { cards.isEmpty }
-    #expect(cards.isEmpty && context.activePage?.controls.showsAddressRow == true)
+    try await settle { !views(BrowserWebStart.self, in: body.view).isEmpty }
     #expect(views(BrowserWebStart.self, in: body.view).count == 1)
 
     context.findVisible = true
@@ -721,7 +759,7 @@ import XCTest
         context.setPane(.off)
         try XCTUnwrap(rows.first { $0.accessibilityIdentifier() == "session-quick-changes" }).performClick(nil)
         XCTAssertTrue(service.actions.last == .operation(.changes))
-        window.setContentSize(NSSize(width: 1000, height: 700))
+        window.setContentSize(NSSize(width: 900, height: 700))
         page.layoutSubtreeIfNeeded()
         XCTAssertTrue(shown.isHidden, "no room beside the conversation")
         // Over again once there is.

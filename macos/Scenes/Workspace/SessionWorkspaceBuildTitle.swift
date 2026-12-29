@@ -1,12 +1,11 @@
 import AppKit
 
 /// A buildable session's title: its project's name and its own, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
-final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
+final class SessionWorkspaceBuildTitle: NSView {
     /// The session named. One view names each session gone to.
     var model: SessionWorkspaceViewModel {
         didSet {
             guard model !== oldValue else { return }
-            log?.close()
             follow()
         }
     }
@@ -14,7 +13,6 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
     private let status = NSStackView(), spinner = NSProgressIndicator(), glyph = NSImageView(), words = NSTextField(labelWithString: "")
     private let project = TitleProject()
     private var turning = false
-    private var log: NSPopover?
     private var observing: [Observing] = []
 
     init(model: SessionWorkspaceViewModel) {
@@ -55,7 +53,6 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
     }
     isolated deinit {
         observing.forEach { $0.end() }
-        log?.close()
     }
 
     /// Beside the name, why Run is slow or did not start, and how Auto Rename goes: nothing else shows it.
@@ -103,25 +100,12 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
     // MARK: Its menu
 
     private func drop() {
-        let menu = SessionBuildMenu(model: model) { [weak self] in self?.showLog() }
+        let menu = SessionBuildMenu(model: model) { [model] in model.showKind(.output) }
         guard window != nil else { return }
         // Under where the title starts, its project's name where there is one.
         let start: NSView = project.isHidden ? name : project
         menu.popUp(positioning: nil, at: NSPoint(x: -8, y: start.isFlipped ? start.bounds.maxY + 6 : -6), in: start)
     }
-    private func showLog() {
-        guard let build = model.buildTerminal, name.window != nil else { return }
-        let popover = NSPopover()
-        popover.contentViewController = TerminalPaneController(session: build)
-        popover.contentSize = BuildLog.size
-        popover.behavior = .transient
-        popover.delegate = self
-        log = popover
-        popover.show(relativeTo: name.bounds, of: name, preferredEdge: name.isFlipped ? .maxY : .minY)
-    }
-
-    /// The log's terminal goes with it.
-    func popoverDidClose(_ notification: Notification) { if notification.object as? NSPopover === log { log = nil } }
 
     /// The name and a chevron. What it drops hangs under its leading edge, as wide as its own items make it.
     private final class TitleButton: NSButton {
@@ -194,7 +178,7 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
         items.append(running
             ? named(MenuCommand(String(localized: "Stop"), symbol: "stop.fill") { [model] in Task { await model.stopBuild() } }, "build-stop")
             : named(MenuCommand(String(localized: "Run \(model.runScheme)"), symbol: "play.fill", enabled: !starting && model.canRun) { [model] in model.run() }, "build-run"))
-        // A build never takes a pane, so this is the way to its log, where a failure is read: there once a build
+        // A build never takes a pane by itself, so this is a way to its log, the Output tab, where a failure is read: there once a build
         // has made one. Not while one is starting: the viewer and the build would both find no shell and each create one.
         if model.buildTerminal != nil {
             items.append(named(MenuCommand(String(localized: "Show Build Log"), symbol: "text.alignleft", enabled: build?.starting != true, run: showLog), "build-log"))

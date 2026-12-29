@@ -16,7 +16,7 @@ extension BuildTerminal {
 }
 extension DetachedShell: BuildTerminal {}
 
-/// The build log popover's size. The shell is created to fit it, since that is where it is read.
+/// About the size of the pane's Output tab, which the build's shell is created to fit, since that is where it is read.
 enum BuildLog { static let size = CGSize(width: 420, height: 560) }
 
 struct BuildSchemes: Decodable, Sendable {

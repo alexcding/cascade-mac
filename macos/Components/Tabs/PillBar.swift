@@ -29,7 +29,7 @@ final class PillBar: NSView {
     private static let inset: CGFloat = 2
     private let height: CGFloat, padding: CGFloat, fontSize: CGFloat, soft: Bool
 
-    /// `glass` draws the thumb as the pane strip's selected tab, in Liquid Glass. `soft` is for a menu: the parts share the bar's whole
+    /// `glass` draws the thumb in Liquid Glass. `soft` is for a menu: the parts share the bar's whole
     /// width, and track and thumb only tint the menu's own material.
     init(label: String, identifier: String, glass: Bool = false, height: CGFloat = Theme.Size.toolbarControl, padding: CGFloat = 12, fontSize: CGFloat = 13,
          fill: NSColor = Theme.palette.surfaceHover.nsColor, soft: Bool = false) {
@@ -73,14 +73,16 @@ final class PillBar: NSView {
         let moved = self.selection != selection && !self.segments.isEmpty && window != nil && owner == self.owner
         self.owner = owner
         guard segments != self.segments || selection != self.selection else { return }
-        if segments.map(\.id) != self.segments.map(\.id) {
+        let same = segments.map(\.id) == self.segments.map(\.id)
+        if !same {
             parts.forEach { $0.removeFromSuperview() }
             parts = segments.map { segment in Part { [weak self] in self?.select(segment.id) } }
             parts.forEach(addSubview)
         }
         self.segments = segments
         self.selection = selection
-        let sliding = moved && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // With a part come or gone the bar is given another width first, so there is no place to slide from.
+        let sliding = moved && same && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for (part, segment) in zip(parts, segments) {
             part.show(segment, size: fontSize, chosen: segment.id == selection, covered: inGlass != nil && !sliding && segment.id == selection, identifier: "\(name)-\(segment.id)")
         }
@@ -105,8 +107,10 @@ final class PillBar: NSView {
     private func place(sliding: Bool) {
         track.frame = bounds
         var x = Self.inset, chosen = NSRect.zero
+        // Short of room, the parts share what there is.
+        let shared = soft || bounds.width < intrinsicContentSize.width - 0.5
         for (part, segment) in zip(parts, segments) {
-            part.frame = NSRect(x: x, y: Self.inset, width: soft ? (bounds.width - Self.inset * 2) / CGFloat(parts.count) : part.textWidth + padding * 2, height: bounds.height - Self.inset * 2)
+            part.frame = NSRect(x: x, y: Self.inset, width: shared ? max(0, bounds.width - Self.inset * 2) / CGFloat(parts.count) : part.textWidth + padding * 2, height: bounds.height - Self.inset * 2)
             if segment.id == selection { chosen = part.frame }
             x = part.frame.maxX
         }

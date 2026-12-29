@@ -292,6 +292,45 @@ struct ChatScrollTests {
         }
     }
 
+    /// A diagram is as tall as it is only once it is drawn, less than was made room for, and an iPhone's chat opens while it is
+    /// still pushed in, before the beat runs.
+    @Test func aChatOfDiagramsOpensAtItsEndBeforeItAppears() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        stage.page.take(thread: "words", snapshot: Self.thread("words", turns: 10), revision: "1", sending: [])
+        try await Task.sleep(for: .milliseconds(400))
+        stage.page.rest()
+        _ = stage.film.cut()
+        // Drawn by no test before it.
+        let mix = ChatPages.mix.replacingOccurrences(of: "Ready?", with: "Drawn yet?")
+        stage.page.take(thread: "diagrams", snapshot: mix, revision: "1", sending: [])
+        try await Task.sleep(for: .seconds(1.5))
+        let frames = stage.film.cut()
+        #expect(frames.last.map { abs($0.y - $0.end) < 1 } == true, "\(frames.last.map { $0.end - $0.y } ?? -1) from its end")
+    }
+
+    /// A chat pushed over the list has its messages while it still comes in.
+    @Test func aPushedChatIsSeenAsItComes() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page
+        page.take(thread: "before", snapshot: Self.thread("before", turns: 4), revision: "1", sending: [])
+        try await Task.sleep(for: .milliseconds(400))
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        stage.window.rootViewController = navigation
+        try await Task.sleep(for: .milliseconds(200))
+        // Picked in the list, and pushed in the same go.
+        page.take(thread: "pushed", snapshot: Self.thread("pushed", turns: 4), revision: "1", sending: [])
+        navigation.pushViewController(page, animated: true)
+        var seen = false
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(8))
+            guard navigation.transitionCoordinator != nil else { break }
+            if stage.scroller.alpha == 1 { seen = true; break }
+        }
+        #expect(seen, "it came in empty")
+    }
+
     /// A long chat has its latest messages alone. The Mac is asked for older ones, once at a time, as the first is neared, and
     /// they come over it without moving what is read.
     /// `late`: that there are no more is known some frames before the last of them are read.

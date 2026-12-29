@@ -966,7 +966,7 @@ public final class AppViewModel {
         case .stopBuild: if canPerform(.stopBuild), let model = coordinator.activeWorkspaceModel { Task { await model.stopBuild() } }
         case .openFile: if canPerform(.openFile), let context = viewer.active { performWorkspaceOperation(.openFile, in: context) }
         case .saveFile: if let document = viewer.active?.activeDocument { Task { await document.save() } }
-        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id) { context.closeByHand(tab) }
+        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id), context.workspaceViewModel?.shutsPane(closing: tab) != true { context.closeByHand(tab) }
         case .findPage:
             if let history = activeHistory { history.find() }
             else if let document = viewer.active?.activeDocument { document.find() }
@@ -1060,8 +1060,10 @@ public final class AppViewModel {
     /// front. A session panel showing something else switches to Browser first.
     func newBrowserTab() {
         guard coordinator.canPresent, let context = viewer.active else { return }
+        // Over the pane's own blank page it is one more, as "+" is; with the pane shut that page is the new tab.
+        if context.workspaceViewModel?.showsPage == true, context.activeID == context.fillerPageID { context.fillerPageID = nil }
         // Selecting the new page shows the pages: asking for them first would open a blank tab too.
-        context.openBlankPage()
+        context.openBlankPage().controls.setEditingAddress(true)
     }
 
     /// Reorders the Projects list: `id` lands before `before`, or last when nil. The order is
@@ -1275,7 +1277,7 @@ public final class AppViewModel {
         if let existing = buildModels[context.id] { if let project { existing.adopt(project) }; return existing }
         guard let api, let project, project.ide == "xcode" else { return nil }
         // The build drives its shell with no view; the session under the same pair key is only
-        // the log popover's viewer, and adopts that shell when it is opened.
+        // the Output tab's viewer, and adopts that shell when it is opened.
         var shell: DetachedShell?
         let model = workspaceFactory.build(api: api, project: project, session: record, terminalFactory: { [weak self] in
             guard let self else { throw BackendError.operation(String(localized: "The workspace closed before the build could start.")) }

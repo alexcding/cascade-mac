@@ -161,7 +161,7 @@ import AppKit
     }
 
     fileprivate func layout() {
-        let bounds = view.bounds, height = CompactTabMetrics.barHeight, pill = CompactTabMetrics.pillHeight
+        let bounds = view.bounds, height = CompactTabMetrics.rowHeight, pill = CompactTabMetrics.pillHeight
         var end = bounds.width - 12
         func place(_ part: NSView, _ size: NSSize) {
             guard !part.isHidden else { return }
