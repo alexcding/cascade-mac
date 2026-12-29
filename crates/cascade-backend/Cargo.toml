@@ -21,6 +21,7 @@ agent-client-protocol = "5.10.0"
 tokio-util = { version = "0.7", features = ["codec", "compat", "rt"] }
 anyhow = "1.0"
 base64 = "0.22"
+percent-encoding = "2"
 axum = { version = "0.8.4", features = ["json", "ws"] }
 cascade-chat = { path = "../cascade-chat" }
 cascade-sync = { path = "../cascade-sync" }

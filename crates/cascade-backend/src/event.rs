@@ -110,6 +110,9 @@ pub enum Event {
         #[serde(rename = "runId")]
         run_id: String,
         outcome: &'static str,
+        /// The answer to one read from the terminal's screen, which the app presses there.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choice: Option<&'static str>,
     },
     /// A running agent's tool call or subagent started or ended, as its hooks report it: `phase`
     /// is `start`, `done` or `failed` for a call, `subagent-start` or `subagent-done` for a
@@ -261,7 +264,8 @@ mod tests {
             Value::from(Event::AgentPermissionDone {
                 id: "i".into(),
                 run_id: "r".into(),
-                outcome: "answered"
+                outcome: "answered",
+                choice: None
             }),
             json!({"type":"agent-permission-done","id":"i","runId":"r","outcome":"answered"})
         );

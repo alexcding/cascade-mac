@@ -337,6 +337,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "mime_guess",
+ "percent-encoding",
  "quinn",
  "rcgen",
  "regex",

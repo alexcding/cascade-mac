@@ -11,12 +11,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use hyper::{Method, StatusCode};
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::{client, delta, identity, quic};
+use super::{client, delta, identity, quic, screen};
 
 struct Idle {
     fingerprint: String,
@@ -64,7 +65,12 @@ pub(crate) struct Ask<'a> {
 impl Ask<'_> {
     fn held(&self) -> bool {
         let has = |name| self.path.split(['?', '&']).skip(1).any(|part| part.starts_with(name));
-        has("since=") && has("wait=") || self.path == "/api/session-input" && self.body.is_some_and(|body| body["wait"].is_u64())
+        (has("since=") || self.bytes()) && has("wait=") && !has("wait=0") || self.path == "/api/session-input" && self.body.is_some_and(|body| body["wait"].is_u64())
+    }
+
+    /// It is answered in bytes, not in JSON (`screen::answer`), and with what changed as it is.
+    fn bytes(&self) -> bool {
+        self.path.split('?').next() == Some(screen::SYNC)
     }
 
     /// A piece of a recording. Its end waits for the words.
@@ -75,7 +81,7 @@ impl Ask<'_> {
     /// A read's answers are told apart by all that is asked but how new they should be.
     fn key(&self) -> Option<(String, String)> {
         // A picture of a page is no change to the last one.
-        if !self.retry || matches!(self.path, "/api/session-browser" | "/api/session-input") {
+        if !self.retry || self.bytes() || matches!(self.path, "/api/session-browser" | "/api/session-input") {
             return None;
         }
         let (path, query) = self.path.split_once('?').unwrap_or((self.path, ""));
@@ -131,7 +137,10 @@ async fn converse_whole(ask: Ask<'_>, connect: Connect<'_>) -> Result<(StatusCod
             }
         }
     }
-    let value: Value = serde_json::from_slice(&answer.bytes).unwrap_or(Value::Null);
+    let value = match answer.status {
+        StatusCode::OK if ask.bytes() => Value::String(STANDARD.encode(&answer.bytes)),
+        _ => serde_json::from_slice(&answer.bytes).unwrap_or(Value::Null),
+    };
     if ask.path == "/api/dictation" && value["once"] == true {
         ONCE.lock().unwrap().insert(ask.id.to_owned());
     }

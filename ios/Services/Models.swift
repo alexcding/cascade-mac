@@ -97,6 +97,8 @@ struct Transcript: Codable, Sendable {
     var asks: [AgentAsk]?
     /// The same of a chat, as its thread tells of it (`ChatRequest`).
     var requests: JSONValue?
+    /// What is written in its message box, told with each answer. Nil from an older Mac.
+    var draft: SharedDraft?
 
     var waiting: [AgentAsk] {
         if let asks { return asks }

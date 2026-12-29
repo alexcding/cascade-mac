@@ -93,11 +93,14 @@ public enum Routes {
     public static let AGENT_STATUS = "/api/agent/status"
     public static let AGENT_CONVERSATION = "/api/agent/conversation"
     public static let AGENT_TRANSCRIPT = "/api/agent/transcript"
+    public static let SESSION_CHAT = "/api/session-chat"
+    public static let SESSION_STEP = "/api/session-step"
     public static let SEARCH = "/api/search"
     public static let LATEST = "/api/latest"
     public static let AGENT_COMMANDS = "/api/agent/commands"
     public static let AGENT_LAST_HOOK = "/api/agent/last-hook"
     public static let AGENT_PERMISSION = "/api/agent/permission"
+    public static let AGENT_PERMISSION_SCREEN = "/api/agent/permission/screen"
     /// The chat engine's calls: `{method, params}` → `{result}` or `{error:{message, code?}}`.
     public static let CHAT_RPC = "/api/chat/rpc"
     public static let LOGS = "/api/logs"
@@ -170,6 +173,7 @@ public enum Routes {
         "/api/remote/peers/\(encodeComponent(value))/projects"
     }
     public static let REMOTE_SESSION_STATUS = "/api/remote/session-status"
+    public static let REMOTE_SESSION_DRAFT = "/api/remote/session-draft"
     public static let REMOTE_PEER_SESSION_STATUS = "/api/remote/peers/:id/session-status"
     public static func remotePeerSessionStatus(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-status"
@@ -177,6 +181,10 @@ public enum Routes {
     public static let REMOTE_PEER_SESSION_TRANSCRIPT = "/api/remote/peers/:id/session-transcript"
     public static func remotePeerSessionTranscript(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-transcript"
+    }
+    public static let REMOTE_PEER_SESSION_CHAT = "/api/remote/peers/:id/session-chat"
+    public static func remotePeerSessionChat(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-chat"
     }
     public static let REMOTE_PEER_SESSION_BROWSER = "/api/remote/peers/:id/session-browser"
     public static func remotePeerSessionBrowser(_ value: String) -> String {

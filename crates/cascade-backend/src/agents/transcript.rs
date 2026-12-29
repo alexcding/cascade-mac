@@ -84,6 +84,7 @@ pub fn read(home: &Path, agent: Agent, worktree: &str, since: Option<&str>, conv
 /// when its result came (`endedAt`). It is the whole conversation, its older part without tools and
 /// thinking (`Earlier`). A first read (`since` is None) that would wait for that part tells only
 /// the end, marked `partial`, with a revision of its own: the next read has it all.
+#[cfg(test)]
 pub fn read_with(
     home: &Path,
     agent: Agent,

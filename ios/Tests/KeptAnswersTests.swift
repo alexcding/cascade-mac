@@ -66,6 +66,33 @@ import Testing
         #expect(await remote.parts == [.first, .init(last: 10, from: "t12"), .init(last: 0, from: "t2"), .init(last: 10, from: "t2")])
     }
 
+    @Test func olderMessagesThatDidNotComeAreAskedForAgain() async throws {
+        let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<14).map { "t\($0)" }
+        await remote.have(turns: turns)
+        await sessions.refresh()
+        let chat = ConversationViewModel(mac: mac, session: try #require(sessions.snapshot?.tasks.first), remote: remote, kept: kept)
+        await chat.refresh()
+        await remote.lose(true)
+        await chat.loadOlder()
+        #expect(chat.older == .failed && chat.snapshot == turns[12...].joined(separator: " "))
+        // The Mac is away, and answers again: they are asked for as the reader stands there.
+        await chat.refresh()
+        #expect(chat.error == "Reconnecting…" && chat.older == .failed)
+        await remote.lose(false)
+        await chat.refresh()
+        #expect(chat.error == nil && chat.older == .more)
+        await remote.lose(true)
+        await chat.loadOlder()
+        await remote.lose(false)
+        // The agent writes on, which is no reason to ask for them again.
+        await remote.have(turns: turns + ["t14"])
+        await chat.refresh()
+        #expect(chat.older == .failed && chat.snapshot?.hasSuffix("t14") == true)
+        await remote.have(turns: turns)
+        await chat.loadOlder()
+        #expect(chat.snapshot == turns[2...].joined(separator: " ") && chat.older == .more, "and when it is pressed")
+    }
+
     @Test func olderMessagesComeWhileOneSentHereIsStillOnItsWay() async throws {
         let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<14).map { "t\($0)" }
         await remote.have(turns: turns)

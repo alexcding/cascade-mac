@@ -185,8 +185,11 @@ import Testing
         let service = DictationService(), idle = SessionInput()
         service.resolve = { _ in idle }
         #expect(try await service.read(.init(target: target, seen: "long message", wait: 0), client: "phone") == "long message")
-        let written = SessionInput()
+        let written = SessionInput(), store = TestDefaults.store("kept-draft")
+        store.set("long message", forKey: "draft")
+        written.keep(under: "draft", in: store)
         #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "long message more")
+        #expect(store.string(forKey: "draft") == "long message more", "with no box here to keep it")
         // The box here comes back with what it had kept of it.
         #expect(written.reconcile("long message") == "long message more")
         // Once it held one, an empty draft is one that was sent or thrown away.
@@ -326,6 +329,8 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
     await chat.send("c")
+    // At work on it: one back at its prompt lets go of the bubble after three seconds, which a busy Mac may take to get here.
+    chat.setAgentState(busy: true, idle: false)
     fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("a", at: Date().addingTimeInterval(-600))], hooks: "installed")
     await chat.refresh()
     #expect(chat.pendingPrompts == ["c"])

@@ -2,7 +2,7 @@
 
 How a chat shows the same thing on this Mac, an iPhone and another Mac, and the same as the CLI in its terminal.
 
-Status: step 1 is built (the transcript's reader), and the backend's half of step 2 (IDs and pages). No app asks for pages yet. The rest is **design**, and the syncing in it is to be done by Loro ("The library").
+Status: this Mac's own chat of a session is on it (steps 1 to 4). So are a paired Mac's session here and an iPhone (step 5's conversation), which ask a Mac whose Cascade is older the old way. What is not marked as built is **design**. The syncing is done by Loro ("The library").
 
 ## The rule
 
@@ -27,6 +27,16 @@ Claude / Codex  <-->  CLI adapter  <-->  the session's state  <-->  client sync 
 
 A new CLI is a new adapter, and every client has it. A new kind of client changes no adapter.
 
+Who does what, as built:
+
+| Part | Where | Does | Never |
+|---|---|---|---|
+| CLI adapter | `AgentDriver` in the app, `AgentProbe` in the backend, one of each for a CLI | reads its messages, its text field (`promptField`) and what it asks on its screen (`screenPrompt`); knows its keys | knows a client |
+| Text field | `PromptMirror`, one for each terminal | keeps the CLI's text field and the draft the same | knows a CLI |
+| What it asks | `agents/permission.rs`, one list, filled by hooks and by `ScreenAsks` | holds each prompt until its first answer, and tells every screen when it goes | decides one itself |
+| Session's state | `cascade-sync`, `remote/sync.rs` on the owning Mac | the one truth: saves and streams it | knows a CLI's screen |
+| Chat screens | the Mac's chat, a paired Mac's, an iPhone's | show the state and send commands | touch a CLI |
+
 ## Today
 
 An open session on the iPhone is four reads, each with its own idea of what is new: the conversation (`session-transcript`), how the
@@ -40,7 +50,7 @@ agent is (`session-status`, `session-agent`), what it asks (within the transcrip
 | Conversation | the CLI's transcript file, followed by one reader | yes |
 | Agent | hooks and the transcript: working, at its prompt, stopped; its model and context | yes |
 | Asks | the permission bridge, and lists read from the terminal's screen | yes |
-| Draft | what is typed in any chat box | yes |
+| Draft | what is typed in any chat box, or in the CLI's own text field | yes |
 | Sent | messages typed into the CLI that its transcript does not have yet | yes |
 | Place | how far up a client scrolled and how much it loaded | **no, each client's own** |
 
@@ -67,11 +77,13 @@ Opening is the same request with no revision, and answers the latest page.
 
 ## Files
 
-The Mac a session runs on is the source of truth. Every screen is a read-only copy of it, that Mac's own chat too: what a person does there is a command, or typing in the draft.
+The Mac a session runs on is the source of truth. Every screen is a read-only copy of it, that Mac's own chat too: what a person does there is a command, a new draft among them.
 
 - **The owner's file**, `<data>/chats/<session>.loro`, has the first level: the state, the latest page, the draft. It is written before a change is told and goes with the session. When the app starts again, a screen that has all of
   it is sent nothing.
-- **A screen's file** (`Client::save`) has the messages and the draft, to show at once and with no connection. It has no state: a prompt out of a file may be answered long since. No app writes one yet.
+- **A paired screen's file** (`Client::save`) has the messages and the draft, to show at once and with no connection. It has no state: a prompt out of a file may be answered long since. A Mac has one for each session of a paired Mac it showed,
+  `<data>/chats/peers/<mac>/<session>.loro` (`sync.rs` `peer_session_chat`), gone with the session there or the pairing. An iPhone keeps the page it showed as before (`KeptAnswers`), and its copy in memory alone.
+  This Mac's own chat has none and needs none: it is answered here, in 11 to 19 ms for sessions of 146 to 255 MB, sooner than anything could be shown before it.
 - **An owner whose file is older than what a screen has** (the Mac lost its power) finds changes it never wrote there, and sends that screen the whole under a new name.
 - What was opened in a step is a screen's own, for as long as it is open: it is in no file and in no other screen.
 
@@ -105,7 +117,7 @@ As chat apps do it: the newest messages are live, history comes a page at a time
 - **Scrolling back grows what the client holds**, in memory alone. **New messages bring it back to the latest page**, and the older ones are let go.
   Someone reading further up is not moved: they are told there is something new, and the older pages go once they are back at the end, or send a message.
 
-A client that was away for longer than the latest page reaches back does not fetch what is between: it opens at the latest page, and what it missed is history like any other.
+A client that was away for longer than the latest page reaches back does not fetch what is between: it opens at the latest page, and what it missed is history like any other. A screen that still shows what was before (`Screen`, a chat this app keeps) does: the pages between are read until they come to it, so nothing goes from over the reader (`Client::apart`); past 40 pages, or in another conversation, it is let go.
 
 So the backend holds one page for each session someone looks at, whether the file has 1 MB or 1 GB, and a client one, more only while someone reads back. A cursor is a place in one file: after
 `/clear`, or in a file written anew, it is refused and the client opens again.
@@ -182,12 +194,15 @@ Each part of `state` and each item of the log is a **row** of the table, and is 
 - `start` is where the latest page begins: conversation rows before it are let go. `earlier` is the cursor of the page before, or null at the beginning.
 - `check` is a hash of the name or `id`, and the `seq`, of every row the client should have now. When its own differ, it empties its table and asks again from nothing. A mistake in
   the sync then mends itself with the next change, and is logged.
+- **The draft is one value**, as every other part of the state: the last change to reach the owner wins, on every screen (decided 2026-12-29). Two people typing at the same moment lose one's letters.
+  What was typed with no connection goes over the owner's draft at the next one; with nothing typed meanwhile, the owner's is taken. Sent, it is empty everywhere.
+  Where a reader is, the cursor and the steps opened are each screen's own.
 - `do` is `send`, `answer`, `dismiss`, `stop` or `draft`. The command's `id` makes one sent twice happen once.
 - **A part, a `kind` or a field a client does not know is left alone**, so an older app goes on working when something is added. `v` changes only when that is not enough.
 
 ## The library
 
-The syncing is **Loro**'s (loro.dev, MIT, a Rust crate), not ours. `ChatSession` is one Loro document: `state` a map, `draft` in it a text, `log` a list of maps. The JSON above is what is in the document;
+The syncing is **Loro**'s (loro.dev, MIT, a Rust crate), not ours. A session is two Loro documents: the state, a map with the draft in it, and the log, a list of maps. The JSON above is what is in the document;
 what goes over the network is Loro's own binary. Both apps already have Rust in them (the backend, `ios/Transport`), so its Swift package is not needed.
 
 | Made by hand above | Loro's |
@@ -197,10 +212,9 @@ what goes over the network is Loro's own binary. Both apps already have Rust in 
 | merging into the client's copy, `check` | `import`, which takes a change once, in any order |
 | a client that starts from nothing | `export(shallow_snapshot)`: the document as it is, without its past |
 | telling the views | `subscribe` |
-| two people typing in the draft | its text, which merges both |
 
 **Ours is what no library has:** the adapters, history read from the CLI's file, the connection, and the rule that the owner decides. A document like this takes the last write, where a prompt must take the first
-answer. So a client writes nothing in it but the draft: all else is a command, and the owner writes what came of it.
+answer. So a client writes nothing in it: all it does is a command, and the owner writes what came of it.
 
 The document's past is dropped but for the last 250 to 500 changes, or it grows for as long as the agent works. A client from before that is given the document whole.
 
@@ -225,8 +239,7 @@ Tried as well:
 - **1,000 damaged updates**: Loro refused 956 and 44 did no harm. Automerge left all of them out and said nothing. Yjs took 275 and had wrong text. Our connection is encrypted and drops what is damaged before that.
 - **1 Mbps, 50 ms each way**: the latest page opens in 0.23 s with Loro, a new line shows after 65 ms.
 
-Three documents for each session: the state, the log and the draft. Each is written by others (a client writes the draft and nothing else, so what it sends can touch nothing else) and one update could not
-put its state before its log. An answer has what is new of all three. It is Loro's binary, so the JSON above is what a screen reads out of its copy. For now the log's items are the chat thread's own messages and
+Two documents for each session, the state and the log, as one update could not put its state before its log. An answer has what is new of both. It is Loro's binary, so the JSON above is what a screen reads out of its copy. For now the log's items are the chat thread's own messages and
 activities, which both apps draw already.
 
 Loro itself loses two things: the order of an object's fields, and whole numbers past `i64`. So a value with fields or items is kept as its JSON text, exactly as it was, and only the entity's own fields are Loro's.
@@ -317,15 +330,24 @@ Send, answer, dismiss, stop, and edit the draft. Each has an ID, so one asked fo
 
 **The first answer wins.** A prompt shows on every client. Answered or dismissed on one, it leaves the others with the next answer to
 their held request, and a late answer is told it no longer waits. Answered in the terminal, the same. Dismissed means left to the terminal, where the
-CLI still asks. This works today for approvals, each way by its own path; here it is one.
+CLI still asks.
+
+**A prompt comes from a hook, or from the screen, into one list.** With hooks installed the CLI tells of it (`agents::permission::request`). Where none does, not installed or not trusted yet, `ScreenAsks` looks at the
+terminal once its output comes to rest, and the CLI's adapter reads the permission there (`AgentDriver.screenPrompt`): only one shown whole, its heading, its command and its choices in sight. A long one that scrolls or is cut short stays the terminal's, and so does Codex's for a file edit, which does not say what it would write. It is offered through
+`/api/agent/permission/screen` to the same list, so every screen shows and answers it with what it has already. A yes for this once and a no are all it offers; the CLI's lasting choices stay in the terminal. The answer
+comes back to the app, which looks again: the same prompt still up, its marker seen on the yes, and only then Return, to the agent and never to a shell. A no is Escape. Answered in the terminal, it goes from every
+screen; a hook that tells of the same prompt takes its place.
 
 ## The CLI and the chat
 
 The same as the terminal, as far as the CLI tells of it. What it does not:
 
 - Text as it is being written: the transcript has a message once it is whole.
-- What is typed in the CLI's own prompt and not sent. The shared draft is the chat boxes'.
-- A list or a question no hook tells of. Codex's are read from the screen; Claude's lists are not, and show as a note.
+- A list or a question no hook tells of. Codex's lists are read from the screen; Claude's are not, and show as a note. A permission is read from both.
+
+**What is typed in the CLI's text field is the draft too**, both ways (`PromptMirror`): written in the terminal it is in every chat box, and written in a box it is in the CLI's field. The later change wins. It is typed
+only at the agent's own empty or agreed prompt, never at a question or a shell. A draft the CLI would act on as it is typed is left out of the terminal: one starting with `/`, `!` or `?`, ending in `@…`, over ten
+lines or a thousand characters. A message being sent holds it, so a draft never goes in front of a message.
 
 ## The client
 
@@ -360,9 +382,11 @@ Each step ships by itself. The routes of today stay for older iPhones and Macs.
 2. **Pages of a fixed size**: IDs from the line and the backend's read of a page (`agents/transcript/page.rs`, `before` in the transcript's request), built. Left: the latest page kept to its size, and the chat view joining one above, and letting them go at the end, without moving what is read.
    What was said before the end is then kept for older clients alone (`Earlier`).
 3. **The state and its one request**, in the backend, beside the routes there are. Built: `crates/cascade-sync` has the owner's side and a client's, over Loro, and `POST /api/session-sync`
-   (`remote/sync.rs`) serves a session on this Mac and to a paired device. No app asks for it yet. Left: the draft, which the crate syncs and the app still keeps its own way, and `sent`.
-4. **`ChatClient`, for this Mac's chat.** Its one-second timer and its second read go.
-5. **The iPhone and a paired Mac's session** on it.
+   (`remote/sync.rs`) serves a session on this Mac and to a paired device. The draft is in the state. Left: `sent`.
+4. **This Mac's chat.** Built for the conversation: `cascade_sync::Screen` is a screen's copy read as the thread the chat view draws, and `GET /api/session-chat` (`remote/sync.rs`) has one for each
+   chat this app keeps. Each poll reads it; older pages come with `older=true`, back to a message of the person's. Nothing goes from over a reader while that copy is kept.
+   The same answer tells how the agent is (`agent`: back at its prompt, asking there, what its CLI can do), so the chat has one reader. What the person said long before, for Up in the box, is read once as the chat is shown.
+5. **The iPhone and a paired Mac's session** on it. Built: the conversation, how the agent is and what it asks come in one answer.
 6. **Cascade's own chats** on it.
 
 ## How it is proved

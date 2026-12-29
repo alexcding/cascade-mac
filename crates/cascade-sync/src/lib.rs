@@ -2,19 +2,21 @@
 //! and who may write it.
 //!
 //! The Mac a session runs on has its `Owner`, and every screen, that Mac's own included, a `Client`. A client says what it
-//! has (`Client::have`), and is answered with what is new (`Owner::answer`). It is three documents, since each is written and
-//! sent in its own way: the state (what the agent does and asks), the log (the latest page), and the draft, the one thing a
-//! client writes.
+//! has (`Client::have`), and is answered with what is new (`Owner::answer`). It is two documents, since each is sent in its own
+//! way: the state (what the agent does and asks, the draft) and the log (the latest page). The owner alone writes in them: what
+//! is done on a screen, typing in the draft too, is asked of that Mac, and comes back as the state it made.
 //!
 //! Both are kept in a file (`save`, `open`, `file`), so that a screen shows a session at once, and has only what is new to ask for.
 use std::fmt;
 
 pub mod file;
 mod history;
+mod screen;
 
 pub use history::Page;
+pub use screen::Screen;
 
-use loro::{ExportMode, Frontiers, LoroDoc, LoroMap, LoroValue, UpdateOptions, ValueOrContainer, VersionVector};
+use loro::{ExportMode, Frontiers, LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
 use serde_json::{Map, Value};
 
 /// How many changes of a document are kept at least for a client that was away, and twice as many at most. One from before
@@ -22,15 +24,12 @@ use serde_json::{Map, Value};
 const PAST: usize = 250;
 /// From what size on changes are held against the document whole, and the shorter sent.
 const LARGE: usize = 16 * 1024;
-/// The longest draft edit taken from a client.
-const EDIT: usize = 1024 * 1024;
 
 /// What a saved copy begins with. Another version's is not opened, and made anew.
-const SAVED: &[u8] = b"cascade-sync 1";
+const SAVED: &[u8] = b"cascade-sync 2";
 
 const STATE: &str = "state";
 const LOG: &str = "log";
-const DRAFT: &str = "draft";
 
 /// What was sent cannot be used. The one who sent it is asked again, from nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -125,30 +124,27 @@ pub struct Owner {
     table: String,
     state: Written,
     log: Written,
-    draft: LoroDoc,
     told: Map<String, Value>,
     items: Vec<Value>,
 }
 
-impl Owner {
-    /// With `draft`, what was typed and not sent.
-    pub fn new(draft: &str) -> Self {
-        let owner = Self { table: name(), state: Written::new(), log: Written::new(), draft: LoroDoc::new(), told: Map::new(), items: Vec::new() };
-        type_in(&owner.draft, draft);
-        owner
+impl Default for Owner {
+    fn default() -> Self {
+        Self { table: name(), state: Written::new(), log: Written::new(), told: Map::new(), items: Vec::new() }
     }
+}
 
+impl Owner {
     /// It as it is now, for `open`.
     pub fn save(&self) -> Vec<u8> {
-        let draft = self.draft.export(ExportMode::Snapshot).unwrap_or_default();
-        pack(&[SAVED, self.table.as_bytes(), &whole(&self.state.doc), &whole(&self.log.doc), &draft])
+        pack(&[SAVED, self.table.as_bytes(), &whole(&self.state.doc), &whole(&self.log.doc)])
     }
 
     /// What was saved, or nothing when that cannot be read. It goes on under the same name, so a client that has all of it is sent
     /// nothing. It writes as another than the one that saved, whose last changes may not be in the file: one with those is
     /// known by them (`answer`).
     pub fn open(saved: &[u8]) -> Option<Self> {
-        let [version, table, state, log, draft] = unpack(saved)?;
+        let [version, table, state, log] = unpack(saved)?;
         if version != SAVED || table.is_empty() {
             return None;
         }
@@ -157,7 +153,7 @@ impl Owner {
         let (state, log) = (written(state)?, written(log)?);
         let Value::Object(told) = json(state.doc.get_map(STATE).get_deep_value()) else { return None };
         let Value::Array(items) = json(log.doc.get_list(LOG).get_deep_value()) else { return None };
-        Some(Self { table: String::from_utf8(table.to_vec()).ok()?, state, log, draft: of(draft)?, told, items })
+        Some(Self { table: String::from_utf8(table.to_vec()).ok()?, state, log, told, items })
     }
 
     /// The session's state now, each of its parts under its name. Whether it is another than before.
@@ -231,31 +227,19 @@ impl Owner {
         true
     }
 
-    pub fn draft(&self) -> String {
-        self.draft.get_text(DRAFT).to_string()
+    /// The state, as it was last set.
+    pub fn state(&self) -> &Map<String, Value> {
+        &self.told
     }
 
-    /// The draft is `text` by this Mac's own doing: sent, or put back.
-    pub fn set_draft(&mut self, text: &str) {
-        type_in(&self.draft, text);
-    }
-
-    /// What a client typed (`Client::typing`). Whether it changed anything.
-    pub fn typed(&mut self, bytes: &[u8]) -> Result<bool, Refused> {
-        let [table, edit] = unpack(bytes).ok_or(Refused)?;
-        if table != self.table.as_bytes() || edit.len() > EDIT {
-            return Err(Refused);
-        }
-        let before = self.draft.oplog_vv();
-        match self.draft.import(edit) {
-            Ok(told) if told.pending.is_none() => Ok(self.draft.oplog_vv() != before),
-            _ => Err(Refused),
-        }
+    /// The latest page, as it was last set.
+    pub fn log(&self) -> &[Value] {
+        &self.items
     }
 
     /// What a client that has `have` (`Client::have`) lacks, or nothing when it lacks nothing.
     pub fn answer(&mut self, have: &[u8]) -> Option<Vec<u8>> {
-        let mut have = unpack::<5>(have).filter(|[table, ..]| *table == self.table.as_bytes());
+        let mut have = unpack::<3>(have).filter(|[table, ..]| *table == self.table.as_bytes());
         // It has what this owner never wrote: this one was opened from a file older than that. They are other documents by now.
         let ahead = |doc: &LoroDoc, have: &[u8]| VersionVector::decode(have).is_ok_and(|have| !doc.oplog_vv().includes_vv(&have));
         if have.is_some_and(|have| ahead(&self.state.doc, have[1]) || ahead(&self.log.doc, have[2])) {
@@ -264,21 +248,12 @@ impl Owner {
         }
         let of = |doc: &LoroDoc, at: usize| Part::of(doc, have.map(|have| have[at]));
         let (state, log) = (of(&self.state.doc, 1), of(&self.log.doc, 2));
-        // The draft keeps its past, so a client is never behind it, and what a client has beyond it was typed there.
-        let draft = match have.and_then(|have| VersionVector::decode(have[3]).ok()) {
-            Some(have) if have.includes_vv(&self.draft.oplog_vv()) => Part::Same,
-            Some(have) => self.draft.export(ExportMode::updates(&have)).map_or(Part::Same, Part::Changes),
-            None => self.draft.export(ExportMode::Snapshot).map_or(Part::Same, Part::Whole),
-        };
-        let parts = [state.pack(), log.pack(), draft.pack()];
-        let heard = self.draft.oplog_vv();
-        // Also told by itself: that what it typed has come.
-        let knows = have.and_then(|have| VersionVector::decode(have[4]).ok()).is_some_and(|known| known == heard);
-        if knows && parts.iter().all(|(kind, _)| *kind == 0) {
+        let parts = [state.pack(), log.pack()];
+        if have.is_some() && parts.iter().all(|(kind, _)| *kind == 0) {
             return None;
         }
         let kinds = parts.map(|(kind, _)| kind);
-        Some(pack(&[self.table.as_bytes(), &kinds, parts[0].1, parts[1].1, parts[2].1, &heard.encode()]))
+        Some(pack(&[self.table.as_bytes(), &kinds, parts[0].1, parts[1].1]))
     }
 }
 
@@ -287,43 +262,32 @@ impl Owner {
 pub struct Told {
     pub state: bool,
     pub log: bool,
-    pub draft: bool,
-    /// The older pages were let go: the conversation went on too far, or is another.
+    /// The older pages are not shown: the conversation went on too far, or is another (`Client::apart`).
     pub history: bool,
 }
 
 /// One screen's copy of a session.
+#[derive(Default)]
 pub struct Client {
     /// The owner's, or empty with nothing of it yet, and after what could not be used.
     table: Vec<u8>,
     state: LoroDoc,
     log: LoroDoc,
-    draft: LoroDoc,
-    /// What the owner has of the draft.
-    heard: VersionVector,
     history: history::History,
 }
 
-impl Default for Client {
-    fn default() -> Self {
-        Self { table: Vec::new(), state: LoroDoc::new(), log: LoroDoc::new(), draft: LoroDoc::new(), heard: VersionVector::default(), history: Default::default() }
-    }
-}
-
 impl Client {
-    /// Its log and draft, for `open`, with what was typed and has not come to the owner. Not the state: a prompt out of a file
-    /// may be answered long since, so that is always asked for.
+    /// Its log, for `open`. Not the state: a prompt out of a file may be answered long since, so that is always asked for.
     pub fn save(&self) -> Vec<u8> {
-        let draft = self.draft.export(ExportMode::Snapshot).unwrap_or_default();
-        pack(&[SAVED, &self.table, &whole(&self.log), &draft, &self.heard.encode()])
+        pack(&[SAVED, &self.table, &whole(&self.log)])
     }
 
     /// What was saved, or nothing when that cannot be read.
     pub fn open(saved: &[u8]) -> Option<Self> {
-        let [version, table, log, draft, heard] = unpack(saved)?;
+        let [version, table, log] = unpack(saved)?;
         let of = |bytes: &[u8]| merged(&LoroDoc::new(), 2, bytes, false).ok()?.doc;
         (version == SAVED).then_some(())?;
-        Some(Self { table: table.to_vec(), state: LoroDoc::new(), log: of(log)?, draft: of(draft)?, heard: VersionVector::decode(heard).ok()?, history: Default::default() })
+        Some(Self { table: table.to_vec(), log: of(log)?, ..Self::default() })
     }
 
     /// What it has, for the owner to answer with the rest.
@@ -331,7 +295,7 @@ impl Client {
         if self.table.is_empty() {
             return Vec::new();
         }
-        pack(&[&self.table, &self.state.oplog_vv().encode(), &self.log.oplog_vv().encode(), &self.draft.oplog_vv().encode(), &self.heard.encode()])
+        pack(&[&self.table, &self.state.oplog_vv().encode(), &self.log.oplog_vv().encode()])
     }
 
     /// Takes an answer, late or twice too. One it cannot use shows nothing wrong, and is mended by the next, which is whole.
@@ -345,30 +309,20 @@ impl Client {
 
     fn merge(&mut self, answer: &[u8]) -> Result<Told, Refused> {
         let shown = if self.history.reading() { self.latest() } else { Vec::new() };
-        let [table, kinds, state, log, draft, heard] = unpack(answer).ok_or(Refused)?;
-        let &[state_kind, log_kind, draft_kind] = kinds else { return Err(Refused) };
-        let heard = VersionVector::decode(heard).map_err(|_| Refused)?;
+        let [table, kinds, state, log] = unpack(answer).ok_or(Refused)?;
+        let &[state_kind, log_kind] = kinds else { return Err(Refused) };
         let same = self.table == table;
         // Changes to documents it does not have, from an owner that has since ended or before a mistake.
-        if !same && [state_kind, log_kind, draft_kind].iter().any(|kind| *kind != 2) {
+        if !same && [state_kind, log_kind].iter().any(|kind| *kind != 2) {
             return Err(Refused);
         }
         let state = merged(&self.state, state_kind, state, same)?;
         let log = merged(&self.log, log_kind, log, same)?;
-        // What was typed here and is not with the owner is typed again into a draft that is another.
-        let mine = (!same && !self.heard.includes_vv(&self.draft.oplog_vv())).then(|| self.draft());
-        let draft = merged(&self.draft, draft_kind, draft, same)?;
-        let mut told = Told { state: state.changed, log: log.changed, draft: draft.changed, history: false };
+        let mut told = Told { state: state.changed, log: log.changed, history: false };
         self.state = state.doc.unwrap_or_else(|| std::mem::take(&mut self.state));
         self.log = log.doc.unwrap_or_else(|| std::mem::take(&mut self.log));
-        self.draft = draft.doc.unwrap_or_else(|| std::mem::take(&mut self.draft));
-        if same { self.heard.merge(&heard) } else { self.heard = heard }
         self.table = table.to_vec();
-        if let Some(mine) = mine {
-            type_in(&self.draft, &mine);
-        }
         if told.log && self.history.reading() && !self.history.slid(shown, &self.latest()) {
-            self.history.clear();
             told.history = true;
         }
         Ok(told)
@@ -400,6 +354,22 @@ impl Client {
         self.history.wants()
     }
 
+    /// More came at once than the latest page holds, so what was shown before is not joined to it. It is again once the pages asked
+    /// for (`older`) come to it.
+    pub fn apart(&self) -> bool {
+        self.history.apart()
+    }
+
+    /// It is too far, or of another conversation: the latest page alone is shown, without the pages read to look for it.
+    pub fn let_go(&mut self) {
+        self.history.let_go();
+    }
+
+    /// What the owner tells of items that are no longer in its latest page: a step that ended since (`History::ended`).
+    pub(crate) fn ended(&mut self, late: &Map<String, Value>) -> bool {
+        self.history.ended(late)
+    }
+
     /// The answer to the question for the page before, with what it was asked with.
     pub fn take_page(&mut self, asked: &str, mut page: Value) -> Page {
         let latest = self.latest();
@@ -414,24 +384,6 @@ impl Client {
     /// The latest page.
     pub fn log(&self) -> Value {
         json(self.log.get_list(LOG).get_deep_value())
-    }
-
-    pub fn draft(&self) -> String {
-        self.draft.get_text(DRAFT).to_string()
-    }
-
-    /// The draft is `text` on this screen now. It shows here at once, and goes to the owner with `typing`.
-    pub fn set_draft(&mut self, text: &str) {
-        type_in(&self.draft, text);
-    }
-
-    /// What was typed here that the owner is not known to have, or nothing. It may be sent any number of times.
-    pub fn typing(&self) -> Option<Vec<u8>> {
-        if self.table.is_empty() || self.heard.includes_vv(&self.draft.oplog_vv()) {
-            return None;
-        }
-        let edit = self.draft.export(ExportMode::updates(&self.heard)).ok()?;
-        Some(pack(&[&self.table, &edit]))
     }
 }
 
@@ -471,17 +423,6 @@ fn change(map: &LoroMap, old: &Map<String, Value>, new: &Map<String, Value>) {
     for (key, value) in new.iter().filter(|(key, value)| old.get(*key) != Some(value)) {
         map.insert(key, exact(value)).expect("a map of its own document");
     }
-}
-
-/// Makes the draft `text` by the edits between them, so that two who type at once both keep what they typed.
-fn type_in(doc: &LoroDoc, text: &str) {
-    let draft = doc.get_text(DRAFT);
-    let quick = UpdateOptions { timeout_ms: Some(20.0), ..Default::default() };
-    // Two long texts with little in common: by its lines, which takes no time.
-    if draft.update(text, quick).is_err() {
-        draft.update_by_line(text, UpdateOptions::default()).expect("no time is set");
-    }
-    doc.commit();
 }
 
 /// A value as it is kept in a document. Loro has no order for the fields of an object, and its whole numbers end where `i64` does:

@@ -28,6 +28,8 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     func pairs(as peer: RemotePeer) { lock.withLock { _paired = peer } }
     func pairingLasts(_ seconds: Int) { lock.withLock { _pairingSeconds = seconds } }
     private func log(_ call: String) { lock.withLock { _calls.append(call) } }
+    private var _failsTranscript = false
+    var failsTranscript: Bool { get { lock.withLock { _failsTranscript } } set { lock.withLock { _failsTranscript = newValue } } }
 
     func status() async throws -> RemoteStatus { log("status"); return lock.withLock { _status } }
     func setEnabled(_ enabled: Bool) async throws -> RemoteStatus {
@@ -85,11 +87,27 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     }
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript {
         log("transcript \(id) \(session)")
+        if failsTranscript { throw BackendError.operation("connect to 192.0.2.1") }
         return AgentTranscript(revision: "", turns: [], hooks: nil)
     }
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue {
         log("thread \(id) \(session)")
         return ["revision": "", "snapshot": .null]
+    }
+    /// What a session's chat is answered, one after another, the last again and again.
+    private var _sessionChats: [JSONValue] = []
+    var sessionChats: [JSONValue] { get { lock.withLock { _sessionChats } } set { lock.withLock { _sessionChats = newValue } } }
+    private var _holds = false
+    var holds: Bool { get { lock.withLock { _holds } } set { lock.withLock { _holds = newValue } } }
+    private func nextChat() -> JSONValue? { lock.withLock { _sessionChats.count > 1 ? _sessionChats.removeFirst() : _sessionChats.first } }
+    func sessionChat(peer id: String, session: String, since: String?, older: Bool, wait: Int) async throws -> JSONValue {
+        log("chat \(id) \(session) \(since ?? "")")
+        if failsTranscript { throw BackendError.operation("connect to 192.0.2.1") }
+        // As that Mac holds a poll until there is something newer.
+        if wait > 0, since != nil, holds { try await Task.sleep(for: .seconds(30)) }
+        // Nothing to give: an older Cascade there.
+        guard let reply = nextChat() else { throw BackendError.operation("Not found") }
+        return reply
     }
     func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue {
         log("step \(id) \(session) \(step)")
@@ -103,6 +121,7 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     var draft: String { get { lock.withLock { _draft } } set { lock.withLock { _draft = newValue } } }
     func asks(_ asked: [(id: String, request: AgentPermissionPrompt.Details)]) { lock.withLock { _asked = asked } }
     func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked {
+        log("asks \(id) \(session)")
         while true {
             try Task.checkCancellation()
             let asked = lock.withLock { _asked }, revision = asked.map(\.id).joined(separator: ",")
@@ -143,6 +162,9 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws {
         lock.withLock { results.append((key, ok, error)) }
     }
+    private var _drafts: [String: SharedDraft] = [:]
+    var drafts: [String: SharedDraft] { lock.withLock { _drafts } }
+    func setSessionDraft(_ draft: SharedDraft?, task: String) async throws { lock.withLock { _drafts[task] = draft } }
     func setSessionStatus(_ report: RemoteSessionReport) async throws {
         lock.withLock { reported.append(report.sessions) }
     }
@@ -291,6 +313,71 @@ private func event(_ json: String) throws -> ServerEvent {
     let row = try #require(SidebarEntry.remoteRows(older).first { $0.destination == .remoteSession(peer: "ab", session: "s1") })
     guard case .session(let state) = row.role else { Issue.record("not a session row"); return }
     #expect(state.live && !state.busy)
+}
+
+/// What was kept here of a paired Mac's chat is on screen before that Mac is heard, stays there while it is away, and is then as it is there.
+@MainActor @Test func aPairedMacsChatShowsWhatWasKeptUntilThatMacAnswers() async throws {
+    let remote = FakeRemote(), terminal = TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true)
+    var away = false
+    let chat = AppViewModel.remoteChat(peer: "ab", session: session("s1", title: "Build"), cli: "claude", service: remote, away: { away },
+                                       terminal: terminal, showTerminal: {}, openLink: { _ in true })
+    defer { chat.retire() }
+    func reply(_ sequence: Int, partial: Bool, _ text: String) -> JSONValue {
+        ["revision": .string("\(sequence)"), "partial": .bool(partial), "from": "m", "earlier": .bool(false),
+         "agent": partial ? .null : ["atPrompt": .null, "asking": .bool(true), "profile": ["id": "claude", "queuesMidTurn": .bool(true)]],
+         "snapshot": ["snapshotSequence": .number(Double(sequence)), "thread": ["id": "transcript-s1", "messages": [["id": "m", "role": "user", "text": .string(text)]], "activities": []]]]
+    }
+    remote.sessionChats = [reply(1, partial: true, "kept"), reply(2, partial: false, "now"), ["revision": "2"]]
+    chat.appear()
+    // What it reads by itself, as it does while shown, is not what is looked at.
+    chat.disappear()
+    let native = try #require(chat.native)
+    // Nothing draws it here.
+    native.onFail = {}
+    await chat.refresh()
+    for _ in 0..<200 where native.read < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(native.read == 2)
+    #expect(native.snapshot.json.contains("now"))
+    #expect(remote.calls.filter { $0.hasPrefix("chat ab s1") }.prefix(2) == ["chat ab s1 ", "chat ab s1 1"], "read on at once")
+    #expect(!remote.calls.contains { $0.hasPrefix("thread") })
+    // How the agent is came with it: nothing else is read for that, but once for what was said long before.
+    await chat.refresh()
+    for _ in 0..<200 where !remote.calls.contains("transcript ab s1") { try await Task.sleep(for: .milliseconds(10)) }
+    await chat.refresh()
+    #expect(remote.calls.filter { $0 == "transcript ab s1" }.count == 1)
+
+    remote.failsTranscript = true
+    away = true
+    await chat.refresh()
+    #expect(chat.error?.hasPrefix(String(localized: "Reconnecting")) == true && native.snapshot.json.contains("now"))
+    remote.failsTranscript = false
+    await chat.refresh()
+    #expect(chat.error == nil)
+}
+
+/// The poll is held by the other Mac until there is something newer, and older messages are had meanwhile.
+@MainActor @Test func olderMessagesOfAPairedMacsChatDoNotWaitForItsPoll() async throws {
+    let remote = FakeRemote(), terminal = TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true)
+    let chat = AppViewModel.remoteChat(peer: "ab", session: session("s1", title: "Build"), cli: "claude", service: remote,
+                                       terminal: terminal, showTerminal: {}, openLink: { _ in true })
+    defer { chat.retire() }
+    func reply(_ sequence: Int, from: String, _ texts: [String]) -> JSONValue {
+        let messages = texts.map { JSONValue.object(["id": .string($0), "role": "user", "text": .string($0)]) }
+        return ["revision": .string("\(sequence)"), "partial": .bool(false), "from": .string(from), "earlier": .bool(true), "agent": ["asking": .bool(false)],
+                "snapshot": ["snapshotSequence": .number(Double(sequence)), "thread": ["id": "transcript-s1", "messages": .array(messages), "activities": []]]]
+    }
+    remote.sessionChats = [reply(1, from: "new", ["new"]), reply(2, from: "old", ["old", "new"])]
+    remote.holds = true
+    chat.appear()
+    let native = try #require(chat.native)
+    native.onFail = {}
+    func settle(_ done: () -> Bool) async throws { for _ in 0..<300 where !done() { try await Task.sleep(for: .milliseconds(10)) } }
+    // Shown, and the next poll is on its way.
+    try await settle { remote.calls.contains("chat ab s1 1") }
+    #expect(remote.calls.contains("chat ab s1 1"))
+    native.onNearTop()
+    try await settle { native.snapshot.json.contains("old") }
+    #expect(native.snapshot.json.contains("old"))
 }
 
 @MainActor @Test func aPairedMacsSessionShowsItsConversationAsAChatThatTypesIntoItsTerminal() async throws {
@@ -783,6 +870,8 @@ private func event(_ json: String) throws -> ServerEvent {
                                                           .init(id: "allow-always", role: "allow", sessionOnly: true)])
     remote.asks([("p1", .init(tool: "Bash", detail: "git push", reason: "")), ("p2", .init(tool: "Bash", detail: "ls", reason: "", prompt: lasting)),
                  ("p3", .init(tool: "Bash", detail: "pwd", reason: ""))])
+    // That Mac has an older Cascade.
+    asks.askApart()
     asks.watch(PermissionWatcher(show: { shown = $0 }, movedToTerminal: {}))
     defer { asks.stop() }
     try await soon { shown?.id == "p1" }
@@ -802,10 +891,29 @@ private func event(_ json: String) throws -> ServerEvent {
                                .init(task: "s1", id: "p3", reply: .init(choice: "deny"))])
 }
 
+/// They come with the conversation, and go from here once answered on any screen.
+@MainActor @Test func whatAPairedMacsAgentAsksComesWithItsConversation() async throws {
+    let remote = FakeRemote(), asks = RemoteAsks(peer: "ab", session: "s1", service: remote)
+    var shown: AgentPermissionPrompt?
+    let ask: JSONValue = [["id": "p1", "request": ["tool": "Bash", "detail": "git push", "reason": ""]]]
+    asks.told(ask, revision: 5)
+    asks.watch(PermissionWatcher(show: { shown = $0 }, movedToTerminal: {}))
+    #expect(shown?.detail == "git push")
+    asks.told(nil, revision: 5)
+    #expect(shown?.id == "p1", "as they were")
+    asks.told([], revision: 6)
+    #expect(shown == nil)
+    asks.told(ask, revision: 5)
+    #expect(shown == nil, "read before the last")
+    #expect(!remote.calls.contains { $0.hasPrefix("asks") })
+}
+
 @MainActor @Test func aDraftIsTheSameHereAndOnTheOtherMac() async throws {
     let remote = FakeRemote(), input = SessionInput()
     remote.draft = "written there"
     let draft = RemoteDraft(input: input, key: "synced", store: TestDefaults.store("remote-draft"), target: { .init(task: "s1", run: "r1", mode: .chat) }, exchange: { try await remote.sessionInput(peer: "ab", $0) })
+    // That Mac has an older Cascade, which tells its draft to who asks for it.
+    _ = draft.hear(nil)
     let following = Task { await draft.follow { "" } }
     defer { following.cancel() }
     try await soon { input.text == "written there" }
@@ -822,6 +930,27 @@ private func event(_ json: String) throws -> ServerEvent {
     try await soon { input.text.isEmpty }
 }
 
+/// It comes with the conversation, and the last to write has it.
+@MainActor @Test func aPairedMacsDraftComesWithItsConversation() async throws {
+    let input = SessionInput(), there = SessionInput(), service = DictationService()
+    there.text = "written there"
+    service.resolve = { _ in there }
+    let draft = RemoteDraft(input: input, key: "synced", store: TestDefaults.store("remote-draft-told"), target: { .init(task: "s1", run: "r1", mode: .chat) },
+                            exchange: { try await service.read($0, client: "ab") })
+    func told() -> JSONValue { ["text": .string(there.text), "n": .number(there.change)] }
+    #expect(draft.hear(told()) && !draft.hear(told()))
+    let following = Task { await draft.follow { "" } }
+    defer { following.cancel() }
+    try await soon { input.text == "written there" }
+    // Another wrote there, which has not come here.
+    there.text = "written by another"
+    input.text = "written here"
+    try await soon { there.text == "written here" }
+    there.text = ""
+    #expect(draft.hear(told()))
+    try await soon { input.text.isEmpty }
+}
+
 @Test func aChatOnAnotherMacTakesAnAnswerAndNothingElseThatWay() async throws {
     let remote = FakeRemote(), chat = RemoteChatAnswers(chat: remote.chat(peer: "ab"), peer: "ab", service: remote)
     _ = try await chat.rpc("orchestration.dispatchCommand", params: ["command": ["type": "thread.approval.respond", "threadId": "t1", "requestId": "r1",
@@ -834,20 +963,22 @@ private func event(_ json: String) throws -> ServerEvent {
 /// The box's draft outlives the app, and what was done with it on the other Mac meanwhile is known when the two meet again.
 @MainActor @Test(arguments: [("next step", "next step"), ("", ""), ("run tests", "run tests")])
 func aDraftSentOnTheOtherMacDoesNotComeBack(there: String, both: String) async throws {
-    let store = TestDefaults.store("remote-draft-kept-\(there.count)"), remote = FakeRemote()
+    let store = TestDefaults.store("remote-draft-kept-\(there.prefix(1))"), remote = FakeRemote()
     func open(_ run: String, _ page: String) -> (SessionInput, Task<Void, Never>) {
         let input = SessionInput()
         let draft = RemoteDraft(input: input, key: "synced", store: store, target: { .init(task: "s1", run: run, mode: .chat) },
                                 exchange: { try await remote.sessionInput(peer: "ab", $0) })
+        _ = draft.hear(nil)
         return (input, Task { await draft.follow { page } })
     }
     let (_, first) = open("r1", "run tests")
-    try await soon { remote.draft == "run tests" && store.stringArray(forKey: "synced") == ["r1", "run tests"] }
+    try await soon { remote.draft == "run tests" && store.stringArray(forKey: "synced") == ["run tests"] }
     first.cancel()
     remote.draft = there
     let (input, second) = open("r1", "run tests")
     defer { second.cancel() }
-    try await soon { input.text == both }
+    // The box begins empty: what both have is kept once the two have met.
+    try await soon { input.text == both && store.stringArray(forKey: "synced") == (both.isEmpty ? nil : [both]) }
     #expect(remote.draft == there)
     // And it is still shared.
     input.text = both + "!"

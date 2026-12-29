@@ -95,7 +95,9 @@ import Observation
             }
             return text
         }
-        return try input.exchange(request)
+        let text = try input.exchange(request)
+        guard request.numbered == true, request.target.mode == .chat else { return text }
+        return String(decoding: try JSONEncoder().encode(input.shared), as: UTF8.self)
     }
 
     static func local(_ frame: DictationFrame) async throws -> String {

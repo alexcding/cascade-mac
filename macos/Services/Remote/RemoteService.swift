@@ -111,6 +111,9 @@ protocol RemoteServing: Sendable {
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue
+    /// The same as this Mac's screen has it, kept with that Mac's and in a file here (`GET /api/session-chat`): `sessionTranscriptThread` is
+    /// for a Mac whose Cascade is older, which answers `BackendError.operation("Not found")`.
+    func sessionChat(peer id: String, session: String, since: String?, older: Bool, wait: Int) async throws -> JSONValue
     /// What is in one of its steps, for which the thread has a short row, `{status, data}`.
     func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue
     /// What a session's agent there asks, held up to `wait` seconds until it is not `since`.
@@ -128,6 +131,8 @@ protocol RemoteServing: Sendable {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws
     /// Tells the backend this Mac's sessions' agent states, for paired Macs' sidebars.
     func setSessionStatus(_ report: RemoteSessionReport) async throws
+    /// What is in a session's message box here, for every screen that shows it; nil once it has none.
+    func setSessionDraft(_ draft: SharedDraft?, task: String) async throws
     /// Opens a connection to the paired Mac's session terminals and answers the local socket the
     /// app's terminal client connects to, once, as to its own daemon (`TerminalSession.remote`).
     func openTerminal(peer id: String) async throws -> String
@@ -218,6 +223,11 @@ struct APIRemoteService: RemoteServing {
         if let since { query["since"] = since }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }
+    func sessionChat(peer id: String, session: String, since: String?, older: Bool, wait: Int) async throws -> JSONValue {
+        var query = ["task": session, "older": older ? "true" : "false", "wait": String(wait)]
+        query["since"] = since
+        return try await api.get(APIClient.query(Routes.remotePeerSessionChat(id), query), timeout: 20)
+    }
     func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue {
         try await api.get(APIClient.query(Routes.remotePeerSessionStep(id), ["task": session, "step": step]), timeout: 20)
     }
@@ -245,6 +255,18 @@ struct APIRemoteService: RemoteServing {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws {
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let error: String?; let data: JSONValue? }
         let _: OK = try await api.request(Routes.REMOTE_COMMAND_RESULT, method: "POST", body: Body(key: key, ok: ok, error: error, data: data))
+    }
+    func setSessionDraft(_ draft: SharedDraft?, task: String) async throws {
+        struct Written: Encodable, Sendable {
+            let task: String, draft: SharedDraft?
+            enum CodingKeys: CodingKey { case task, draft }
+            func encode(to encoder: any Encoder) throws {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(task, forKey: .task)
+                try fields.encode(draft, forKey: .draft)
+            }
+        }
+        let _: OK = try await api.request(Routes.REMOTE_SESSION_DRAFT, method: "POST", body: Written(task: task, draft: draft))
     }
     func setSessionStatus(_ report: RemoteSessionReport) async throws {
         let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: report)

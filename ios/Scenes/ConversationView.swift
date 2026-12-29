@@ -150,18 +150,28 @@ final class ConversationViewModel {
     func refresh() async {
         do {
             let asked = from
-            let response = try await read(.next(from: asked, older: false), since: told, wait: 10)
-            try Task.checkCancellation()
+            var response: Transcript, wrote: Bool
+            // Letters written there come one after another, with nothing of them to draw in the conversation.
+            repeat {
+                response = try await read(.next(from: asked, older: false), since: told, wait: 10)
+                try Task.checkCancellation()
+                wrote = session.chatID == nil && delivery.sync.hear(response.draft)
+            } while wrote && response.snapshot == nil && asked == from
             // A completion hook can precede the CLI's final transcript write.
             // A successful poll with no new content must not relabel the old page.
             // Nor may one asked for before older messages came take them away again: the next read has them.
             if asked == from {
                 take(response)
-                if response.snapshot != nil, older != .loading { older = response.earlier == true ? .more : .none }
+                // What could not be had is not asked for again because the agent wrote something.
+                if response.snapshot != nil, older != .loading { older = response.earlier != true ? .none : older == .failed ? .failed : .more }
             }
+            // The Mac was away, and answers again.
+            if error != nil, older == .failed { older = .more }
             error = nil
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            // What was read of it stays on screen meanwhile, and the Mac is asked again by itself.
+            self.error = (error as? RemoteError)?.unreachable == true && snapshot?.isEmpty == false ? "Reconnecting…" : error.localizedDescription
         }
     }
 
@@ -204,16 +214,15 @@ final class ConversationViewModel {
 
     /// The reader is near the first message there is here: those before it are read.
     func loadOlder() async {
-        guard older == .more, let from else { return }
+        guard older == .more || older == .failed, let from else { return }
         older = .loading
         do {
             let page = try await read(.next(from: from, older: true), since: nil, wait: nil)
             take(page)
             older = page.earlier == true && self.from != from ? .more : .none
         } catch {
-            // Asked again while the reader is still there. That the Mac is away is told by the other read.
-            try? await Task.sleep(for: .seconds(2))
-            older = .more
+            // Asked for again by the reader, or once the Mac that was away answers.
+            older = .failed
         }
     }
 
@@ -235,7 +244,6 @@ final class ConversationViewModel {
         guard !sending, !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let target = InputTarget(task: session.id, run: run, mode: .chat)
         let delivery = self.delivery
-        delivery.sync.select(run)
         delivery.sending = true
         delivery.error = nil
         // It is in the chat at once, and out of the box. A slash command is never in the transcript as it was typed.
@@ -251,10 +259,9 @@ final class ConversationViewModel {
             wake?.yield(())
             // The web page, which VoiceOver reads, shows it only once the Mac has it.
             AccessibilityNotification.Announcement("Message sent").post()
-            if delivery.sync.run == run { delivery.sync.chatSent() }
+            delivery.sync.sent()
             Task { [weak self] in await self?.expire(message) }
         } catch {
-            if delivery.sync.run == run { delivery.sync.chatSendFailed() }
             delivery.error = error.localizedDescription
             sent.removeAll { $0.id == message.id }
             // Back in the box, before what was typed since.
@@ -267,7 +274,7 @@ final class ConversationViewModel {
     private func deliver(_ text: String, files: [UUID], to target: InputTarget, by sync: DraftSync) async throws {
         await sync.settle()
         let id = UUID(), until = ContinuousClock.now + .seconds(30)
-        var lost = false, brought = sync.lastSynced == text
+        var lost = false, brought = sync.synced == text
         while true {
             do {
                 return try await remote.sendChat(on: mac, target: target, text: text, files: files, id: id, was: sync.known(beside: text))
@@ -277,7 +284,8 @@ final class ConversationViewModel {
                 try await Task.sleep(for: .seconds(1))
             } catch let refused where !brought && !lost && (refused as? RemoteError)?.unreachable != true {
                 // An older Mac, which sends only what its own draft is. One that did not answer may have sent it, and is not given it again.
-                do { try await sync.flushChat(text, target: target, using: remote.draft(on: mac)) } catch where error is RemoteError || error is DraftSync.Changed { throw refused }
+                do { try await sync.write(text, target: target, using: remote.draft(on: mac)) } catch is RemoteError { throw refused }
+                guard sync.synced == text else { throw refused }
                 brought = true
             }
         }

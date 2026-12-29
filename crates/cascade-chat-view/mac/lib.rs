@@ -6,7 +6,7 @@ use cascade_chat_view::{
     editor::Editor,
     native::Mounted,
     review::Review,
-    rune_chat::Surface,
+    rune_chat::{Older, Surface},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -161,6 +161,11 @@ cascade_chat_view::thread_functions!();
 pub unsafe extern "C" fn cascade_chat_show(id: u32, items: *mut Page, fresh: bool) {
     let items = *unsafe { Box::from_raw(items) };
     chat(id, |s| s.set(items, fresh))
+}
+/// What is before its first message: 0 nothing, 1 more, 2 on its way, 3 it could not be had, and a press asks for it again (8).
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_older(id: u32, older: u8) {
+    chat(id, |s| s.older(Older::of(older)))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_folder(id: u32, p: *const u8, n: usize) {

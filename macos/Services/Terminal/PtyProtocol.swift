@@ -110,6 +110,8 @@ struct PtyRequest: Encodable, Sendable {
     var term: String?
     var data: String?
     var agentPgid: Int32?
+    /// Written only while this group is in the foreground, and holding nothing for a Return, as `agentPgid` does.
+    var foregroundPgid: Int32?
     enum LinePart: String, Encodable, Sendable { case paste, `return` }
     var linePart: LinePart?
     var bytes: Data?

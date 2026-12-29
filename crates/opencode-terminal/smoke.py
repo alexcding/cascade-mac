@@ -56,6 +56,17 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
                 break
             time.sleep(.05)
         assert marker in call("activeText", term=term)
+        foreground = call("foreground", term=term)
+        try:
+            call("write", term=term, data="never", foregroundPgid=foreground["pgid"] + 100000)
+        except AssertionError as refused:
+            assert "foreground" in str(refused)
+        else:
+            raise AssertionError("keys for a program that is not there were written")
+        screen = call("activeScreen", term=term)
+        assert not any("never" in line for line in screen["lines"])
+        assert any(marker in line for line in screen["lines"]) and screen["cols"] == 120
+        assert 0 <= screen["cursorY"] < 35 and 0 <= screen["cursorX"] < 120
         time.sleep(.1)
         assert marker.encode() in checkpoint()
         assert b"ok-123-" in b"".join(base64.b64decode(e["bytes"]) for e in events if e["ev"]=="data")

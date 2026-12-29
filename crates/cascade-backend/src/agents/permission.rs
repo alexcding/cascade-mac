@@ -256,6 +256,17 @@ impl Permissions {
         taken.await.unwrap_or(false)
     }
 
+    /// Whether a prompt nothing on this Mac shows would wait in `run_id`, for a paired device that looks.
+    #[cfg(test)]
+    pub(crate) async fn looked(&self, run_id: &str) -> bool {
+        let (sender, mut answer) = oneshot::channel();
+        self.offer("looked", run_id, Waiting { id: "looked".into(), cli: String::new(), tool: String::new(), input: Value::Null, request: Value::Null, at: chrono::Utc::now() }, sender);
+        self.unshown("looked").await;
+        let waits = answer.try_recv().is_err();
+        self.withdraw_run(run_id);
+        waits
+    }
+
     /// A view on this Mac shows an offer that none did: it waits for the person there, whatever a phone does.
     async fn shown(&self, id: &str) -> bool {
         let (reply, waits) = oneshot::channel();
@@ -410,6 +421,7 @@ struct Offer {
     permissions: Permissions,
     events: broadcast::Sender<Value>,
     outcome: &'static str,
+    choice: Option<&'static str>,
 }
 
 impl Drop for Offer {
@@ -420,6 +432,7 @@ impl Drop for Offer {
                 id: self.id.clone(),
                 run_id: self.run_id.clone(),
                 outcome: self.outcome,
+                choice: self.choice,
             }
             .into(),
         );
@@ -471,6 +484,7 @@ pub async fn request(
         permissions: app.permissions.clone(),
         events: app.events.clone(),
         outcome: "cancelled",
+        choice: None,
     };
     let agent = query.cli.as_deref().and_then(Agent::of);
     let request = describe(&payload, agent);
@@ -510,11 +524,75 @@ pub async fn request(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenBody {
+    id: String,
+    run_id: String,
+    cli: String,
+    tool: String,
+    detail: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// What an agent asks in its terminal and no hook told of, as the app reads it on the screen: offered with the hooks' own, to the same
+/// screens, until it is answered or gone from there (`gone`). A yes or a no is all it takes, and its answer goes to the app, in
+/// `agent-permission-done`, to be pressed.
+pub async fn screen(State(app): State<AppState>, headers: HeaderMap, Json(body): Json<ScreenBody>) -> StatusCode {
+    if crate::local::foreign_origin(&headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    if body.id.is_empty() || body.run_id.is_empty() {
+        return StatusCode::BAD_REQUEST;
+    }
+    let payload = json!({ "tool_name": body.tool, "tool_input": { "command": body.detail, "description": body.reason } });
+    let mut request = describe(&payload, Agent::of(&body.cli));
+    request["prompt"] = json!({ "kind": "approval", "choices": [{ "id": "allow", "role": "allow" }, { "id": "deny", "role": "deny" }] });
+    // It is up in the terminal meanwhile, whatever CLI it is.
+    request["terminalAsks"] = json!(true);
+    let truncated = request["truncated"] != false;
+    let (sender, receiver) = oneshot::channel();
+    let offer = Offer {
+        id: body.id.clone(),
+        run_id: body.run_id.clone(),
+        permissions: app.permissions.clone(),
+        events: app.events.clone(),
+        outcome: "cancelled",
+        choice: None,
+    };
+    let waiting = Waiting {
+        id: body.id.clone(),
+        cli: body.cli.clone(),
+        tool: body.tool,
+        input: payload["tool_input"].clone(),
+        request: request.clone(),
+        at: chrono::Utc::now(),
+    };
+    app.permissions.offer(&offer.id, &offer.run_id, waiting, sender);
+    app.publish(crate::Event::AgentPermission { id: body.id, run_id: body.run_id, request, cli: body.cli });
+    tokio::spawn(async move {
+        // All of it, or it would be dropped, and told of as over, before this waits.
+        let mut offer = offer;
+        (offer.outcome, offer.choice) = match receiver.await {
+            Ok(Answer::Reply(reply)) => match reply.choice.as_str() {
+                "allow" if !truncated => ("answered", Some("allow")),
+                "deny" => ("answered", Some("deny")),
+                _ => ("terminal", None),
+            },
+            Ok(Answer::Pass) => ("terminal", None),
+            Ok(Answer::Withdraw) | Err(_) => ("cancelled", None),
+        };
+    });
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
 pub struct AnswerBody {
     id: String,
     /// `allow`, `deny`, `allow-lasting` (`prompt::LASTING`), or `pass` to hand the prompt back to
     /// the terminal: the chat view's answer, for a card that offers only those. `unshown` hands it back
     /// too, once no phone shows it either: the app's word that nothing on this Mac does. `shown` takes that back.
+    /// `gone`: one the app read from the terminal's screen (`screen`) is not there any more.
     #[serde(default)]
     decision: Option<String>,
     /// A choice the prompt offered, by its id, with what goes with it (`prompt::Reply`).
@@ -540,6 +618,7 @@ pub async fn answer(
     let answer = match (body.reply, body.decision.as_deref()) {
         (Some(reply), _) => Answer::Reply(reply),
         (None, Some("pass")) => Answer::Pass,
+        (None, Some("gone")) => Answer::Withdraw,
         (None, Some(decision @ ("allow" | "deny" | prompt::LASTING))) => Answer::Reply(Reply::choice(decision)),
         _ => return StatusCode::BAD_REQUEST,
     };
@@ -612,6 +691,41 @@ mod tests {
             let keys: Vec<&String> = decision.as_object().unwrap().keys().collect();
             assert!(keys.iter().all(|key| ["behavior", "message"].contains(&key.as_str())), "{decision}");
         }
+    }
+
+    /// One read from the terminal's screen waits with the hooks' own, is answered as they are, and its answer goes to the app.
+    #[tokio::test]
+    async fn one_from_the_screen_waits_and_its_answer_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        let mut events = app.events.subscribe();
+        let ask = |id: &str, detail: String| {
+            let body = ScreenBody { id: id.into(), run_id: "r".into(), cli: "codex".into(), tool: "Bash".into(), detail, reason: "Make a file".into() };
+            screen(State(app.clone()), HeaderMap::new(), Json(body))
+        };
+        let mut done = async || loop {
+            let event = events.recv().await.unwrap();
+            if event["type"] == "agent-permission-done" { return event }
+        };
+        assert_eq!(ask("one", "touch /etc/x".into()).await, StatusCode::NO_CONTENT);
+        let (waiting, _) = app.permissions.waiting("r").await;
+        assert_eq!((waiting.len(), waiting[0].request["detail"].as_str(), waiting[0].request["terminalAsks"].as_bool()), (1, Some("touch /etc/x"), Some(true)));
+        assert_eq!(waiting[0].request["prompt"]["choices"], json!([{"id":"allow","role":"allow"},{"id":"deny","role":"deny"}]));
+        assert!(app.permissions.answer_from_afar("r", "one", Reply::choice("allow-always")).await.is_err(), "it was not offered");
+        app.permissions.answer_from_afar("r", "one", Reply::choice("allow")).await.unwrap();
+        let told = done().await;
+        assert_eq!((told["id"].as_str(), told["outcome"].as_str(), told["choice"].as_str()), (Some("one"), Some("answered"), Some("allow")));
+
+        // Gone from the terminal, and one too long to be shown whole.
+        ask("two", "ls".into()).await;
+        app.permissions.answer("two", Answer::Withdraw).await;
+        let told = done().await;
+        assert_eq!((told["outcome"].as_str(), told.get("choice")), (Some("cancelled"), None));
+        ask("three", "x".repeat(MAX_DETAIL + 1)).await;
+        assert!(app.permissions.answer_from_afar("r", "three", Reply::choice("allow")).await.is_err());
+        app.permissions.answer("three", Answer::Reply(Reply::choice("allow"))).await;
+        assert_eq!(done().await["outcome"], "terminal");
+        assert!(app.permissions.waiting("r").await.0.is_empty());
     }
 
     #[test]
@@ -832,7 +946,7 @@ mod tests {
             run_id: "run".into(),
             permissions: permissions.clone(),
             events,
-            outcome: "cancelled",
+            outcome: "cancelled", choice: None,
         });
         assert!(!permissions.answer("abandoned", Answer::Pass).await, "nothing is waiting");
         assert!(receiver.await.is_err(), "the hook's side was dropped with the offer");

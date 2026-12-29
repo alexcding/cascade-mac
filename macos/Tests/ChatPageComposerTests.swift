@@ -450,15 +450,20 @@ import UniformTypeIdentifiers
     #expect(input.recording == nil)
 }
 
-@MainActor @Test func earlyMobileEditPreservesTheRestoredDraft() throws {
-    let input = SessionInput()
+@MainActor @Test func theLastChangeHasTheDraftAsTheBoxComesBack() throws {
+    let input = SessionInput(), store = TestDefaults.store("draft-kept-for-the-box")
     let target = InputTarget(task: "task", run: "run", mode: .chat)
-    _ = try input.exchange(.init(target: target, previous: "", replacement: "phone"))
-    let combined = input.reconcile("persisted")
-    #expect(combined == "persisted\nphone")
-    #expect(input.reconcile(combined) == combined)
-    _ = try input.exchange(.init(target: target, previous: combined, replacement: "new"))
-    #expect(input.reconcile(combined) == "new")
-    _ = try input.exchange(.init(target: target, previous: "new", replacement: ""))
-    #expect(input.reconcile("new").isEmpty)
+    store.set("persisted", forKey: "draft")
+    input.keep(under: "draft", in: store)
+    // An older phone's edit is of the draft as it is, and a newer one's goes over whatever it is.
+    #expect(try input.exchange(.init(target: target, previous: "", replacement: "phone")) == "persisted")
+    let before = input.change
+    #expect(try input.exchange(.init(target: target, previous: "", replacement: "phone", numbered: true)) == "phone")
+    #expect(input.change > before && input.reconcile("persisted") == "phone")
+    #expect(input.reconcile("typed in the box") == "typed in the box" && input.text == "typed in the box")
+    // The session starts again: its draft stays.
+    input.reset()
+    #expect(input.text == "typed in the box")
+    _ = try input.exchange(.init(target: target, previous: "typed in the box", replacement: ""))
+    #expect(input.reconcile("typed in the box").isEmpty && store.string(forKey: "draft") == nil)
 }

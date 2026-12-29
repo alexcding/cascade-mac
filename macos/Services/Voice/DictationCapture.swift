@@ -39,6 +39,8 @@ struct InputRequest: Codable, Sendable {
     /// The draft the reader has, and the seconds it is held until there is another. A Mac that knows of neither answers at once.
     var seen: String?
     var wait: Int?
+    /// The edit is made whatever the draft is by now, and answered as a `SharedDraft`. An older Mac looks at `previous` instead.
+    var numbered: Bool?
 }
 
 /// Waits until what `read` reads changes, at most until `until`.

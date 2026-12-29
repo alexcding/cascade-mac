@@ -99,6 +99,13 @@ protocol AgentDriver: Sendable {
     func hasPromptDraft(_ rows: [String]) -> Bool
     /// The text visible in the live composer, excluding the CLI's own decoration.
     func composerText(_ rows: [String]) -> String?
+    /// What is written in its prompt, as it was written; empty for an empty one, nil where there is none or it cannot be told.
+    /// `written`: what was there last, which with the cursor at its start looks as what the CLI suggests does.
+    func promptField(_ screen: TerminalScreen, written: String) -> String?
+    /// The permission it asks for in its terminal, with all it is for in sight; nil for anything else.
+    func screenPrompt(_ rows: [String]) -> ScreenPrompt?
+    /// The keys that take the cursor to the end of `text`, written in its prompt, from anywhere in it.
+    func keysToEnd(of text: String) -> String
 }
 
 enum AgentDrivers {
@@ -162,6 +169,10 @@ struct ClaudeDriver: AgentDriver {
     func promptLine(_ rows: [String]) -> AgentPromptLine? { ClaudePrompt.line(rows) }
     func hasPromptDraft(_ rows: [String]) -> Bool { ClaudePrompt.hasDraft(rows) }
     func composerText(_ rows: [String]) -> String? { ClaudePrompt.composerText(rows) }
+    func screenPrompt(_ rows: [String]) -> ScreenPrompt? { ClaudePrompt.asked(rows) }
+    func promptField(_ screen: TerminalScreen, written: String) -> String? { ClaudePrompt.field(screen, written: written) }
+    /// Its Ctrl-E stays on the line, and it takes any number of arrows at once.
+    func keysToEnd(of text: String) -> String { String(repeating: "\u{1b}[C", count: text.count) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {
@@ -224,6 +235,33 @@ enum ClaudePrompt {
         return ([String(rows[at].dropFirst())] + rows[(at + 1)..<end]).joined(separator: "\n")
     }
 
+    /// Under a rule: "Bash command", what it is for, the command between two dashed lines, and "Do you want to proceed?". A file's edit is
+    /// the same, with the file's name over it. Its own lines start at the terminal's edge and what the agent wrote never does, so a
+    /// command with such lines in it hides none of itself.
+    static func asked(_ rows: [String]) -> ScreenPrompt? {
+        guard let (over, marked) = ScreenPrompt.asked(in: rows, yes: "Yes"), let top = over.lastIndex(where: { $0.hasPrefix("──────────") }),
+              let question = over.lastIndex(where: { !ScreenPrompt.text($0).isEmpty }), question > top + 1,
+              ScreenPrompt.text(over[question]).hasPrefix("Do you want to ") else { return nil }
+        let heading = ScreenPrompt.text(over[top + 1]), body = over[(top + 2)..<question]
+        let dashed = body.indices.filter { body[$0].hasPrefix("╌╌╌╌╌╌╌╌╌╌") }
+        guard !heading.isEmpty, dashed.count == 2 else { return nil }
+        let inside = body[(dashed[0] + 1)..<dashed[1]], about = body[..<dashed[0]]
+        // Why it asks, where it says so: a rule of the person's, or what it could not check.
+        let note = body[(dashed[1] + 1)...]
+        guard !inside.allSatisfy({ ScreenPrompt.text($0).isEmpty }) else { return nil }
+        func words(_ rows: ArraySlice<String>) -> String { rows.map(ScreenPrompt.text).filter { !$0.isEmpty }.joined(separator: " ") }
+        return heading == "Bash command" ? ScreenPrompt(tool: "Bash", detail: inside, reason: [words(about), words(note)], marked: marked)
+            : ScreenPrompt(tool: heading, detail: about + inside, reason: [words(note)], marked: marked)
+    }
+
+    /// Between its two rules, which say so when some of it is out of sight.
+    static func field(_ screen: TerminalScreen, written: String) -> String? {
+        let rows = screen.lines
+        guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }), at > 0, rule(rows[at - 1]), !rows[at - 1].contains(" more "),
+              let end = rows[(at + 1)...].firstIndex(where: rule), !rows[end].contains(" more ") else { return nil }
+        return PromptField.text(rows[at..<end], cursor: (screen.cursorX, screen.cursorY), room: screen.cols - 5, written: written)
+    }
+
     static func hasDraft(_ rows: [String]) -> Bool {
         guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }) else { return false }
         if at > 0, rule(rows[at - 1]), let end = rows[(at + 1)...].firstIndex(where: rule) {
@@ -275,6 +313,10 @@ struct CodexDriver: AgentDriver {
     func promptLine(_ rows: [String]) -> AgentPromptLine? { CodexMenu.promptLine(rows) }
     func hasPromptDraft(_ rows: [String]) -> Bool { CodexMenu.hasDraft(rows) }
     func composerText(_ rows: [String]) -> String? { CodexMenu.composerText(rows) }
+    func screenPrompt(_ rows: [String]) -> ScreenPrompt? { CodexMenu.asked(rows) }
+    func promptField(_ screen: TerminalScreen, written: String) -> String? { CodexMenu.field(screen, written: written) }
+    /// Its Ctrl-E goes on to the next line's end from the end of one. It draws anew for each arrow, a second for a dozen in a long text.
+    func keysToEnd(of text: String) -> String { String(repeating: "\u{05}", count: text.count { $0 == "\n" } + 2) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {

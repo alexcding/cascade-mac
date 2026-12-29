@@ -326,9 +326,12 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   keeps a rule past the session (`Permissions::answer_from_afar`). Claude's hook waits four hours, as its terminal asks beside it;
   Codex's waits five minutes, and a prompt nothing on the Mac shows (`unshown`) stays only while a phone reads that conversation. A chat's
   own requests, ACP's among them, go the same way, read by both apps in `ChatRequest` and taken by `chat::answer_from_afar`: the one
-  thing a paired device may tell a chat. Another Mac shows and answers the same (`RemoteAsks`, read by `/api/session-asks`; `RemoteChatAnswers`),
+  thing a paired device may tell a chat. Another Mac shows and answers the same (`RemoteAsks`, told with the conversation; `RemoteChatAnswers`),
   and its message box has the session's own draft (`RemoteDraft`) and completes that Mac's commands and files. A prompt
-  no hook tells of shows as a note to answer on the Mac.
+  no hook tells of is read from the terminal's screen where the CLI's adapter can (`AgentDriver.screenPrompt`, `ScreenAsks`): offered in the same list (`/api/agent/permission/screen`), a yes for this once or a no,
+  and pressed in the terminal only with the same prompt seen there still and its marker on the yes. Any other shows as a note to answer on the Mac.
+- **A session's draft is one value, and the last change wins** (`DraftSync`, `SessionInput`; `docs/CHAT-SYNC.md`): the Mac that owns the session holds it, and every chat box and the CLI's own text field show it.
+  `PromptMirror` keeps the field in step and knows no CLI; each driver reads its own (`AgentDriver.promptField`). Whatever else writes to the prompt holds the mirror (`hold`, `release`) or tells it (`typedThere`).
 - **A list a command opens in the terminal is shown in the chat** (Codex's `/review`: what to review, then a branch,
   a commit or instructions). No hook tells of one, so the app reads it from the terminal's rows (`AgentDriver.menuReader`,
   `CodexMenu`, told by the keys at the screen's foot) and draws it in the message box's place (`AgentMenuPanel`).
@@ -445,13 +448,15 @@ the message box is the app's over its foot (`TerminalChatPage`). `TerminalChat` 
   keeps the thread, read from the chat RPC (`ChatPageBackend`) and moved on by its `chat-thread` events, and `LiveChat` sends
   Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
   A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
-- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (tool calls and thinking are kept for its last 4 MB alone,
-  `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI. A tool call is a short row in it (`brief`, `chat/steps.rs`);
+- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread, of which the app has a copy synced as an iPhone's and a paired Mac's are (`GET /api/session-chat`, `remote/sync.rs`, `docs/CHAT-SYNC.md`): one read, which tells of the agent and what it asks too,
+  its latest 50 items first and older pages as the reader nears them, and what is written in the box is typed into the terminal's CLI. A tool call is a short row in it (`brief`, `chat/steps.rs`);
   what is in one is read as it is opened (`ChatSteps`), kept in memory while it is open, and never in a file.
 
 Both, on the iPhone too, are read from their end (`ChatPart`, one for both apps): the last two of the person's messages with what came of them, further back until
 there are about two windows of text (`agents::first_ask`), so that a chat shows at once, and ten more each time
-the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. A chat
+the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. The room
+over the first message says when those take over 0.2 seconds, and offers another try when they could not be had (`Chat::top` in the view, `makeRoom` on the iPhone).
+It stays that size whatever it says, so nothing read moves. A chat
 switched to is where it was left, or at its end if it was left there, and one never opened starts at its end. To hold that and to
 come back at once, `AppCoordinator` keeps the chats left last (`keptChats`, twelve), resting: they read nothing until gone back to.
 The chat before stays on screen until the one gone to is drawn as it stays, laid out and at its end (`ChatStage`, the view's

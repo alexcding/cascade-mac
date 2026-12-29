@@ -321,11 +321,12 @@ pub async fn forward(
     body: Option<&Value>,
 ) -> Result<Option<(StatusCode, Value)>> {
     // A Chat mode reads its transcript every few seconds: what goes wrong with it is told seldom.
-    let log = if ["/api/session-transcript", "/api/session-asks", "/api/session-input"].iter().any(|often| path.starts_with(often)) { super::log_seldom } else { super::log };
+    let log = if ["/api/session-transcript", "/api/session-asks", "/api/session-input", super::screen::SYNC].iter().any(|often| path.starts_with(often)) { super::log_seldom } else { super::log };
     let Some((peer, token)) = peer(state, id).await? else { return Ok(None) };
     // Asked again on another connection only where that does no harm: a command may have been done though its
     // answer was lost.
     let read = method == Method::GET
+        || path.starts_with(super::screen::SYNC)
         || path == "/api/chat/rpc" && matches!(body.and_then(|body| body["method"].as_str()), Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot"))
         // Its draft, waited for until it is another.
         || path == "/api/session-input" && body.is_some_and(|body| body["wait"].is_u64());

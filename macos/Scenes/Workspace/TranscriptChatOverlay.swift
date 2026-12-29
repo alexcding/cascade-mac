@@ -136,7 +136,7 @@ final class TranscriptChatOverlay: PaintedView {
     private var controls: ChatBox.Terminal {
         let status = workspace?.agentStatus, running = workspace?.agentSelection
         let listed = running.flatMap { workspace?.agentCatalog.model($0.model) }
-        return .init(input: workspace?.terminal?.chatInput ?? chat.shared, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
+        return .init(input: workspace?.terminal?.chatInput ?? chat.shared, agent: agent, model: listed?.name ?? running?.model ?? chat.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
                      panel: workspace.map { [agent] workspace in { close in AgentModelPanel.session(workspace, agent: agent, done: close) } })

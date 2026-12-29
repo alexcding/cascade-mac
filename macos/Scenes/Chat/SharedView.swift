@@ -18,6 +18,7 @@ import AppKit
     let end: @convention(c) (UInt32) -> Void
     let land: @convention(c) (UInt32) -> Void
     let hold: @convention(c) (UInt32) -> Void
+    let older: @convention(c) (UInt32, UInt8) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
     let diffOpen: @convention(c) (Bool, UInt32) -> UInt32
@@ -55,7 +56,7 @@ import AppKit
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "create", "frame", "pointer", "detach", "close", "caret", "review_files", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
+        let names = ["start", "create", "frame", "pointer", "detach", "close", "caret", "review_files", "folder", "look", "cover", "end", "land", "hold", "older", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
                      "review_open", "review_load", "review_tab", "review_reply", "review_picture", "review_look", "review_go", "review_key",
                      "cursor", "editor_open", "editor_look", "editor_text", "editor_version", "editor_dirty", "editor_saved", "editor_freeze", "editor_writable", "editor_go", "editor_focus",
                      "editor_key", "editor_selection", "editor_select", "editor_reveal", "editor_mark", "editor_replace", "editor_place"]
@@ -65,7 +66,7 @@ import AppKit
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         create = function("create"); frame = function("frame"); pointer = function("pointer"); detach = function("detach")
         close = function("close"); reviewFiles = function("review_files"); caret = function("caret")
-        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); land = function("land"); hold = function("hold"); copy = function("copy")
+        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); land = function("land"); hold = function("hold"); older = function("older"); copy = function("copy")
         show = function("show")
         diffOpen = function("diff_open"); diffShow = function("diff_show"); diffLook = function("diff_look"); diffReveal = function("diff_reveal")
         reviewOpen = function("review_open"); reviewLoad = function("review_load"); reviewTab = function("review_tab"); reviewReply = function("review_reply"); reviewPicture = function("review_picture")

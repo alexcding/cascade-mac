@@ -73,6 +73,9 @@ import Observation
     /// or any at all while the stream that would report one is down.
     var mayBeAsking: Bool { !streamAvailable || !asking.isEmpty || askingInTerminal }
 
+    /// One of the prompts told of is up, or one like it may be, `ids` aside.
+    func isAsking(besides ids: Set<String>) -> Bool { !asking.isSubset(of: ids) }
+
     /// Known to be waiting on a person: an approval or question its hook asked and nobody has
     /// answered, or one handed to the terminal's prompt while nobody was looking. Unlike
     /// `mayBeAsking`, never a guess.

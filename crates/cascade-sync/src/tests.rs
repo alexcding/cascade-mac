@@ -30,12 +30,12 @@ impl Dice {
 
 #[test]
 fn a_prompt_answered_on_one_screen_goes_from_the_others() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let (mut mac, mut phone) = (Client::default(), Client::default());
     owner.set_state(state(json!({"agent": {"status": "asking", "context": 0.42}, "asks": [{"id": "p7", "tool": "Bash"}]})));
     owner.set_log(vec![text(0)]);
     for client in [&mut mac, &mut phone] {
-        assert_eq!(sync(&mut owner, client), Told { state: true, log: true, draft: true, history: false });
+        assert_eq!(sync(&mut owner, client), Told { state: true, log: true, history: false });
         assert_eq!(client.state()["asks"][0]["id"], "p7");
     }
     owner.set_state(state(json!({"agent": {"status": "working", "context": 0.42}, "asks": []})));
@@ -49,7 +49,7 @@ fn a_prompt_answered_on_one_screen_goes_from_the_others() {
 
 #[test]
 fn a_part_of_the_state_is_told_by_what_changed_in_it() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     let long = "x".repeat(5000);
     for (now, most) in [
@@ -71,7 +71,7 @@ fn a_part_of_the_state_is_told_by_what_changed_in_it() {
 
 #[test]
 fn every_value_comes_as_it_was() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     let deep = (0..60).fold(json!(1), |value, _| json!({ "in": [value] }));
     let values = json!([
@@ -89,7 +89,7 @@ fn every_value_comes_as_it_was() {
 
 #[test]
 fn the_log_is_changed_only_where_it_differs() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     let long = "x".repeat(20_000);
     let call = |status: &str| json!({"id": "t", "kind": "tool", "input": {"command": long, "of": [1, 2.5, null, true]}, "status": status});
@@ -110,7 +110,7 @@ fn the_log_is_changed_only_where_it_differs() {
 
 #[test]
 fn a_client_from_before_the_past_that_is_kept_is_given_it_whole() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let (mut near, mut away) = (Client::default(), Client::default());
     owner.set_log(vec![text(0)]);
     owner.set_state(state(json!({"n": 0})));
@@ -139,14 +139,14 @@ fn a_client_from_before_the_past_that_is_kept_is_given_it_whole() {
 fn answers_lost_doubled_and_late_end_the_same() {
     for seed in 0..8 {
         let mut dice = Dice(seed);
-        let mut owner = Owner::new("");
+        let mut owner = Owner::default();
         let mut clients = [Client::default(), Client::default()];
         let mut late: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut items = Vec::new();
         for n in 0..1500 {
             // The owner ends and is started again.
             if dice.roll(400) == 0 {
-                owner = Owner::new(&owner.draft());
+                owner = Owner::default();
             }
             items.push(text(n));
             if dice.roll(3) == 0 {
@@ -184,55 +184,6 @@ fn answers_lost_doubled_and_late_end_the_same() {
     }
 }
 
-#[test]
-fn two_who_type_at_once_both_keep_what_they_typed() {
-    let mut owner = Owner::new("run the tests");
-    let (mut mac, mut phone) = (Client::default(), Client::default());
-    sync(&mut owner, &mut mac);
-    sync(&mut owner, &mut phone);
-    assert!(mac.typing().is_none());
-    mac.set_draft("run the tests again");
-    phone.set_draft("please run the tests");
-    // Sent twice, as after an answer that was lost.
-    for typing in [mac.typing().unwrap(), phone.typing().unwrap(), mac.typing().unwrap()] {
-        owner.typed(&typing).unwrap();
-    }
-    assert_eq!(owner.draft(), "please run the tests again");
-    // Typed on while the last of it is on its way: an answer takes nothing of it.
-    phone.set_draft("please run the tests \u{1f642}");
-    for client in [&mut mac, &mut phone] {
-        sync(&mut owner, client);
-    }
-    owner.typed(&phone.typing().unwrap()).unwrap();
-    for client in [&mut mac, &mut phone] {
-        sync(&mut owner, client);
-        assert_eq!(client.draft(), owner.draft());
-        assert!(client.typing().is_none() && client.draft().contains("again") && client.draft().contains('\u{1f642}'));
-    }
-    // Sent, by the owner.
-    owner.set_draft("");
-    sync(&mut owner, &mut mac);
-    assert_eq!(mac.draft(), "");
-}
-
-#[test]
-fn what_was_typed_outlives_an_owner_that_ended() {
-    let mut owner = Owner::new("a");
-    let mut client = Client::default();
-    sync(&mut owner, &mut client);
-    client.set_draft("ab");
-    let (old, late) = (client.typing().unwrap(), owner.answer(&[]).unwrap());
-    let mut owner = Owner::new("a");
-    assert_eq!(owner.typed(&old), Err(Refused), "of a document that is gone");
-    sync(&mut owner, &mut client);
-    owner.typed(&client.typing().unwrap()).unwrap();
-    assert_eq!((owner.draft(), client.draft()), ("ab".into(), "ab".into()));
-    // An answer of the one that ended comes late: what is right in the end is the next one's.
-    let _ = client.take(&late);
-    sync(&mut owner, &mut client);
-    assert_eq!(client.draft(), "ab");
-}
-
 /// A conversation of `end` items as its file is paged: ten a page, by the item it ends before.
 fn page(asked: &str, end: usize) -> Value {
     let to = asked.parse().unwrap_or(end);
@@ -247,7 +198,7 @@ fn older(client: &mut Client, end: usize) -> Page {
 
 #[test]
 fn a_reader_goes_back_while_messages_come_and_is_not_moved() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     let mut end = 60;
     let mut write = |owner: &mut Owner, more: usize| {
@@ -281,7 +232,7 @@ fn a_reader_goes_back_while_messages_come_and_is_not_moved() {
 
 #[test]
 fn a_history_that_no_longer_joins_is_let_go() {
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     owner.set_log((48..60).map(text).collect());
     sync(&mut owner, &mut client);
@@ -305,12 +256,11 @@ fn a_history_that_no_longer_joins_is_let_go() {
 fn both_go_on_from_their_files() {
     let folder = std::env::temp_dir().join(format!("cascade-sync-{}", std::process::id()));
     let path = folder.join("deep/s.loro");
-    let mut owner = Owner::new("a draft");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     owner.set_state(state(json!({ "agent": { "busy": true, "none": {} }, "asks": [{ "z": 1, "a": 2 }] })));
     owner.set_log((0..50).map(text).collect());
     sync(&mut owner, &mut client);
-    client.set_draft("a draft, typed on");
     for bytes in [vec![1], client.save()] {
         file::write(&path, &bytes).unwrap();
     }
@@ -319,7 +269,7 @@ fn both_go_on_from_their_files() {
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
     std::fs::remove_dir_all(&folder).unwrap();
-    assert_eq!((client.log(), client.draft()), (Value::Array(owner.items.clone()), "a draft, typed on".into()));
+    assert_eq!(client.log(), Value::Array(owner.items.clone()));
     assert_eq!(client.state(), json!({}), "no prompt out of a file");
     assert_eq!(sync(&mut owner, &mut client), Told { state: true, ..Told::default() });
     assert_same(&owner, &client);
@@ -327,8 +277,6 @@ fn both_go_on_from_their_files() {
     let mut owner = Owner::open(&owner.save()).unwrap();
     assert!(owner.answer(&client.have()).is_none(), "it has all of it");
     assert!(!owner.set_log((0..50).map(text).collect()), "and reading the same again changes nothing");
-    owner.typed(&client.typing().unwrap()).unwrap();
-    assert_eq!(owner.draft(), "a draft, typed on");
     owner.set_log((1..51).map(text).collect());
     owner.set_state(state(json!({ "agent": { "busy": false }, "asks": [] })));
     let answer = owner.answer(&client.have()).unwrap();
@@ -346,7 +294,7 @@ fn both_go_on_from_their_files() {
 fn an_owner_from_an_older_file_and_a_client_ahead_of_it_end_the_same() {
     let mut dice = Dice(3);
     for _ in 0..40 {
-        let mut owner = Owner::new("");
+        let mut owner = Owner::default();
         let (mut ahead, mut behind) = (Client::default(), Client::default());
         let mut saved = owner.save();
         let mut from = 0;
@@ -378,7 +326,7 @@ fn an_owner_from_an_older_file_and_a_client_ahead_of_it_end_the_same() {
 #[test]
 fn what_is_damaged_shows_nothing_wrong_and_is_mended_by_the_next() {
     let mut dice = Dice(5);
-    let mut owner = Owner::new("");
+    let mut owner = Owner::default();
     let mut client = Client::default();
     let (mut refused, mut items) = (0, Vec::new());
     for n in 0..600 {
@@ -397,7 +345,73 @@ fn what_is_damaged_shows_nothing_wrong_and_is_mended_by_the_next() {
         sync(&mut owner, &mut client);
         assert_same(&owner, &client);
         let _ = owner.answer(&answer);
-        let _ = owner.typed(&answer);
     }
     assert!(refused > 500, "{refused}");
+}
+
+/// Shown at once out of its file, without what may have changed since, and whole once its owner is heard.
+#[test]
+fn a_screen_shows_what_it_saved_until_it_hears_how_things_are() {
+    let said = |id: &str| json!({"id": id, "of": "message", "role": "user", "text": id});
+    let ask = json!({"id": "p1", "of": "activity", "kind": "approval.requested"});
+    let mut owner = Owner::default();
+    owner.set_state(state(json!({"agent": {"busy": true}, "thread": {"id": "t", "earlier": true, "session": {"status": "running"}}})));
+    owner.set_log(vec![said("a"), said("b"), ask.clone()]);
+    let mut screen = Screen::default();
+    assert_eq!(screen.read(None)["snapshot"], Value::Null);
+    screen.take(&owner.answer(&screen.have()).unwrap()).unwrap();
+    let whole = screen.read(None);
+    assert_eq!((&whole["partial"], &whole["earlier"], &whole["from"]), (&json!(false), &json!(true), &json!("a")));
+    assert_eq!(whole["snapshot"]["thread"], json!({"id": "t", "session": {"status": "running"}, "messages": [{"id": "a", "role": "user", "text": "a"}, {"id": "b", "role": "user", "text": "b"}], "activities": [{"id": "p1", "kind": "approval.requested"}]}));
+    let revision = whole["revision"].as_str().unwrap().to_owned();
+    assert_eq!(screen.read(Some(&revision)), json!({"revision": revision, "draft": null}));
+
+    // What the agent does is no part of what is shown of the conversation, nor is what is being written, which is told all the same.
+    let draft = json!({"run": "r", "text": "and th", "n": 7});
+    owner.set_state(state(json!({"draft": draft, "agent": {"busy": false}, "thread": {"id": "t", "earlier": true, "session": {"status": "running"}}})));
+    screen.take(&owner.answer(&screen.have()).unwrap()).unwrap();
+    assert_eq!(screen.read(Some(&revision)), json!({"revision": revision, "draft": draft}));
+
+    let mut again = Screen::open(&screen.save());
+    let saved = again.read(None);
+    assert_eq!((&saved["snapshot"]["thread"]["id"], &saved["draft"]), (&json!("t"), &Value::Null));
+    assert_eq!((&saved["partial"], &saved["snapshot"]["thread"]["activities"], saved["snapshot"]["thread"]["messages"].as_array().unwrap().len()), (&json!(true), &json!([]), 2));
+    again.take(&owner.answer(&again.have()).unwrap()).unwrap();
+    let now = again.read(Some(saved["revision"].as_str().unwrap()));
+    assert_eq!((&now["partial"], &now["snapshot"]["thread"]), (&json!(false), &whole["snapshot"]["thread"]));
+    assert!(now["snapshot"]["snapshotSequence"].as_u64() > saved["snapshot"]["snapshotSequence"].as_u64());
+}
+
+/// An item that is back on the latest page, after what pushed it out was answered, is there once.
+#[test]
+fn what_comes_back_to_the_latest_page_is_not_shown_twice() {
+    let said = |id: &str| json!({"id": id, "of": "message", "text": id});
+    let (mut owner, mut screen) = (Owner::default(), Screen::default());
+    owner.set_state(state(json!({"thread": {"id": "t"}})));
+    let mut shown = |ids: &[&str]| {
+        owner.set_log(ids.iter().map(|id| said(id)).collect());
+        screen.take(&owner.answer(&screen.have()).unwrap()).unwrap();
+        screen.read(None)["snapshot"]["thread"]["messages"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_owned()).collect::<String>()
+    };
+    assert_eq!(shown(&["a", "b", "c"]), "abc");
+    assert_eq!(shown(&["b", "c", "?"]), "abc?");
+    assert_eq!(shown(&["a", "b", "c"]), "abc");
+    assert_eq!(shown(&["b", "c", "d"]), "abcd");
+}
+
+/// A step that slid out of the latest page under way, and ended there, ends on a screen that has it still.
+#[test]
+fn a_step_that_ends_further_up_ends_on_the_screen() {
+    let step = |kind: &str| json!({"id": "tool:1", "of": "activity", "kind": kind});
+    let (mut owner, mut screen) = (Owner::default(), Screen::default());
+    let mut shown = |late: Value, log: Vec<Value>| {
+        owner.set_state(state(json!({"thread": {"id": "t"}, "late": late})));
+        owner.set_log(log);
+        screen.take(&owner.answer(&screen.have()).unwrap()).unwrap();
+        screen.read(None)["snapshot"]["thread"]["activities"].clone()
+    };
+    shown(json!({}), vec![step("tool.started"), text(1)]);
+    assert_eq!(shown(json!({"tool:1": step("tool.started")}), vec![text(1), text(2)])[0]["kind"], "tool.started");
+    assert_eq!(shown(json!({"tool:1": step("tool.completed")}), vec![text(1), text(2)])[0]["kind"], "tool.completed");
+    assert_eq!(shown(json!({}), vec![text(2), text(3)])[0]["kind"], "tool.completed");
 }

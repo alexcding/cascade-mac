@@ -47,6 +47,10 @@ public final class AppViewModel {
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
     @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
+    /// What the backend was told is in each session's message box (`reportDrafts`).
+    @ObservationIgnored var toldDrafts: [String: SharedDraft] = [:]
+    @ObservationIgnored var tellingDraft: Task<Void, Never>?
+    @ObservationIgnored var draftReports: Observing?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
     /// Keeps this Mac from sleeping while other Macs may connect, when Settings → Remote says so.
@@ -505,18 +509,16 @@ public final class AppViewModel {
         return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query))
     }
 
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
-        var params = query.params.merging(part.query) { $1 }
-        params["brief"] = "true"
-        if let since { params["since"] = since }
-        if let run = query.runID { params["runId"] = run }
-        return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, params))
+        var params = ["task": session, "older": older ? "true" : "false"]
+        params["since"] = since
+        return try await api.get(APIClient.query(Routes.SESSION_CHAT, params))
     }
 
-    func agentTranscriptStep(_ query: TranscriptThreadQuery, step: String) async throws -> JSONValue {
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
-        return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query.params.merging(["step": step]) { $1 }))
+        return try await api.get(APIClient.query(Routes.SESSION_STEP, ["task": session, "step": step]))
     }
 
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] {
@@ -1430,6 +1432,12 @@ public final class AppViewModel {
     private func makeTerminal(_ record: WorkspaceSession, fresh: Bool = false, afresh: Bool = false) -> TerminalSession {
         let terminal = platformFactory.terminal(.init(key: record.id, directory: record.worktree, paired: true))
         terminal.agentTurns.setStreamAvailable(connection == "Connected")
+        terminal.chatInput.keep(under: "workspace.chatDraft.transcript-\(record.id)")
+        terminal.mirrorPrompt(of: record.cli)
+        terminal.screenAsks.bridge = .init(offer: { [weak self, weak terminal] id, prompt in
+            guard let api = self?.api, let run = terminal?.termID, let cli = record.cli else { throw PtyError.closed }
+            try await api.offerPermission(id: id, runID: run, cli: cli, prompt: prompt)
+        }, withdraw: { [weak self] id in try? await self?.api?.answerPermission(id: id, decision: "gone") })
         wireLinks(terminal, contextID: "task:\(record.id)")
         // Worked out before the shell exists, so the shell starts the agent itself once its
         // startup files have loaded.
@@ -1600,7 +1608,7 @@ public final class AppViewModel {
         terminal.launchedAgent = AgentDrivers.of(cli)?.cli
         terminal.launchedAgentForeground = nil
         reportSessionStates()
-        defer { reportSessionStates() }
+        defer { reportSessionStates(); terminal.promptMirror.renew() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
         var held = 0
@@ -1910,6 +1918,9 @@ public final class AppViewModel {
         if source != nil, wasRunning, let terminal = terminals[key] {
             let revision = terminal.agentTurns.revision
             let run = terminal.termID
+            // A draft is the session's, and goes on with it: only what is not one keeps the agent here.
+            await terminal.promptMirror.hold()
+            defer { terminal.promptMirror.release() }
             guard terminal.ready, terminal.agentIdle, !terminal.agentTurns.mayBeAsking,
                   terminal.launchedAgent == leaving.cli, let group = terminal.launchedAgentForeground?.pgid, group > 0,
                   let transcript = try? await agentTranscript(cli: leaving.cli, worktree: record.worktree, since: nil,
@@ -2703,9 +2714,19 @@ public final class AppViewModel {
         // leave before it opens the new build.
         if event.type == "terminal-relaunch", event.pid == Int(ProcessInfo.processInfo.processIdentifier) { leaveForRelaunch() }
         if ["agent-permission", "agent-permission-done"].contains(event.type) {
+            // One nothing here showed is left to the terminal by nobody.
+            let unshown = event.id.map(leftPermissions.contains) == true
             receivePermission(event)
             // Whether or not a chat shows it, the agent's own prompt is up in that terminal.
-            terminals.values.first { $0.termID == event.runId }?.agentTurns.receivePermission(event)
+            if let terminal = terminals.values.first(where: { $0.termID == event.runId }) {
+                terminal.agentTurns.receivePermission(event)
+                if event.type == "agent-permission-done", let id = event.id {
+                    if terminal.screenAsks.offered?.id == id { terminal.screenAsks.ended(id, outcome: event.outcome, choice: event.choice) }
+                    else if event.outcome == "terminal", !unshown { terminal.screenAsks.hookLeft(id) }
+                }
+                // Its hook tells of it after all: what was read from the screen of it goes.
+                else if let offered = terminal.screenAsks.offered, offered.id != event.id { Task { await terminal.screenAsks.look() } }
+            }
         }
         // A tool call of a terminal's agent, as it happens: what the Dashboard shows of it. Only its session's
         // own CLI, as for the turn hooks: another run nested in one of its tools inherits the

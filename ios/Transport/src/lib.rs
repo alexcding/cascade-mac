@@ -20,9 +20,12 @@ mod pool_tests;
 mod punch;
 #[path = "../../../crates/cascade-backend/src/remote/quic.rs"]
 mod quic;
+#[path = "../../../crates/cascade-backend/src/remote/screen.rs"]
+mod screen;
 #[cfg(test)]
 mod request_tests;
 mod roads;
+mod session;
 mod stream;
 use stream::Sink;
 mod tunnel;
@@ -65,6 +68,7 @@ impl Mac {
             );
         let retry = method == Method::GET
             || read_rpc
+            || path.starts_with(screen::SYNC)
             || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()))
             // The Mac's draft, waited for until it is another.
             || (path == "/api/session-input" && body.is_some_and(|b| b["wait"].is_u64()));
@@ -77,8 +81,9 @@ impl Mac {
             _ = moved, if retry => pool::exchange(ask, &connect).await?,
         };
         match status {
-            StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
+            StatusCode::OK | StatusCode::ACCEPTED | StatusCode::NO_CONTENT => Ok(value),
             StatusCode::UNAUTHORIZED => bail!("Access was revoked. Pair this Mac again."),
+            StatusCode::NOT_FOUND if path.starts_with(screen::SYNC) && value["error"] == "Not found" => Err(session::Older.into()),
             StatusCode::NOT_FOUND
                 if path == "/api/session-browser" && value["error"] == "Not found" =>
             {
@@ -334,6 +339,7 @@ async fn perform(request: Request) -> Result<Value> {
         }
         Request::Leave { id } => {
             roads::leave(&id);
+            session::leave(&id);
             Ok(Value::Bool(true))
         }
         Request::Know { macs } => {
@@ -450,7 +456,7 @@ async fn perform(request: Request) -> Result<Value> {
             mac.get(&format!("/api/session-step?task={task}&step={step}")).await.map(|step| Value::String(step.to_string()))
         }
         Request::Transcript { mac, task, since, wait, part } => {
-            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, &part)).await?;
+            let mut reply = session::read(&mac, &task, since.as_deref(), wait, &part).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
             // are needed to associate a rendered reply with its unread receipt.
             if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {

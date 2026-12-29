@@ -17,14 +17,14 @@ import XCTest
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
-    var transcriptReads = 0
+    var chatReads = 0
     var thread: JSONValue = .null
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
-        guard thread != .null else { return ["revision": "", "snapshot": nil] }
-        return ["revision": "t1", "snapshot": ["snapshotSequence": 1, "thread": thread]]
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue {
+        chatReads += 1
+        guard thread != .null else { return ["revision": "", "agent": ["asking": .bool(false)], "snapshot": nil] }
+        return ["revision": "t1", "agent": ["asking": .bool(false)], "snapshot": ["snapshotSequence": 1, "thread": thread]]
     }
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
-        transcriptReads += 1
         return AgentTranscript(revision: "", turns: [], hooks: nil)
     }
     func record(_ action: SessionWorkspaceViewModel.Action, in context: WorkspaceContext) {
@@ -617,11 +617,11 @@ import XCTest
     let chat = try #require(model.chat)
     let page = TranscriptChatOverlay(chat: chat, workspace: model, agent: .claude) { model.chatAgentState }
     #expect(model.chatCoversTerminal && terminal.coveredByChat)
-    try await settle { service.transcriptReads > 0 }
+    try await settle { service.chatReads > 0 }
     page.leave()
-    let left = service.transcriptReads
-    try await settle { service.transcriptReads > left }
-    #expect(service.transcriptReads > left, "another session on screen does not end it")
+    let left = service.chatReads
+    try await settle { service.chatReads > left }
+    #expect(service.chatReads > left, "another session on screen does not end it")
 
     // Its terminal is another once restarted, and is covered too.
     let next = TerminalSession()
@@ -632,9 +632,9 @@ import XCTest
     model.setChatShown(false)
     #expect(!next.coveredByChat)
     try await Task.sleep(for: .milliseconds(300))
-    let ended = service.transcriptReads
+    let ended = service.chatReads
     try await Task.sleep(for: .milliseconds(2500))
-    #expect(service.transcriptReads == ended, "nothing reads for a chat nobody shows")
+    #expect(service.chatReads == ended, "nothing reads for a chat nobody shows")
 }
 
 /// From one session in Chat to another the chat's page stays, the last one's chat goes on, and it is gone over a session in Terminal.
@@ -659,9 +659,9 @@ import XCTest
     screen.show(context: contexts[1], model: models[1])
     #expect(pages == [page] && page.chat === models[1].chat && views(ChatBox.self, in: page) == [box])
     #expect(views(TerminalChatPage.self, in: page).first?.chat === models[1].chat?.native)
-    let left = services[0].transcriptReads
-    try await settle { services[0].transcriptReads > left }
-    #expect(services[0].transcriptReads > left, "the one before goes on")
+    let left = services[0].chatReads
+    try await settle { services[0].chatReads > left }
+    #expect(services[0].chatReads > left, "the one before goes on")
     screen.show(context: contexts[2], model: models[2])
     #expect(pages.isEmpty)
     screen.show(context: contexts[0], model: models[0])

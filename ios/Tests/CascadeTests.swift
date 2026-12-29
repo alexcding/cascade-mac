@@ -109,7 +109,12 @@ actor Remote: RemoteServing {
     private(set) var sharedDraft = ""
     /// Every edit that was made.
     private(set) var edits = [String]()
-    func setDraft(_ text: String) { sharedDraft = text }
+    func setDraft(_ text: String) { sharedDraft = text; change += 1 }
+    private var change = 0.0
+    var numbered: SharedDraft { SharedDraft(text: sharedDraft, n: change) }
+    /// A Mac that tells its draft with the conversation, and takes an edit whatever it has.
+    private(set) var numbers = false
+    func number() { newer = true; numbers = true }
     /// How many edits are made with their answer lost on the way back.
     private(set) var lostAnswers = 0
     func loseAnswers(_ count: Int) { lostAnswers = count }
@@ -121,8 +126,9 @@ actor Remote: RemoteServing {
             let until = ContinuousClock.now + .seconds(wait)
             while sharedDraft == seen, .now < until { try await Task.sleep(for: .milliseconds(5)) }
         }
-        if let replacement = request.replacement, request.previous == sharedDraft { sharedDraft = replacement; edits.append(replacement) }
+        if let replacement = request.replacement, request.previous == sharedDraft || numbers && request.numbered == true { setDraft(replacement); edits.append(replacement) }
         if request.replacement != nil, lostAnswers > 0 { lostAnswers -= 1; throw RemoteError(message: "The answer was lost.") }
+        if numbers, request.numbered == true { return String(decoding: try JSONEncoder().encode(numbered), as: UTF8.self) }
         return sharedDraft
     }
     nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
@@ -255,9 +261,16 @@ actor Remote: RemoteServing {
 
     /// The turns a conversation read in parts has, the oldest first; none, and it is an older Mac's.
     var turns = [String](), parts = [ChatPart]()
-    func have(turns: [String]) { self.turns = turns }
+    func have(turns: [String]) {
+        if !self.turns.isEmpty { transcriptVersion += "+" }
+        self.turns = turns
+    }
+    /// No conversation can be read.
+    private var lost = false
+    func lose(_ lost: Bool) { self.lost = lost }
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) throws -> Transcript {
         cursors.append(since)
+        if lost { throw RemoteError(message: "Connection lost", unreachable: true) }
         if !turns.isEmpty { return page(since: since, part) }
         parts.append(part)
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
@@ -1345,60 +1358,20 @@ actor Remote: RemoteServing {
         #expect(await remote.sharedDraft.isEmpty)
     }
 
-    @Test func aConflictingMacDraftStopsSend() async {
+    /// An older Mac sends only what its own draft is, which is made this one first: the last to write has it.
+    @Test func anotherDraftOnAnOlderMacDoesNotStopSend() async {
         let chat = container.conversation(mac, session: session)
         chat.draft = "submitted"
         await remote.setDraft("new Mac draft")
         await chat.send(run: "live")
-        #expect(await remote.sharedDraft == "new Mac draft")
-        #expect(chat.draft == "submitted" && chat.sendError != nil && chat.sent.isEmpty)
-        #expect(await remote.messages.isEmpty)
+        #expect(await remote.messages == ["submitted"])
+        #expect(await remote.sharedDraft.isEmpty)
+        #expect(chat.draft.isEmpty && chat.sendError == nil)
     }
 
-    @Test func rejectedSyncedDraftNeedsAChoiceOnTheNextRead() async throws {
+    @Test func sendFlushesTheLastEditAndPreservesTheNextMacDraft() async throws {
         let chat = container.conversation(mac, session: session)
-        let target = InputTarget(task: session.id, run: "live", mode: .chat)
-        let sync = chat.delivery.sync
-        sync.select(target.run)
-        chat.draft = "phone"
-        try await sync.flushChat(chat.draft, target: target, using: remote.draft(on: mac))
-        #expect(sync.lastSynced == chat.draft)
-        // Hold a read of the old matching draft until after the rejection.
-        let gate = AsyncStream<Void>.makeStream()
-        var reading = false
-        let stale = Task {
-            try await sync.exchange(.init(target: target)) { _ in
-                reading = true
-                for await _ in gate.stream {}
-                return "phone"
-            }
-        }
-        while !reading { await Task.yield() }
-        await remote.setDraft("Mac")
-        await chat.send(run: target.run)
-        gate.continuation.finish()
-        await #expect(throws: CancellationError.self) { try await stale.value }
-        #expect(chat.sendError != nil && chat.draft == "phone")
-        #expect(await remote.composerRequests == 1)
-        #expect(await remote.messages.isEmpty)
-
-        let local = chat.draft
-        let other = try await sync.exchange(.init(target: target), using: remote.draft(on: mac))
-        #expect(other == "Mac")
-        #expect(!sync.merge(sent: local, current: chat.draft, remote: other))
-        #expect(sync.lastSynced == "phone")
-        // Choosing the phone draft permits a compare-and-swap against the Mac version we saw.
-        sync.resolveConflict(with: other)
-        try await sync.flushChat(local, target: target, using: remote.draft(on: mac))
-        #expect(await remote.sharedDraft == "phone")
-        #expect(sync.merge(sent: local, current: local, remote: "next Mac edit"))
-    }
-
-    @Test func sendFlushesTheLastEditAndPreservesTheNextMacDraft() async {
-        let chat = container.conversation(mac, session: session)
-        chat.delivery.sync.select("live")
-        chat.delivery.sync.lastSynced = "par"
-        await remote.setDraft("par")
+        try await chat.delivery.sync.write("par", target: InputTarget(task: session.id, run: "live", mode: .chat), using: remote.draft(on: mac))
         chat.draft = "paragraph"
         let gate = await remote.pauseSends()
         let send = Task { await chat.send(run: "live") }

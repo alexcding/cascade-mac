@@ -2,7 +2,7 @@
 //! are in memory alone, and go when the reader is back at the end. No other screen hears where this one is.
 use std::collections::HashSet;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Default)]
 pub(crate) struct History {
@@ -13,6 +13,8 @@ pub(crate) struct History {
     cursor: Option<String>,
     /// There is nothing before what is here.
     begins: bool,
+    /// What was shown before the conversation went on by more than a page while nobody looked, until the pages read back to it.
+    apart: Option<Box<History>>,
 }
 
 /// What came of a page (`Client::take_page`).
@@ -51,15 +53,45 @@ impl History {
         self.rows.iter()
     }
 
+    /// The pages read since do not come to what was shown before.
+    pub(crate) fn apart(&self) -> bool {
+        self.apart.is_some()
+    }
+
+    pub(crate) fn let_go(&mut self) {
+        *self = Self { reading: self.reading, ..Self::default() };
+    }
+
     /// The latest page went from `before` to `now`: what slid out of it stays with a reader who is further up. Whether it did, which
-    /// it cannot when the two have nothing in common.
+    /// it cannot when the two have nothing in common: all there was is then kept `apart`.
     pub(crate) fn slid(&mut self, before: Vec<Value>, now: &[Value]) -> bool {
         let there: HashSet<&str> = now.iter().map(id).collect();
         let Some(joins) = before.iter().position(|item| there.contains(id(item))) else {
-            return before.is_empty();
+            if !before.is_empty() {
+                let mut old = std::mem::take(self);
+                old.rows.extend(before);
+                self.reading = old.reading;
+                self.apart = old.apart.take().or_else(|| Some(Box::new(old)));
+                return false;
+            }
+            return true;
         };
         self.rows.extend(before.into_iter().take(joins));
+        // One that had slid out is back on it, once what was asked after it is answered.
+        self.rows.retain(|item| !there.contains(id(item)));
         true
+    }
+
+    /// Items that changed after they slid out of the latest page, by their `id`. Whether any was here, as it was before.
+    pub(crate) fn ended(&mut self, late: &Map<String, Value>) -> bool {
+        let mut changed = false;
+        for item in &mut self.rows {
+            if let Some(now) = late.get(id(item)).filter(|now| *now != item) {
+                *item = now.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A page as it was answered, `{items, before, earlier}` or `{gone}`, to the question with `asked`.
@@ -78,11 +110,20 @@ impl History {
             self.clear();
             return Page::Gone;
         }
-        let new: Vec<Value> = items.into_iter().take(joins.unwrap_or(usize::MAX)).collect();
-        let added = new.len();
-        self.rows.splice(0..0, new);
+        let mut new: Vec<Value> = items.into_iter().take(joins.unwrap_or(usize::MAX)).collect();
         self.cursor = Some(cursor.to_owned());
         self.begins = page["earlier"] != true;
+        let meets = self.apart.as_ref().and_then(|old| new.iter().enumerate().find_map(|(at, item)| Some((at, old.rows.iter().position(|had| id(had) == id(item))?))));
+        if let Some((at, place)) = meets {
+            let old = self.apart.take().map(|old| *old).unwrap_or_default();
+            // Otherwise the page goes back as far as all there was.
+            if place > 0 {
+                new = old.rows.into_iter().take(place).chain(new.into_iter().skip(at)).collect();
+                (self.cursor, self.begins) = (old.cursor, old.begins);
+            }
+        }
+        let added = new.len();
+        self.rows.splice(0..0, new);
         Page::Added(added)
     }
 }

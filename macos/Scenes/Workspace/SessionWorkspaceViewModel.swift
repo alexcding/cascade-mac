@@ -51,37 +51,17 @@ struct PermissionWatcher {
     let movedToTerminal: () -> Void
 }
 
-/// What names a terminal session's conversation as a chat thread (`GET /api/agent/transcript`
-/// with `format=thread`).
-struct TranscriptThreadQuery: Equatable, Sendable {
-    let cli: String
-    let worktree: String
-    /// The conversation the agent is in, when known.
-    var conversation: String?
-    /// The terminal the agent runs in, whose waiting approvals the thread shows.
-    var runID: String?
-    let threadID: String
-    let projectID: String
-
-    /// As every read of it has them.
-    var params: [String: String] {
-        var params = ["cli": cli, "worktree": worktree, "format": "thread", "threadId": threadID, "projectId": projectID]
-        params["session"] = conversation
-        return params
-    }
-}
-
 @MainActor protocol WorkspaceServing: AnyObject {
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState
     func agentCatalog(cli: String) async -> AgentCatalog?
     func agentStatus(cli: String, worktree: String, task: String) async -> AgentStatus?
     /// `conversation` is the one the agent is in, when known: its transcript alone is read.
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript
-    /// The same conversation as a read-only chat thread, `{revision, snapshot}`:
-    /// under `threadID` and `projectID`, with the approvals the terminal `runID` waits on.
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue
+    /// The conversation of a session as this Mac's screen has it (`GET /api/session-chat`), `{revision, snapshot, from, earlier}`:
+    /// synced with the backend as an iPhone's is. `older`: with what is before the first message there.
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue
     /// What is in one of its steps, `{status, data}`: the thread has a short row for each.
-    func agentTranscriptStep(_ query: TranscriptThreadQuery, step: String) async throws -> JSONValue
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue
     /// The CLI's slash commands in this worktree, for the chat's `/` suggestions.
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand]
     func watchPermissions(runID: String, _ watcher: PermissionWatcher)
@@ -137,10 +117,8 @@ extension WorkspaceServing {
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
         AgentTranscript(revision: "", turns: [], hooks: nil)
     }
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
-        ["revision": "", "snapshot": nil]
-    }
-    func agentTranscriptStep(_ query: TranscriptThreadQuery, step: String) async throws -> JSONValue { throw TranscriptChatModel.unavailable }
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue { ["revision": "", "snapshot": nil] }
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue { throw TranscriptChatModel.unavailable }
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] { [] }
     var paneChatsConnected: Bool { false }
     var paneChatsLoaded: Bool { false }
@@ -782,12 +760,7 @@ extension WorkspaceServing {
         if chatCLI != cli { left = chat; chat = nil; chatCLI = cli }
         defer { left?.retire() }
         if shown || left?.hasUnsent == true, chat == nil {
-            let worktree = session.worktree, threadID = "transcript-\(session.id)", projectID = session.projectId
-            // Read each time, as the transcript is: a restart or `/clear` changes them.
-            let query = { [weak self] in
-                TranscriptThreadQuery(cli: cli, worktree: worktree, conversation: self?.agentConversation, runID: self?.terminal?.termID,
-                                      threadID: threadID, projectID: projectID)
-            }
+            let worktree = session.worktree, id = session.id
             chat = TranscriptChatModel(
                 agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
                 load: { [weak self] since in
@@ -821,15 +794,19 @@ extension WorkspaceServing {
                         try await service.answerPermission(id, reply: reply)
                     }),
                 thread: .init(
-                    context: ChatPageContext(threadId: threadID, projectId: projectID, cwd: worktree,
+                    context: ChatPageContext(threadId: "transcript-\(id)", projectId: session.projectId, cwd: worktree,
                                              projectName: state.project?.name ?? "", readOnly: true),
                     read: { [weak self] since, part in
                         guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
-                        return try await service.agentTranscriptThread(query(), since: since, part: part)
+                        return try await service.sessionChat(id, since: since, older: part.older)
+                    },
+                    next: { [weak self] since, _ in
+                        guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                        return try await service.sessionChat(id, since: since, older: false)
                     },
                     step: { [weak self] call in
                         guard let service = self?.service else { throw TranscriptChatModel.unavailable }
-                        return try await service.agentTranscriptStep(query(), step: call)
+                        return try await service.sessionStep(id, step: call)
                     },
                     files: { @MainActor [weak self] method, params in
                         guard let service = self?.service else { throw TranscriptChatModel.unavailable }

@@ -155,6 +155,7 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         "partial": partial,
         "from": part.map(|part| &part["from"]),
         "earlier": part.map_or(partial, |part| part["earlier"] == true),
+        "agent": { "atPrompt": found["atPrompt"], "asking": found["asking"] == true, "profile": found["agent"] },
         "snapshot": { "snapshotSequence": sequence, "thread": thread },
     })
 }

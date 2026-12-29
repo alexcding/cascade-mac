@@ -20,17 +20,45 @@ struct RemoteReply: Encodable, Equatable, Sendable {
 }
 
 /// Shows a paired Mac's session's prompts in its chat here, and takes the answers there. Its terminal asks too: what is not
-/// answered here waits there.
+/// answered here waits there. They come with the conversation (`told`); a Mac with an older Cascade is asked for them by themselves.
 @MainActor final class RemoteAsks {
     private let peer: String, session: String, service: any RemoteServing
     private var prompts: [AgentPermissionPrompt] = []
     private var since: String?
     private var watching: Task<Void, Never>?
+    private var watcher: PermissionWatcher?
+    /// That Mac's answers have none of them.
+    private var older = false
+    private var toldAt = 0.0
 
     init(peer: String, session: String, service: any RemoteServing) { (self.peer, self.session, self.service) = (peer, session, service) }
 
     func watch(_ watcher: PermissionWatcher) {
         stop()
+        self.watcher = watcher
+        guard older else {
+            if let waiting = prompts.first { watcher.show(waiting) }
+            return
+        }
+        ask(watcher)
+    }
+
+    /// Those that came with the conversation, left out when they are as they were. Two reads may end in either order: `revision` only grows.
+    func told(_ asks: JSONValue?, revision: Double) {
+        guard revision >= toldAt, let asks, !asks.isNull, let asked = try? asks.decode([RemoteAsked.Ask].self) else { return }
+        toldAt = revision
+        guard asked.map(\.id) != prompts.map(\.id) else { return }
+        prompts = asked.map { AgentPermissionPrompt(id: $0.id, details: $0.request) }
+        watcher?.show(prompts.first)
+    }
+
+    func askApart() {
+        guard !older else { return }
+        older = true
+        if let watcher { ask(watcher) }
+    }
+
+    private func ask(_ watcher: PermissionWatcher) {
         watching = Task { [weak self, peer, session, service] in
             var failures = 0
             while !Task.isCancelled {
@@ -56,7 +84,9 @@ struct RemoteReply: Encodable, Equatable, Sendable {
 
     func stop() {
         watching?.cancel()
-        (watching, since, prompts) = (nil, nil, [])
+        (watching, watcher, since) = (nil, nil, nil)
+        // Told again only as they change, which the next read of the conversation says.
+        if older { prompts = [] }
     }
 
     /// `allow`, `allow-lasting`, `deny`, or `pass`, which leaves it to the terminal there, shown here next.
@@ -71,36 +101,41 @@ struct RemoteReply: Encodable, Equatable, Sendable {
     func reply(_ id: String, _ reply: AgentPromptReply) async throws {
         do { try await service.answer(peer: peer, .init(task: session, id: id, reply: reply)) } catch {
             since = nil
+            // The chat puts back what could not be answered: it may be answered elsewhere, and is not told of again.
+            if !older {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    watcher?.show(prompts.first)
+                }
+            }
             throw error
         }
     }
 }
 
-/// Keeps the message box here and the one on a paired Mac the same, as an iPhone does its own: an edit goes as it is made, and
-/// the other's comes on a read held there. Nothing is ever sent to the agent by it.
+/// Keeps the message box here and a paired Mac's session's the same, as an iPhone does its own. Nothing is ever sent to the agent by it.
 @MainActor final class RemoteDraft {
-    private let sync = DraftSync()
+    private let sync: DraftSync
     private let input: SessionInput
     private let target: () -> InputTarget?
     private let exchange: DraftSync.Input
     private let store: UserDefaults, key: String
+    private var begun: String?
 
-    /// `key`: where the text both had last is kept, with the terminal it was in. The box keeps its draft across launches, and
-    /// without that a draft sent there since would come back as if it were written here.
+    /// `key`: where the text both had last is kept. The box keeps its draft across launches, and without that a draft sent there
+    /// since would come back as if it were written here.
     init(input: SessionInput, key: String, store: UserDefaults = .standard, target: @escaping () -> InputTarget?, exchange: @escaping DraftSync.Input) {
         (self.input, self.key, self.store, self.target, self.exchange) = (input, key, store, target, exchange)
+        // An earlier version kept the terminal before it.
+        sync = DraftSync(synced: store.stringArray(forKey: key)?.last ?? "")
     }
 
-    /// A terminal come to: the box's draft is shared before anything is said of it, as attaching to one empties what was.
-    private func begin(_ run: String, page: String) {
-        sync.select(run)
-        _ = input.reconcile(page)
-        if let kept = store.stringArray(forKey: key), kept.count == 2, kept[0] == run { sync.joined(with: kept[1]) }
-    }
+    /// What came with the conversation. Whether it is news.
+    func hear(_ draft: JSONValue?) -> Bool { sync.hear(draft.flatMap { try? $0.decode(SharedDraft.self) }) }
 
-    private func keep(_ run: String) {
-        let text = sync.lastSynced
-        if text.isEmpty { store.removeObject(forKey: key) } else if store.stringArray(forKey: key) != [run, text] { store.set([run, text], forKey: key) }
+    private func keep() {
+        let text = sync.synced
+        if text.isEmpty { store.removeObject(forKey: key) } else if store.stringArray(forKey: key) != [text] { store.set([text], forKey: key) }
     }
 
     /// For as long as the box is on screen. `page`: the draft in it.
@@ -111,57 +146,19 @@ struct RemoteReply: Encodable, Equatable, Sendable {
                 try? await Task.sleep(for: .milliseconds(500))
                 continue
             }
-            if sync.run != target.run { begin(target.run, page: page()) }
-            keep(target.run)
+            // Attaching to the terminal empties what was: the box's draft is shared before anything is said of it.
+            if begun != target.run { begun = target.run; _ = input.reconcile(page()) }
+            if let told = sync.take(over: input.text) { input.text = told }
+            keep()
             do {
-                let here = input.text
-                if here == sync.lastSynced { try await listen(target) } else {
-                    let there = try await sync.exchange(.init(target: target, previous: sync.lastSynced, replacement: here), using: exchange)
-                    try Task.checkCancellation()
-                    take(there, sent: here)
+                if input.text != sync.synced { try await sync.write(input.text, target: target, using: exchange) } else {
+                    try await sync.listen(target, using: exchange) { [input] in _ = input.text }
                 }
                 failures = 0
             } catch {
                 failures += 1
                 try? await Task.sleep(for: .seconds(min(30, 1 << min(failures - 1, 5))))
             }
-        }
-    }
-
-    /// Waits for an edit, here or there.
-    private func listen(_ target: InputTarget) async throws {
-        let seen = sync.lastSynced, asked = ContinuousClock.now
-        let (news, tell) = AsyncStream<Result<String, any Error>?>.makeStream()
-        withObservationTracking { _ = input.text } onChange: { tell.yield(nil) }
-        let reading = Task { [sync, exchange] in
-            do { tell.yield(.success(try await sync.exchange(.init(target: target, seen: seen, wait: 10), using: exchange))) } catch { tell.yield(.failure(error)) }
-        }
-        defer { reading.cancel() }
-        for await told in news {
-            guard let there = try told?.get() else { return }
-            try Task.checkCancellation()
-            if there != seen { take(there, sent: seen) } else if .now - asked < .seconds(8) {
-                // An older Mac holds nothing: it is asked again after a while.
-                await waitForChange(until: .now + .seconds(1)) { [input] in _ = input.text }
-            }
-            return
-        }
-    }
-
-    private func take(_ there: String, sent: String) {
-        let here = input.text
-        if sync.isBehind(sent: sent, remote: there) { return }
-        if sync.merge(sent: sent, current: here, remote: there) {
-            if here == sent, here != there { input.text = there }
-        } else if there.isEmpty {
-            let rest = sync.rest(of: here)
-            sync.resolveConflict(with: there)
-            input.text = rest
-        } else {
-            // Edits that meet are both kept, as the box keeps a phone's (`SessionInput.reconcile`).
-            let both = sync.join(here, caret: nil, with: there)?.text ?? there + "\n" + here
-            sync.joined(with: there)
-            input.text = both
         }
     }
 }

@@ -649,7 +649,17 @@ pub(crate) async fn commands_in(agent: Agent, worktree: PathBuf) -> Value {
     found.unwrap_or_else(|| json!({"commands": []}))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The home folder of a test that goes through a route, on its own thread.
+    pub(crate) static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with_borrow(Clone::clone) {
+        return Some(home);
+    }
     std::env::var_os("HOME").map(PathBuf::from)
 }
 

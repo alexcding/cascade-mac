@@ -15,7 +15,7 @@ use crate::{error::ApiError, local::foreign_origin, AppState};
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
-fn local_only(headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn local_only(headers: &HeaderMap) -> Result<(), ApiError> {
     if foreign_origin(headers) {
         Err(ApiError::forbidden("forbidden"))
     } else {
@@ -157,7 +157,17 @@ async fn forward(state: &AppState, id: &str, method: Method, path: &str, body: O
 }
 
 pub async fn peer_tasks(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    forward(&state, &id, Method::GET, "/api/tasks", None).await
+    match links::forward(&state, &id, Method::GET, "/api/tasks", None).await {
+        Ok(Some((status, answer))) => {
+            // What is kept here of one removed there goes with it.
+            if let Some(tasks) = answer.as_array().filter(|_| status.is_success()) {
+                super::sync::forget_peer(&state, &id, Some(&tasks.iter().filter_map(|task| task["id"].as_str()).collect::<Vec<_>>()));
+            }
+            (status, Json(answer)).into_response()
+        }
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
 }
 
 pub async fn peer_projects(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -329,6 +339,7 @@ pub async fn forget_peer(State(state): State<AppState>, headers: HeaderMap, Path
     if !store::forget_peer(&state.db, &id).await? {
         return Err(ApiError::not_found("Not found"));
     }
+    super::sync::forget_peer(&state, &id, None);
     super::log(&state, "info", "peer_forgotten", json!({ "peer": super::short(&id) }));
     state.publish(crate::Event::RemotePeers);
     Ok(Json(json!({ "ok": true })))

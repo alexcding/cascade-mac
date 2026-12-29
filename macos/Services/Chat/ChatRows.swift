@@ -23,6 +23,8 @@ struct ChatPart: Equatable, Sendable {
     static let first = ChatPart(last: 2, lines: 100)
     /// The next read of one that has the part from `from` on: more of it once the reader nears its top.
     static func next(from: String?, older: Bool) -> ChatPart { from == nil ? first : ChatPart(last: older ? 10 : 0, from: from) }
+    /// It has more than the reader has: what is before the first message there.
+    var older: Bool { from != nil && last > 0 }
     /// As a read's query has it.
     var query: [String: String] {
         var query = ["last": String(last)]
@@ -159,7 +161,12 @@ actor ChatRows {
             Task {
                 let inside = try? await read(step)
                 waits.cancel()
-                change { await ChatRows.shared.told(inside, in: step, of: chat) }
+                change {
+                    let rows = await ChatRows.shared.told(inside, in: step, of: chat)
+                    // One that ended while it was read is asked for once more.
+                    if rows != nil, inside != nil { Task { await ask(for: chat, change: change) } }
+                    return rows
+                }
             }
         }
     }

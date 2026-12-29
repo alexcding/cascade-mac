@@ -34,7 +34,7 @@ enum Inside {
     /// Asked for; `late` once that takes long enough to say so.
     Asked { late: bool },
     /// `done`: the call was over by then, and there is no more to come.
-    Here { boxes: Vec<Shown>, done: bool, /* Asked for again, as it ended. */ again: bool },
+    Here { boxes: Vec<Shown>, done: bool, /* Asked for again, as it ended. */ again: bool, failed: bool },
     Failed,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -290,7 +290,11 @@ impl Output {
     }
     /// Opens what `key` names, or closes it.
     pub fn toggle(&mut self, key: &str) {
-        if let Some(call) = key.strip_prefix(AGAIN) { self.inside.remove(call); return }
+        if let Some(call) = key.strip_prefix(AGAIN) {
+            // What was read of it before it ended stays while the rest is asked for.
+            if let Some(Inside::Here { again, failed, .. }) = self.inside.get_mut(call) { (*again, *failed) = (false, false) } else { self.inside.remove(call); }
+            return;
+        }
         if !self.opened.remove(key) { self.opened.insert(key.into()); return }
         // What was in it goes with it.
         for e in &self.events { if let What::Tool(Tool { more: Some(call), .. }) = &e.what { if e.key() == key { self.inside.remove(call); } } }
@@ -319,13 +323,14 @@ impl Output {
         let Some(inside) = self.inside.get_mut(call) else { return false };
         let Some(p) = serde_json::from_str::<Value>(json).ok().filter(|p| p["data"].is_object()) else {
             // What was there before it ended still is.
-            if let Inside::Here { .. } = inside { return false }
-            *inside = Inside::Failed;
+            if let Inside::Here { failed, .. } = inside { *failed = true } else { *inside = Inside::Failed }
             return true;
         };
         let mut t = Tool::of(&p, "", &self.id);
         t.more = None;
-        *inside = Inside::Here { boxes: t.boxes(), done: t.done, again: false };
+        // Once more is enough, whatever that says.
+        let again = matches!(inside, Inside::Here { .. });
+        *inside = Inside::Here { boxes: t.boxes(), done: t.done, again, failed: false };
         true
     }
 
@@ -552,21 +557,23 @@ impl Output {
             parts, icon: Some(t.icon().into()), inset: 1, toggle: (t.thread.is_some() || opens).then_some(key), open, chevron: false, shimmer: false, added: counts.iter().map(|c| c.1).sum(), removed: counts.iter().map(|c| c.2).sum(), state: t.state(),
         } });
         if !open { return }
-        let mut says = |text: &str, state: State, toggle: Option<String>| out.push(Item { id: format!("{}:wait", e.id), gap: STEP, kind: Kind::Line {
+        let wait = |text: &str, state: State, toggle: Option<String>| Item { id: format!("{}:wait", e.id), gap: STEP, kind: Kind::Line {
             parts: vec![Part::of(text)], icon: None, inset: 2, toggle, open: false, chevron: false, shimmer: false, added: 0, removed: 0, state,
-        } });
+        } };
+        let mut again = None;
         let boxes = match t.more.as_ref().map(|call| (call, self.inside.get(call))) {
             None => boxes,
-            Some((_, Some(Inside::Here { boxes, .. }))) if !boxes.is_empty() => boxes.clone(),
-            Some((_, Some(Inside::Here { .. }))) => return says("Nothing more to show", State::None, None),
-            Some((_, Some(Inside::Asked { late: true }))) => return says("Loading…", State::Runs, None),
-            Some((call, Some(Inside::Failed))) => return says("Couldn’t load this. Try again", State::Failed, Some(format!("{AGAIN}{call}"))),
+            Some((call, Some(Inside::Here { boxes, failed, .. }))) if !boxes.is_empty() => { again = failed.then_some(call); boxes.clone() }
+            Some((_, Some(Inside::Here { failed: false, .. }))) => return out.push(wait("Nothing more to show", State::None, None)),
+            Some((_, Some(Inside::Asked { late: true }))) => return out.push(wait("Loading…", State::Runs, None)),
+            Some((call, Some(Inside::Failed | Inside::Here { .. }))) => { again = Some(call); vec![] }
             // Most are here before anyone would read that they are on their way.
             Some((_, None | Some(Inside::Asked { late: false }))) => return,
         };
         for (n, (title, text, note, failed)) in boxes.into_iter().enumerate() {
             out.push(Item { id: format!("{}:{n}", e.id), gap: STEP, kind: Kind::Detail { title, text, note, failed, inset: 2 } })
         }
+        if let Some(call) = again { out.push(wait("Couldn’t load this. Try again", State::Failed, Some(format!("{AGAIN}{call}")))) }
     }
 }
 
@@ -823,11 +830,21 @@ mod tests {
         with(&mut o, false, row("completed"));
         o.toggle("run:~tool:a");
         assert_eq!((o.wants().as_deref(), o.wants()), (Some("a"), None));
-        assert_eq!(shows(&o, "a"), ["$ ls"], "it stays while the rest is on its way, or does not come");
-        assert!(!o.told("a", ""));
-        assert_eq!(o.wants(), None);
+        assert_eq!(shows(&o, "a"), ["$ ls"], "it stays while the rest is on its way");
+        assert!(o.told("a", ""));
+        assert_eq!((shows(&o, "a"), o.wants()), (vec!["$ ls".to_string(), "Couldn’t load this. Try again".into()], None), "or does not come");
+        o.toggle("again:a");
+        assert_eq!((shows(&o, "a"), o.wants().as_deref()), (vec!["$ ls".to_string()], Some("a")));
         assert!(o.told("a", &given("completed", json!({"content": "a file"}))));
         assert_eq!((shows(&o, "a"), o.wants()), (vec!["$ ls".to_string(), "a file".into()], None));
+
+        // It ended while it was read: what was read is from before, and is asked for once more, not for ever.
+        for _ in 0..2 { o.toggle("~tool:a") }
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", &given("inProgress", Value::Null)));
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", &given("inProgress", Value::Null)));
+        assert_eq!(o.wants(), None);
     }
 
     #[test]

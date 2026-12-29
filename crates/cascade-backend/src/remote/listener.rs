@@ -474,7 +474,12 @@ async fn session_asks(State(state): State<AppState>, Query(asked): Query<Session
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0).min(HOLD));
     loop {
-        let asks = asks(&state, reported(&state, &asked.task, "runId").as_deref()).await;
+        let run = reported(&state, &asked.task, "runId");
+        // They are kept for as long as a paired device looks.
+        if let Some(run) = &run {
+            state.permissions.look(run);
+        }
+        let asks = asks(&state, run.as_deref()).await;
         let revision = asks.iter().filter_map(|ask| ask["id"].as_str()).collect::<Vec<_>>().join(",");
         if asked.since.as_ref() != Some(&revision) || tokio::time::Instant::now() + GLANCE > until {
             return Ok(Json(json!({ "revision": revision, "asks": asks })));
@@ -483,10 +488,9 @@ async fn session_asks(State(state): State<AppState>, Query(asked): Query<Session
     }
 }
 
-/// The prompts waiting in a terminal, for a paired device that shows them: they are kept for as long as it looks.
+/// The prompts waiting in a terminal.
 async fn asks(state: &AppState, run: Option<&str>) -> Vec<Value> {
     let Some(run) = run else { return Vec::new() };
-    state.permissions.look(run);
     state.permissions.waiting(run).await.0.into_iter().map(|offer| json!({ "id": offer.id, "request": offer.request })).collect()
 }
 
@@ -506,7 +510,7 @@ async fn answer_session(state: &AppState, client: &str, asked: SessionAnswer) ->
 }
 
 /// What this Mac's app last said of a session.
-fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
+pub(super) fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
     let statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     statuses.sessions.get(task).and_then(|told| told[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string)
 }
@@ -572,12 +576,15 @@ pub(super) struct SessionTranscript {
     /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
     #[serde(default)]
     asks: bool,
+    /// It is not read for a paired device by itself: whoever reads for one says that it looks.
+    #[serde(skip)]
+    quiet: bool,
 }
 
 impl SessionTranscript {
     /// The end of `task`'s conversation, with what its agent asks (`sync`).
     pub(super) fn latest(task: &str, since: Option<String>) -> Self {
-        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, brief: false, step: None, asks: true }
+        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, brief: false, step: None, asks: true, quiet: true }
     }
 }
 
@@ -614,11 +621,11 @@ pub(super) async fn held<Read: std::future::Future<Output = Result<Value, ApiErr
 pub(super) async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
     let session = match state.db.task(&asked.task).await {
         Ok(Some(session)) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
-        Ok(_) => return Err(ApiError::not_found("No such session")),
+        Ok(_) => return Err(ApiError::not_found(super::sync::NO_SESSION)),
         Err(error) => return Err(error.into()),
     };
     let run = reported(state, &session.id, "runId");
-    if let Some(run) = run.as_deref().filter(|_| asked.asks) {
+    if let Some(run) = run.as_deref().filter(|_| asked.asks && !asked.quiet) {
         state.permissions.look(run);
     }
     let conversation = reported(state, &session.id, "conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));

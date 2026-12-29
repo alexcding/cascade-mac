@@ -81,13 +81,14 @@ import Observation
         }
     }
 
-    /// The thread moved on.
-    func receive(_ thread: JSONValue) {
+    /// The thread moved on. `earlier`: there is more before it; `older`: it has what `askedOlder` told of.
+    func receive(_ thread: JSONValue, earlier: Bool = false, older: Bool = false) {
         threadRuns = ["running", "starting", "connecting"].contains(thread["thread"]?["session"]?["status"]?.string)
         next { chat in
             let json = await Task.detached(priority: .userInitiated) { thread.jsonText }.value
             chat.read += 1
             chat.snapshot = (json, String(chat.read))
+            chat.before = (earlier, older || chat.before?.came == true)
             await chat.load()
         }
     }
@@ -151,6 +152,44 @@ import Observation
         transcript.show(rows, fresh: !opened, folder: context.cwd)
         rowsShown += 1
         if read > 0 { opened = true }
+        // With the rows, in one frame: the page stays where it is as they come.
+        guard let before else { return }
+        self.before = nil
+        earlier = before.earlier
+        if before.came { settleOlder(failed: false) } else { sayOlder() }
+    }
+
+    // MARK: Older messages
+
+    /// Of what is read and not shown yet: there is more before it, and it has the older messages asked for.
+    @ObservationIgnored private var before: (earlier: Bool, came: Bool)?
+    /// There is more before what is shown.
+    @ObservationIgnored private var earlier = false
+    @ObservationIgnored private var olderFailed = false
+    @ObservationIgnored private var olderLate = false
+    @ObservationIgnored private var olderWaits: Task<Void, Never>?
+
+    /// Those before the first are on their way, which is said once that takes long enough to read it.
+    func askedOlder() {
+        settleOlder(failed: false)
+        olderWaits = Task { [weak self] in
+            try? await Task.sleep(for: ChatSteps.late)
+            guard let self, !Task.isCancelled else { return }
+            olderLate = true
+            sayOlder()
+        }
+    }
+    /// They could not be had: the reader may ask again.
+    func failedOlder() { settleOlder(failed: true) }
+    private func settleOlder(failed: Bool) {
+        olderWaits?.cancel(); olderWaits = nil
+        olderLate = false
+        olderFailed = failed
+        sayOlder()
+    }
+    private func sayOlder() {
+        guard !closed else { return }
+        transcript.say(olderFailed ? .failed : olderLate ? .loading : earlier ? .more : .none)
     }
 
     /// A file the conversation links to, and its line, when it is in the chat's folder: what the agent wrote says nothing of
@@ -171,6 +210,7 @@ import Observation
     func close() {
         guard !closed else { return }
         closed = true
+        olderWaits?.cancel()
         composer.close()
         transcript.close()
         let id = id

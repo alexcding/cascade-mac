@@ -81,6 +81,30 @@ enum CodexMenu {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// "Would you like to run the following command?", its reason, and the command after `$`. An edit is not in what it asks, so it stays the
+    /// terminal's. The command is drawn as the question is, and may hold the same words: so the question must be there once, and
+    /// something of the conversation over it, which alone starts at the terminal's edge, to say that its top is in sight.
+    static func asked(_ rows: [String]) -> ScreenPrompt? {
+        guard let (over, marked) = ScreenPrompt.asked(in: rows, yes: "Yes, proceed (y)") else { return nil }
+        let questions = over.indices.filter { text(over[$0]).hasPrefix("Would you like to ") }
+        guard questions.count == 1, let question = questions.first, text(over[question]) == "Would you like to run the following command?",
+              over[..<question].contains(where: { !text($0).isEmpty && !$0.hasPrefix(" ") }) else { return nil }
+        let body = over[(question + 1)...]
+        guard let command = body.firstIndex(where: { text($0).hasPrefix("$ ") }) else { return nil }
+        let reason = body[..<command].map(text).filter { !$0.hasPrefix("Environment: ") }
+            .map { $0.hasPrefix("Reason: ") ? String($0.dropFirst(8)) : $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        return ScreenPrompt(tool: "Bash", detail: [String(text(body[command]).dropFirst(2))] + body[(command + 1)...], reason: [reason], marked: marked)
+    }
+
+    /// From its marker to the empty row, or the rule, over its footer.
+    static func field(_ screen: TerminalScreen, written: String) -> String? {
+        let rows = screen.lines
+        guard rows.indices.contains(screen.cursorY), let at = rows[...screen.cursorY].lastIndex(where: { $0.hasPrefix("›") }),
+              read(rows) == nil, let foot = rows.lastIndex(where: { !text($0).isEmpty }), !text(rows[foot]).hasSuffix("esc to cancel"),
+              let end = rows[..<foot].lastIndex(where: { text($0).isEmpty || isRule(text($0)) }), end > screen.cursorY else { return nil }
+        return PromptField.text(rows[at..<end], cursor: (screen.cursorX, screen.cursorY), room: screen.cols - 5, written: written)
+    }
+
     /// In a narrow pane only the model and effort may fit. Require the empty row
     /// separating the footer from the input so a model name in a draft stays text.
     private static func compactFooter(_ last: String, after prompt: Int, in rows: [String]) -> Bool {
