@@ -16,7 +16,7 @@ use axum::{extract::Query, Json};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -686,11 +686,7 @@ fn is_name(value: &str) -> bool {
 
 /// The end of a session file. They run to tens of megabytes, and the latest turn is at the end.
 fn tail(path: &Path) -> Option<String> {
-    tail_window(path, 512 * 1024)
-}
-
-fn tail_window(path: &Path, window: u64) -> Option<String> {
-    window_before(path, u64::MAX, window)
+    window_before(path, u64::MAX, 512 * 1024)
 }
 
 /// The `window` bytes of a file that end at `end`, or at its own end when that comes first.
@@ -701,16 +697,31 @@ fn window_before(path: &Path, end: u64, window: u64) -> Option<String> {
     let mut bytes = Vec::new();
     // With no `end` before it, to the file's own, what is written meanwhile included.
     file.take(end - start).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(String::from_utf8(bytes).unwrap_or_else(|broken| String::from_utf8_lossy(broken.as_bytes()).into_owned()))
 }
 
-/// At most `most` bytes of a file from `start` on.
-fn read_from(path: &Path, start: u64, most: u64) -> Option<Vec<u8>> {
+/// Gives `each` the lines of a file from byte `start` to byte `end`, or its own end when that comes first, and
+/// whether the line is whole, which the last may not be. Answers where the last whole one ends. One line is held at
+/// a time: an open chat reads megabytes of its transcript every second, and malloc keeps a buffer for them all
+/// on each thread that made one.
+fn lines_in(path: &Path, start: u64, end: u64, mut each: impl FnMut(&str, bool)) -> Option<u64> {
+    /// What the buffer keeps after a line longer than most: a picture's runs to megabytes.
+    const KEPT: usize = 256 * 1024;
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(most).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let mut file = BufReader::with_capacity(64 * 1024, file.take(end.saturating_sub(start)));
+    let (mut line, mut read) = (Vec::new(), start);
+    while let Ok(bytes @ 1..) = file.read_until(b'\n', &mut line) {
+        let whole = line.pop_if(|last| *last == b'\n').is_some();
+        if whole {
+            read += bytes as u64;
+            line.pop_if(|last| *last == b'\r');
+        }
+        each(&String::from_utf8_lossy(&line), whole);
+        line.clear();
+        line.shrink_to(KEPT);
+    }
+    Some(read)
 }
 
 fn newest_jsonl(directory: &Path) -> Option<PathBuf> {
@@ -732,6 +743,28 @@ fn percent(tokens: u64, window: Option<u64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_read_a_line_at_a_time_and_says_where_the_last_whole_one_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        // One line longer than any buffer, and one that is still being written.
+        let long = "x".repeat(700 * 1024);
+        fs::write(&path, format!("one\r\n\n{long}\nh\u{e9}llo\nhalf")).unwrap();
+        let read = |start, end| {
+            let mut lines = Vec::new();
+            let at = lines_in(&path, start, end, |line, whole| lines.push((line.to_owned(), whole))).unwrap();
+            (lines, at)
+        };
+        let whole = |line: &str| (line.to_owned(), true);
+        let half = 6 + long.len() as u64 + 1 + 7;
+        assert_eq!(read(0, u64::MAX), (vec![whole("one"), whole(""), whole(&long), whole("h\u{e9}llo"), ("half".into(), false)], half));
+        assert_eq!(read(half, u64::MAX), (vec![("half".into(), false)], half));
+        // An end inside a line leaves that line for the next read, which starts where it does.
+        assert_eq!(read(0, 100), (vec![whole("one"), whole(""), ("x".repeat(94), false)], 6));
+        assert_eq!(read(6, half).1, half);
+        assert!(lines_in(&folder.path().join("gone"), 0, 1, |_, _| {}).is_none());
+    }
 
     #[test]
     fn each_cli_is_found_by_the_name_it_carries_and_no_other() {

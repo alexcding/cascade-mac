@@ -23,7 +23,7 @@ const MAX_TURNS: usize = 200;
 const WINDOW: u64 = 4 * 1024 * 1024;
 /// How far the start of that end moves at a time, so that not every read moves it.
 const STEP: u64 = 1024 * 1024;
-/// How much of the older part is read at once.
+/// The most of the older part a first read goes through.
 const PIECE: u64 = 8 * 1024 * 1024;
 /// How many conversations' older parts are kept.
 const KEPT: usize = 8;
@@ -146,7 +146,9 @@ pub fn one_line(text: &str) -> String {
 pub fn latest(path: &Path, agent: Agent, worktree: &str) -> Option<(String, Value)> {
     let size = fs::metadata(path).ok()?.len();
     for window in [WINDOW / 16, WINDOW] {
-        let turns = turns_of(agent, worktree, &super::tail_window(path, window)?);
+        let mut builder = Builder::new(worktree);
+        builder.file(agent, path, size.saturating_sub(window))?;
+        let turns = builder.turns;
         let said = turns.iter().rev().find_map(|turn| {
             let text = turn["blocks"].as_array()?.iter().rev().find(|block| block["type"] == "text")?["text"].as_str()?;
             let at = if turn["ended"].is_null() { &turn["timestamp"] } else { &turn["ended"] };
@@ -207,13 +209,8 @@ fn read_path(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, det
 
 /// The turns in the end of the transcript at `path`, and for a fork in what it was given before it.
 fn end_of(path: &Path, agent: Agent, worktree: &str, detailed: bool) -> Option<Builder> {
-    let mut text = super::tail_window(path, WINDOW)?;
-    let left = WINDOW.saturating_sub(text.len() as u64);
-    if left > 0 {
-        text.insert_str(0, &agent.inherited_transcript(path, left));
-    }
     let mut builder = Builder { detailed, ..Builder::new(worktree) };
-    builder.lines(agent, &text);
+    builder.end(agent, path, WINDOW)?;
     Some(builder)
 }
 
@@ -268,10 +265,9 @@ impl Earlier {
             earlier.builder.lines(agent, &given[start..]);
         }
         earlier.advance(path, agent, until)?;
-        let end = super::read_from(path, earlier.read, u64::MAX)?;
-        let mut builder = earlier.builder.clone();
+        let (mut builder, read) = (earlier.builder.clone(), earlier.read);
         drop(earlier);
-        builder.lines(agent, &String::from_utf8_lossy(&end));
+        builder.file(agent, path, read)?;
         Some((builder, false))
     }
 
@@ -283,20 +279,16 @@ impl Earlier {
 
     /// Reads on to the last line that ends before `until`.
     fn advance(&mut self, path: &Path, agent: Agent, until: u64) -> Option<()> {
-        let mut piece = PIECE;
-        while self.read < until {
-            let bytes = super::read_from(path, self.read, piece.min(until - self.read))?;
-            match bytes.iter().rposition(|byte| *byte == b'\n') {
-                Some(end) => {
-                    self.said(agent, &String::from_utf8_lossy(&bytes[..=end]));
-                    self.read += end as u64 + 1;
-                    piece = PIECE;
-                }
-                None if self.read + piece >= until => break,
-                // A line longer than that: a picture's.
-                None => piece *= 2,
+        let Self { builder, read } = self;
+        builder.said_only = true;
+        let gone = super::lines_in(path, *read, until, |line, whole| {
+            // One that goes on past `until`, a picture's say, is read once the end has moved over it.
+            if whole {
+                builder.line(agent, line);
             }
-        }
+        });
+        builder.said_only = false;
+        *read = gone?;
         Some(())
     }
 }
@@ -317,15 +309,10 @@ pub(crate) const HANDOFF_NOW: &str = "# Now\n";
 /// session that had one) is kept as a turn marked `handoff`: it is all that conversation knows
 /// of what came before it.
 pub(crate) fn turns_since(path: &Path, agent: Agent, worktree: &str, since: Option<&str>) -> Vec<Value> {
-    let Some(mut text) = super::tail_window(path, HANDOFF_WINDOW) else { return Vec::new() };
-    let left = HANDOFF_WINDOW.saturating_sub(text.len() as u64);
-    if left > 0 {
-        text.insert_str(0, &agent.inherited_transcript(path, left));
-    }
     let mut builder = Builder::new(worktree);
     builder.detailed = true;
     builder.handoffs = Some(since.unwrap_or_default().to_owned());
-    builder.lines(agent, &text);
+    builder.end(agent, path, HANDOFF_WINDOW);
     builder.turns
 }
 
@@ -375,14 +362,31 @@ impl Builder {
     /// Goes on with the turns in transcript lines. A piece that starts mid-line has that fragment
     /// skipped, as any line that does not parse is.
     fn lines(&mut self, agent: Agent, lines: &str) {
-        for line in lines.lines() {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                match agent {
-                    Agent::Claude => self.claude(&value, line_id(line)),
-                    Agent::Codex => self.codex(&value, line_id(line)),
-                }
+        lines.lines().for_each(|line| self.line(agent, line));
+    }
+
+    fn line(&mut self, agent: Agent, line: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            match agent {
+                Agent::Claude => self.claude(&value, line_id(line)),
+                Agent::Codex => self.codex(&value, line_id(line)),
             }
         }
+    }
+
+    /// Goes on with the lines of the transcript at `path` from byte `start` on.
+    fn file(&mut self, agent: Agent, path: &Path, start: u64) -> Option<()> {
+        super::lines_in(path, start, u64::MAX, |line, _| self.line(agent, line)).map(|_| ())
+    }
+
+    /// Goes on with the last `window` bytes of the transcript at `path`, and for a fork, where the file is shorter
+    /// than that, with what it was given before it.
+    fn end(&mut self, agent: Agent, path: &Path, window: u64) -> Option<()> {
+        let size = fs::metadata(path).ok()?.len();
+        if size < window {
+            self.lines(agent, &agent.inherited_transcript(path, window - size));
+        }
+        self.file(agent, path, size.saturating_sub(window))
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
