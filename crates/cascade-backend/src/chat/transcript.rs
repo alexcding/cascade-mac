@@ -54,7 +54,7 @@ pub(crate) async fn transcript_thread_in(app: &AppState, query: TranscriptQuery,
     let Some((agent, found)) = found else {
         return json!({"revision": "", "snapshot": null});
     };
-    if query.before.is_some() {
+    if query.before.is_some() || query.step.is_some() {
         return page_of_transcript(agent, &query, found);
     }
     if found.get("turns").is_none() {

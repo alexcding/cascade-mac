@@ -1,0 +1,12 @@
+[package]
+name = "cascade-sync"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[dependencies]
+loro = "1.21.3"
+# Every value as it was, the order of its fields and the last digit of a number too.
+serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }

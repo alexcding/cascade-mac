@@ -22,7 +22,8 @@ pub(crate) struct Page {
     pub turns: Vec<Value>,
     /// The person's message its first turn answers, when that is on an earlier page.
     pub ask: Option<String>,
-    /// Where it starts, which the page before it is asked for by.
+    /// Where it starts, which the page before it is asked for by: `{file}:{place}`, and `:{ask}` when it starts within a turn,
+    /// so that a turn of many pages is looked through for its message once.
     pub cursor: String,
     pub earlier: bool,
 }
@@ -104,12 +105,13 @@ pub(crate) fn read(path: &Path, agent: Agent, worktree: &str, before: Option<&st
 
 fn stretch(path: &Path, agent: Agent, worktree: &str, before: Option<&str>) -> Option<Page> {
     let meta = fs::metadata(path).ok()?;
-    let cursor = match before {
+    let (cursor, known) = match before {
         Some(before) => {
-            let (file, at) = before.split_once(':')?;
-            (file == meta.ino().to_string()).then(|| at.parse::<i64>().ok())??
+            let mut parts = before.splitn(3, ':');
+            let (file, at) = (parts.next()?, parts.next()?);
+            ((file == meta.ino().to_string()).then(|| at.parse::<i64>().ok())??, parts.next().map(str::to_owned))
         }
-        None => meta.len() as i64,
+        None => (meta.len() as i64, None),
     };
     // From a line's start, as far back as gives this page a whole one; and whether there is more before that.
     let given = |end: u64| {
@@ -154,9 +156,54 @@ fn stretch(path: &Path, agent: Agent, worktree: &str, before: Option<&str>) -> O
         page
     };
     results(&mut page, &text, agent, end);
-    let ask = page.turns.first().filter(|turn| turn["role"] != "user").and_then(|_| ask(&text, agent, worktree, start));
+    let said = page.turns.iter().position(|turn| turn["role"] == "user");
+    let ask = match said {
+        Some(0) => None,
+        // All of it is of the turn the page after it begins in.
+        None if known.is_some() => known,
+        _ => page.turns.first().and_then(|_| ask(&text, agent, worktree, start)),
+    };
+    let within = ask.as_ref().map(|ask| format!(":{ask}")).unwrap_or_default();
     earlier |= start > 0 || cursor > 0 && !agent.inherited_transcript(path, 1).is_empty();
-    Some(Page { turns: page.turns, ask, cursor: format!("{}:{}", meta.ino(), start as i64 - from), earlier })
+    Some(Page { turns: page.turns, ask, cursor: format!("{}:{}{within}", meta.ino(), start as i64 - from), earlier })
+}
+
+/// One call, with all the file has of it, wherever it is: looked for from the end, by its id alone, which stays when the pages do not.
+/// Other things that name it may come with it.
+pub(crate) fn step(path: &Path, agent: Agent, worktree: &str, call: &str) -> Option<Page> {
+    let size = fs::metadata(path).ok()?.len();
+    let turns = holding(&Text::File(path), size, agent, worktree, call).or_else(|| {
+        let given = agent.inherited_transcript(path, HANDOFF_WINDOW);
+        let size = given.len() as u64;
+        holding(&Text::Given(given), size, agent, worktree, call)
+    })?;
+    Some(Page { turns, ask: None, cursor: String::new(), earlier: false })
+}
+
+fn holding(text: &Text, mut end: u64, agent: Agent, worktree: &str, call: &str) -> Option<Vec<Value>> {
+    let mut lines: Vec<String> = Vec::new();
+    while end > 0 && !call.is_empty() {
+        let start = text.reach(end)?;
+        let mut found = Vec::new();
+        text.lines(start, end, |_, line| {
+            if line.contains(call) {
+                found.push(line.to_owned());
+            }
+            true
+        })?;
+        if !found.is_empty() {
+            found.append(&mut lines);
+            lines = found;
+            let mut builder = Builder { detailed: true, ..Builder::new(worktree) };
+            lines.iter().for_each(|line| builder.line(agent, line));
+            let mut blocks = builder.turns.iter().filter_map(|turn| turn["blocks"].as_array()).flatten();
+            if blocks.any(|block| block["type"] == "tool" && block["id"] == call) {
+                return Some(builder.turns);
+            }
+        }
+        end = start;
+    }
+    None
 }
 
 /// Reads on for what the calls on the page answered, and takes nothing else of it.
@@ -308,6 +355,29 @@ mod tests {
         assert!(page.turns[1]["blocks"][1]["output"].is_string());
     }
 
+    fn call(turns: &[Value], id: &str) -> Option<Value> {
+        turns.iter().filter_map(|turn| turn["blocks"].as_array()).flatten().find(|block| block["type"] == "tool" && block["id"] == id).cloned()
+    }
+
+    #[test]
+    fn a_call_is_found_by_its_id_wherever_it_is() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        // Names that begin alike, and one said again by what came later.
+        let later = json!({"type": "user", "uuid": "late", "message": {"content": "what was t0-1 and t0-7?"}});
+        fs::write(file.path(), format!("{}{later}\n", long(3, 120, 20_000))).unwrap();
+        let mut whole = Builder { detailed: true, ..Builder::new("/w") };
+        whole.file(Agent::Claude, file.path(), 0).unwrap();
+        for id in ["t0-0", "t0-1", "t0-11", "t0-7", "t2-119"] {
+            let found = step(file.path(), Agent::Claude, "/w", id).unwrap();
+            let found = call(&found.turns, id);
+            assert!(found.as_ref().is_some_and(|found| found["output"].is_string()));
+            assert_eq!(found, call(&whole.turns, id));
+        }
+        for id in ["", "t", "t9-9", "late"] {
+            assert!(step(file.path(), Agent::Claude, "/w", id).is_none(), "{id}");
+        }
+    }
+
     #[test]
     fn a_fork_is_paged_through_what_it_was_given() {
         let home = tempfile::tempdir().unwrap();
@@ -329,6 +399,7 @@ mod tests {
         let told: Vec<String> = pages(&fork, Agent::Codex).iter().flat_map(|page| &page.turns).filter(|turn| turn["role"] == "user")
             .map(|turn| turn["blocks"][0]["text"].as_str().unwrap().to_owned()).collect();
         assert_eq!(told, (0..=40).map(|n| format!("ask {n}")).collect::<Vec<_>>());
+        assert!(call(&step(&fork, Agent::Codex, "/w", "c3").unwrap().turns, "c3").unwrap()["output"].is_string());
     }
 
     #[test]
@@ -364,6 +435,14 @@ mod tests {
                 read(file.path(), agent, "/w", Some(&page.cursor));
             }
             assert!(pages.iter().skip(1).all(|page| !page.turns.is_empty()), "{path:?}");
+            // Some of the calls from all over it, each by itself.
+            let calls: Vec<Value> = pages.iter().flat_map(|page| blocks(&page.turns, None)).map(|(_, block)| block).filter(|block| block["type"] == "tool").collect();
+            let (began, some) = (std::time::Instant::now(), calls.iter().step_by(calls.len() / 25 + 1).collect::<Vec<_>>());
+            for one in &some {
+                let id = one["id"].as_str().unwrap();
+                assert_eq!(call(&step(file.path(), agent, "/w", id).unwrap().turns, id).as_ref(), Some(*one));
+            }
+            println!("{} of {} calls found by their ids, {} ms each", some.len(), calls.len(), began.elapsed().as_millis() / some.len().max(1) as u128);
             let items: Vec<_> = pages.iter().map(|page| blocks(&page.turns, None).len()).collect();
             println!("{:4} MB {agent:?}: {} pages, {:?} ms each, {} to {} items", size >> 20, pages.len(), started.elapsed().as_millis() / pages.len() as u128, items.iter().min().unwrap(), items.iter().max().unwrap());
         }

@@ -139,7 +139,8 @@ fn rest(now: Instant) -> bool {
             if now.saturating_duration_since(*used) >= REST {
                 *live = Live::default();
             }
-            left |= live.builder.is_some();
+            // One asked for just now may have none yet.
+            left |= live.builder.is_some() || now.saturating_duration_since(*used) < REST;
         }
     }
     left
@@ -206,8 +207,10 @@ pub(super) fn read(path: &Path, agent: Agent, worktree: &str, ask: &Ask) -> Opti
         let open = live.follow(path, agent)?;
         return told(&live, open, agent, false, ask);
     }
-    let long = size > WINDOW;
-    if !ask.detailed || long {
+    // Not waited for while another read goes through what is before.
+    let far = || !conversation.earlier.try_lock().is_ok_and(|earlier| start <= earlier.read.at + PIECE);
+    // The end alone is read only for one it may do for: the others read it with what is before it.
+    if !ask.detailed || size > WINDOW && (ask.from || ask.first && far()) {
         if !standing {
             live.open(path, agent, worktree, ask.detailed, start, size);
         }
@@ -216,8 +219,6 @@ pub(super) fn read(path: &Path, agent: Agent, worktree: &str, ask: &Ask) -> Opti
             let turns = &live.builder.as_ref()?.turns;
             ask.pick.is_some_and(|pick| pick(turns, false).is_some_and(|part| part.full))
         };
-        // Not waited for while another read goes through what is before.
-        let far = || !conversation.earlier.try_lock().is_ok_and(|earlier| start <= earlier.read.at + PIECE);
         if enough || ask.first && far() {
             return told(&live, open, agent, ask.detailed, ask);
         }

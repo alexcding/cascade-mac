@@ -474,6 +474,8 @@ pub struct TranscriptQuery {
     /// With `format=thread`: the page of history that ends here, by itself (`transcript::page`), or the latest when empty.
     #[serde(default)]
     pub before: Option<String>,
+    /// One call alone, by its id, with all there is of it.
+    pub step: Option<String>,
 }
 
 /// What is sent at most of a conversation the reader has no part of yet, or whose part is not in it any more.
@@ -594,6 +596,10 @@ pub(crate) fn transcript_in(home: &Path, query: &TranscriptQuery, changed: Optio
         let path = transcript::path(home, agent, &query.worktree, conversation);
         let page = path.and_then(|path| transcript::page::read(&path, agent, &query.worktree, Some(before).filter(|before| !before.is_empty())));
         return Some((agent, transcript::page::told(page)));
+    }
+    if let Some(step) = query.step.as_deref().filter(|_| detailed) {
+        let path = transcript::path(home, agent, &query.worktree, conversation);
+        return Some((agent, transcript::page::told(path.and_then(|path| transcript::page::step(&path, agent, &query.worktree, step)))));
     }
     let since = match detailed {
         // One that has an older revision has the thread all the same, which a first read has not.

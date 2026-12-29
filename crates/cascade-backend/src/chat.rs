@@ -55,6 +55,8 @@ use tokio::sync::broadcast;
 use crate::{agents::{self, Agent}, cli, AppState, Event};
 
 pub(crate) use transcript::transcript_thread;
+#[cfg(test)]
+pub(crate) use transcript::transcript_thread_in;
 
 /// The engine, once started, and what the RPCs keep between calls.
 pub struct Chat {

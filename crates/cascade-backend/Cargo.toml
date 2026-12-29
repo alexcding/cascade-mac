@@ -23,6 +23,7 @@ anyhow = "1.0"
 base64 = "0.22"
 axum = { version = "0.8.4", features = ["json", "ws"] }
 cascade-chat = { path = "../cascade-chat" }
+cascade-sync = { path = "../cascade-sync" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 flate2 = "1"
 futures-util = "0.3"

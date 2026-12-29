@@ -1988,6 +1988,288 @@ async fn a_phone_is_told_what_an_agent_asks_and_answers_it() {
     assert_eq!(over, (200, json!({ "revision": "", "asks": [] })));
 }
 
+/// A screen that shows a session: `cascade_sync::Client` over the one route.
+struct Screen {
+    copy: cascade_sync::Client,
+    /// A paired device's way in, or this Mac's own backend with none.
+    device: Option<(String, String, String)>,
+}
+
+impl Screen {
+    /// The answer to one held request, taken; and its size.
+    async fn follow(&mut self, state: &AppState, wait: u64) -> (u16, usize) {
+        use {base64::Engine, http_body_util::BodyExt, tower::ServiceExt};
+        let path = format!("/api/session-sync?task=session-1&wait={wait}");
+        let body = json!({ "have": base64::engine::general_purpose::STANDARD.encode(self.copy.have()) });
+        let (code, bytes) = match &self.device {
+            None => {
+                let request = axum::http::Request::post(path).header("content-type", "application/json").body(axum::body::Body::from(body.to_string())).unwrap();
+                let response = crate::build_app(state.clone()).oneshot(request).await.unwrap();
+                (response.status().as_u16(), response.into_body().collect().await.unwrap().to_bytes().to_vec())
+            }
+            Some((address, fingerprint, token)) => {
+                let tls = identity::pinned_client_config(fingerprint).unwrap();
+                let answer = super::client::open(address.as_str(), tls, Method::POST, &path, Some(token), Some(&body)).await.unwrap();
+                let packed = answer.response.headers().get("content-encoding").is_some();
+                let (code, bytes) = (answer.response.status().as_u16(), answer.response.into_body().collect().await.unwrap().to_bytes().to_vec());
+                (code, if packed { super::compression::inflate(&bytes, 1 << 24).unwrap() } else { bytes })
+            }
+        };
+        if code == 200 {
+            self.copy.take(&bytes).unwrap();
+        }
+        (code, bytes.len())
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_answered_on_one_screen_goes_from_every_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&host.db, "iPhone").await.unwrap();
+    let _app_listening = host.events.subscribe();
+    let session = crate::domain::Session { id: "session-1".into(), project_id: "p".into(), workspace: "/w".into(), worktree: "/w".into(), cli: "claude".into(), ..Default::default() };
+    let mut mac = Screen { copy: Default::default(), device: None };
+    let mut phone = Screen { copy: Default::default(), device: Some((address(&status), status.fingerprint.clone().unwrap(), token)) };
+    assert_eq!((mac.follow(&host, 0).await.0, phone.follow(&host, 0).await.0), (404, 404));
+    assert!(host.db.upsert_task(&session).await.unwrap());
+    host.remote.statuses.lock().unwrap().sessions.insert("session-1".into(), json!({ "live": true, "busy": true, "runId": "pty7" }));
+    for screen in [&mut mac, &mut phone] {
+        assert_eq!(screen.follow(&host, 0).await.0, 200);
+        assert_eq!((&screen.copy.state()["agent"]["busy"], &screen.copy.state()["asks"]), (&json!(true), &json!([])));
+        assert_eq!(screen.follow(&host, 0).await.0, 204, "nothing new");
+    }
+
+    // Both are held as the agent asks, and both are told.
+    let ask = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::spawn(local(host.clone(), "/api/hooks/permission?cli=claude&runId=pty7", json!({ "tool_name": "Bash", "tool_input": { "command": "git push" } })))
+    };
+    let (hook, on_mac, on_phone) = tokio::join!(ask, mac.follow(&host, 5), phone.follow(&host, 5));
+    assert_eq!((on_mac.0, on_phone.0), (200, 200));
+    for screen in [&mac, &phone] {
+        assert_eq!(screen.copy.state()["asks"][0]["request"]["detail"], "git push");
+    }
+
+    // Answered on one, it goes from both.
+    let offer = mac.copy.state()["asks"][0]["id"].as_str().unwrap().to_owned();
+    let answer = async { host.permissions.answer_from_afar("pty7", &offer, serde_json::from_value(json!({ "choice": "allow" })).unwrap()).await.is_ok() };
+    let (answered, _, _) = tokio::join!(answer, mac.follow(&host, 5), phone.follow(&host, 5));
+    assert!(answered);
+    assert_eq!(hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    for screen in [&mut mac, &mut phone] {
+        assert_eq!(screen.copy.state()["asks"], json!([]));
+        assert_eq!(screen.follow(&host, 0).await.0, 204);
+    }
+    assert_eq!(mac.copy.state(), phone.copy.state());
+
+    // The app starts again: a screen that has all of it is sent nothing, one that ends and opens its own file only the state.
+    let kept = dir.path().join("chats/session-1.loro");
+    assert!(kept.exists());
+    let again = AppState { remote: std::sync::Arc::new(super::Remote::default()), ..host.clone() };
+    again.remote.statuses.lock().unwrap().sessions.insert("session-1".into(), json!({ "live": true, "busy": true, "runId": "pty7" }));
+    assert_eq!(mac.follow(&again, 0).await.0, 204);
+    mac.copy = cascade_sync::Client::open(&mac.copy.save()).unwrap();
+    assert_eq!((mac.copy.state(), mac.follow(&again, 0).await.0), (json!({}), 200));
+    assert_eq!(mac.copy.state(), phone.copy.state());
+
+    // Its file goes with the session.
+    let gone = axum::http::Request::delete("/api/tasks?id=session-1").body(axum::body::Body::empty()).unwrap();
+    assert!(tower::ServiceExt::oneshot(crate::build_app(again.clone()), gone).await.unwrap().status().is_success());
+    assert!(!kept.exists());
+    assert_eq!((mac.follow(&again, 0).await.0, kept.exists()), (404, false));
+}
+
+#[tokio::test]
+async fn a_conversation_is_the_same_on_every_screen_as_it_is_written() {
+    use std::io::Write;
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    let id = "5f0c0c52-0000-4000-8000-000000000001";
+    let folder = home.path().join(".claude/projects/-w-sync");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut file = std::fs::File::create(folder.join(format!("{id}.jsonl"))).unwrap();
+    let mut write = |line: Value| writeln!(file, "{line}").unwrap();
+    let said = |id: String, role: &str, content: Value| json!({ "type": role, "uuid": id, "timestamp": "2026-12-29T10:00:00.000Z", "cwd": "/w/sync", "message": { "role": role, "model": "m", "content": content } });
+    let mut kept = super::sync::Kept::new(None);
+    let mut screens = [cascade_sync::Client::default(), cascade_sync::Client::default()];
+    let mut sizes = Vec::new();
+    for n in 0..200 {
+        match n % 40 {
+            0 => write(said(format!("u{n}"), "user", json!(format!("ask {n}")))),
+            1 => write(said(format!("c{n}"), "assistant", json!([{ "type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": { "command": "ls" } }]))),
+            2 => write(said(format!("r{n}"), "user", json!([{ "type": "tool_result", "tool_use_id": format!("t{}", n - 1), "content": "a file" }]))),
+            _ => write(said(format!("a{n}"), "assistant", json!([{ "type": "text", "text": format!("step {n}") }]))),
+        }
+        let query = json!({ "cli": "claude", "worktree": "/w/sync", "session": id, "format": "thread", "threadId": "s", "since": kept.revision(), "last": 2, "lines": 200 });
+        let read = crate::chat::transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await;
+        kept.show(read, json!({ "busy": true }));
+        for (which, screen) in screens.iter_mut().enumerate() {
+            // One is away now and then.
+            if which == 0 || n % 30 == 29 || n == 199 {
+                let answer = kept.owner().answer(&screen.have()).unwrap();
+                if which == 0 { sizes.push(answer.len()) }
+                screen.take(&answer).unwrap();
+            }
+        }
+    }
+    let log = screens[0].log();
+    let log = log.as_array().unwrap();
+    assert_eq!((log.len(), &log[49]["text"], &log[49]["of"]), (50, &json!("step 199"), &json!("message")));
+    assert!(log.iter().any(|item| item["of"] == "activity"));
+    assert_eq!((screens[0].log(), screens[0].state()), (screens[1].log(), screens[1].state()));
+    assert_eq!(screens[0].state()["thread"]["earlier"], true);
+    let steps: Vec<_> = log.iter().filter(|item| item["of"] == "activity").collect();
+    assert!(steps.iter().all(|step| step["payload"]["status"] == "completed" && step["payload"]["data"].get("result").is_none()), "one row for each, and what it gave is not sent");
+    sizes.sort();
+    println!("an update: median {}, most {}", sizes[100], sizes[199]);
+    assert!(sizes[100] < 1500 && sizes[199] < 8000, "a line is sent, and not the page: {} {}", sizes[100], sizes[199]);
+}
+
+/// On real ones of Claude's: `CASCADE_TRANSCRIPTS` names them, with `:` between. They are read, never written.
+#[tokio::test]
+#[ignore = "needs real transcripts"]
+async fn real_conversations_come_as_they_are() {
+    for real in std::env::var("CASCADE_TRANSCRIPTS").unwrap().split(':') {
+        let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        let folder = home.path().join(".claude/projects/-w-sync");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = std::path::Path::new(real).file_stem().unwrap().to_str().unwrap();
+        std::os::unix::fs::symlink(real, folder.join(format!("{id}.jsonl"))).unwrap();
+        let query = json!({ "cli": "claude", "worktree": "/w/sync", "session": id, "format": "thread", "threadId": "s", "last": 2, "lines": 200 });
+        let read = crate::chat::transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await;
+        let mut said: std::collections::HashMap<String, Value> = Default::default();
+        for of in ["messages", "activities"] {
+            for item in read["snapshot"]["thread"][of].as_array().unwrap() { said.insert(item["id"].to_string(), item.clone()); }
+        }
+        let mut kept = super::sync::Kept::new(None);
+        kept.show(read.clone(), json!({}));
+        let mut screen = cascade_sync::Client::default();
+        let answer = kept.owner().answer(&screen.have()).unwrap();
+        screen.take(&answer).unwrap();
+        let log = screen.log();
+        for item in log.as_array().unwrap() {
+            let mut told = item.clone();
+            told.as_object_mut().unwrap().remove("of");
+            // A step is a short row, and what is in it is what the thread has.
+            if let Some(call) = item["payload"]["data"]["toolCallId"].as_str().filter(|_| item["payload"]["data"]["more"] == true) {
+                let opened = super::steps::step(read.clone(), call).unwrap();
+                let last = said.get(&json!(format!("tool:{call}:completed")).to_string()).unwrap_or_else(|| &said[&json!(format!("tool:{call}:started")).to_string()]);
+                assert_eq!((opened["data"].to_string(), &opened["status"]), (last["payload"]["data"].to_string(), &last["payload"]["status"]));
+                assert_eq!(item["payload"]["status"], opened["status"]);
+                assert!(item.to_string().len() < 2500, "{item}");
+                continue;
+            }
+            let mut said = said[&item["id"].to_string()].clone();
+            said.as_object_mut().unwrap().remove("sequence");
+            // Field by field: the order of an item's own fields is nobody's, that of what is in them the agent's.
+            assert_eq!(told.as_object().unwrap().len(), said.as_object().unwrap().len());
+            for (field, value) in said.as_object().unwrap() { assert_eq!(told[field].to_string(), value.to_string(), "{field}"); }
+        }
+        let started = std::time::Instant::now();
+        let saved = kept.owner().save();
+        cascade_sync::file::write(&dir.path().join("kept"), &saved).unwrap();
+        println!("kept in {:?}, {} KB", started.elapsed(), saved.len() / 1000);
+        println!("{} items the same, {} KB as JSON, {} KB sent", log.as_array().unwrap().len(), log.to_string().len() / 1000, answer.len() / 1000);
+    }
+}
+
+/// A conversation read back to its beginning while it is written: every item once, in order, and only the latest page kept after.
+/// `lines` are the file's, of which some are there at first.
+async fn read_back_while_it_grows(id: &str, lines: &[String], most: usize) {
+    use std::io::Write;
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    let folder = home.path().join(".claude/projects/-w-sync");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut file = std::fs::File::create(folder.join(format!("{id}.jsonl"))).unwrap();
+    let begin = lines.len() * 3 / 4;
+    file.write_all((lines[..begin].join("\n") + "\n").as_bytes()).unwrap();
+    let read = async |more: Value| {
+        let mut query = json!({ "cli": "claude", "worktree": "/w/sync", "session": id, "format": "thread", "threadId": "s" });
+        query.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        crate::chat::transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await
+    };
+    let (mut kept, mut screen) = (super::sync::Kept::new(None), cascade_sync::Client::default());
+    let mut rest = lines[begin..].iter();
+    let (mut pages, mut longest) = (0, 0);
+    loop {
+        kept.show(read(json!({ "last": 2, "lines": 200, "since": kept.revision() })).await, json!({}));
+        if let Some(answer) = kept.owner().answer(&screen.have()) {
+            assert!(!screen.take(&answer).unwrap().history, "it still joins");
+        }
+        screen.read_back();
+        let Some(asked) = screen.older().map(str::to_owned).filter(|_| pages < most) else { break };
+        // Some of it is written between the question and the last answer.
+        for line in rest.by_ref().take(3) { writeln!(file, "{line}").unwrap(); }
+        let started = std::time::Instant::now();
+        let page = super::sync::older(read(json!({ "before": asked })).await);
+        longest = longest.max(started.elapsed().as_millis());
+        assert!(matches!(screen.take_page(&asked, page), cascade_sync::Page::Added(_)), "page {pages}");
+        pages += 1;
+    }
+    for line in rest { writeln!(file, "{line}").unwrap(); kept.show(read(json!({ "last": 2, "lines": 200, "since": kept.revision() })).await, json!({}));
+        if let Some(answer) = kept.owner().answer(&screen.have()) { screen.take(&answer).unwrap(); } }
+    // Against the same file read back in one go, now that it is whole.
+    let mut all: Vec<Value> = Vec::new();
+    let mut steps = std::collections::HashMap::new();
+    let mut before = String::new();
+    loop {
+        let page = read(json!({ "before": before })).await;
+        for call in page["snapshot"]["thread"]["activities"].as_array().unwrap().iter().filter_map(|step| step["payload"]["data"]["toolCallId"].as_str()) {
+            // Some of what an agent does names a call and is no step.
+            if let Some(step) = super::steps::step(page.clone(), call) { steps.entry(call.to_owned()).or_insert(step.to_string()); }
+        }
+        let page = super::sync::older(page);
+        all.splice(0..0, page["items"].as_array().unwrap().iter().cloned());
+        if page["earlier"] != true || all.iter().any(|item| item["id"] == screen.items()[0]["id"]) { break }
+        before = page["before"].as_str().unwrap().to_owned();
+    }
+    let names = |items: &[Value]| items.iter().map(|item| item["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let (shown, all) = (names(&screen.items()), names(&all));
+    let from = all.iter().position(|name| *name == shown[0]).unwrap();
+    assert_eq!(shown, all[from..]);
+    // Every step there opens, however far back it is, and is what its page has. (A whole thread has only its last ones.)
+    let (mut opened, mut slowest) = (0, 0);
+    for item in screen.items().iter().filter(|item| item["payload"]["data"]["more"] == true) {
+        let call = item["payload"]["data"]["toolCallId"].as_str().unwrap();
+        let started = std::time::Instant::now();
+        let alone = super::steps::step(read(json!({ "step": call })).await, call).unwrap();
+        slowest = slowest.max(started.elapsed().as_millis());
+        assert_eq!(alone.to_string(), steps[call]);
+        opened += 1;
+    }
+    println!("{opened} steps opened, the slowest in {slowest} ms");
+    let size = json!(screen.items()).to_string().len();
+    screen.show_latest();
+    println!("{} items over {pages} pages, {} KB, the slowest page {longest} ms; {} at the end", shown.len(), size / 1000, screen.items().len());
+    assert!(screen.items().len() <= 50);
+}
+
+#[tokio::test]
+async fn a_long_conversation_is_read_back_while_it_grows() {
+    let said = |id: String, role: &str, content: Value| json!({ "type": role, "uuid": id, "timestamp": "2026-12-29T10:00:00.000Z", "cwd": "/w/sync", "message": { "role": role, "model": "m", "content": content } }).to_string();
+    let lines: Vec<String> = (0..700).map(|n| match n % 35 {
+        0 => said(format!("u{n}"), "user", json!(format!("ask {n}"))),
+        4 | 9 => said(format!("c{n}"), "assistant", json!([{ "type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": { "command": "ls" } }])),
+        7 | 12 => said(format!("r{n}"), "user", json!([{ "type": "tool_result", "tool_use_id": format!("t{}", n - 3), "content": "a file" }])),
+        _ => said(format!("a{n}"), "assistant", json!([{ "type": "text", "text": format!("step {n}") }])),
+    }).collect();
+    read_back_while_it_grows("5f0c0c52-0000-4000-8000-000000000002", &lines, usize::MAX).await;
+}
+
+/// As `real_conversations_come_as_they_are`; the last 1,500 lines of each, read back to 60 pages.
+#[tokio::test]
+#[ignore = "needs real transcripts"]
+async fn real_conversations_are_read_back_while_they_grow() {
+    for real in std::env::var("CASCADE_TRANSCRIPTS").unwrap().split(':') {
+        let lines: Vec<String> = std::fs::read_to_string(real).unwrap().lines().map(str::to_owned).collect();
+        let id = std::path::Path::new(real).file_stem().unwrap().to_str().unwrap();
+        read_back_while_it_grows(id, &lines[lines.len().saturating_sub(1500)..], 60).await;
+    }
+}
+
 /// A request this Mac's own terminals make of its backend.
 async fn local(state: AppState, path: &'static str, body: Value) -> Value {
     use tower::ServiceExt;

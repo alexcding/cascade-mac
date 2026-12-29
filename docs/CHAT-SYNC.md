@@ -65,6 +65,26 @@ led to it come together when both are small. A client that was away asks with it
 
 Opening is the same request with no revision, and answers the latest page.
 
+## Files
+
+The Mac a session runs on is the source of truth. Every screen is a read-only copy of it, that Mac's own chat too: what a person does there is a command, or typing in the draft.
+
+- **The owner's file**, `<data>/chats/<session>.loro`, has the first level: the state, the latest page, the draft. It is written before a change is told and goes with the session. When the app starts again, a screen that has all of
+  it is sent nothing.
+- **A screen's file** (`Client::save`) has the messages and the draft, to show at once and with no connection. It has no state: a prompt out of a file may be answered long since. No app writes one yet.
+- **An owner whose file is older than what a screen has** (the Mac lost its power) finds changes it never wrote there, and sends that screen the whole under a new name.
+- What was opened in a step is a screen's own, for as long as it is open: it is in no file and in no other screen.
+
+## Steps
+
+What is folded behind a `>` in the chat is not synced. Measured on the latest pages of six real sessions, 91% of them was what tools were given and gave back.
+
+- **Synced: one row for each tool call**, `tool:{call}`, which changes in place as it ends: the tool, the line it is about, its status, the lines each edit added and took out, and the first 400 characters of why it
+  failed (`remote/steps.rs`). Thinking is sent whole: it is about 1%.
+- **Opened by a person: `GET /api/session-step`** answers that one call whole, to the screen that asked. It is found by its own id, from the file's end back (`agents/transcript/page.rs` `step`), so it opens wherever its row is by now. It is read from the CLI's file, is no part of the synced document, and is written nowhere. The screen keeps it in memory
+  until the step is closed or the chat is left, and asks again when a running one ends.
+- What is open is each screen's own.
+
 ## Pages
 
 As chat apps do it: the newest messages are live, history comes a page at a time by a cursor, and every item has an ID that never changes.
@@ -74,6 +94,7 @@ As chat apps do it: the newest messages are live, history comes a page at a time
 - **A page is 50 items or 1 MB of the file, whichever comes first.** What a tool printed is cut short as now, and a single line longer than a page is
   a page by itself.
 - **The latest page** is the one in sync. As the agent writes, its start moves on, so it stays within its size.
+- **Built**: `GET /api/session-page` gives one older page, and `cascade_sync::Client` joins it (`history.rs`): `read_back` as the reader leaves the end, `older` for what to ask, `take_page` for the answer, `show_latest` back at the end. A row that left the latest page while its step ran is not told how that ended until it is opened or the reader is back at the end.
 - **An older page** is asked for with the cursor of the oldest item the client has (`before`). It is sent once and by itself, not with all that comes after it, and the
   backend forgets it. The same cursor gives every client the same page.
 - **The client joins them by ID**: one it has is replaced. A call comes with its result, though that is written past the page's end, so there is nothing else to join. This is one piece of code, in the chat view
@@ -178,7 +199,7 @@ what goes over the network is Loro's own binary. Both apps already have Rust in 
 **Ours is what no library has:** the adapters, history read from the CLI's file, the connection, and the rule that the owner decides. A document like this takes the last write, where a prompt must take the first
 answer. So a client writes nothing in it but the draft: all else is a command, and the owner writes what came of it.
 
-The document's past is dropped every 500 changes or so, or it grows for as long as the agent works. A client from before that is given the document whole.
+The document's past is dropped but for the last 250 to 500 changes, or it grows for as long as the agent works. A client from before that is given the document whole.
 
 Tried with 2,000 changes of a real session, one owner and one follower in one process, the last 50 items kept, release build:
 
@@ -201,7 +222,13 @@ Tried as well:
 - **1,000 damaged updates**: Loro refused 956 and 44 did no harm. Automerge left all of them out and said nothing. Yjs took 275 and had wrong text. Our connection is encrypted and drops what is damaged before that.
 - **1 Mbps, 50 ms each way**: the latest page opens in 0.23 s with Loro, a new line shows after 65 ms.
 
-Two documents for each session, the state and the log, since one update cannot put its state before its log.
+Three documents for each session: the state, the log and the draft. Each is written by others (a client writes the draft and nothing else, so what it sends can touch nothing else) and one update could not
+put its state before its log. An answer has what is new of all three. It is Loro's binary, so the JSON above is what a screen reads out of its copy. For now the log's items are the chat thread's own messages and
+activities, which both apps draw already.
+
+Loro itself loses two things: the order of an object's fields, and whole numbers past `i64`. So a value with fields or items is kept as its JSON text, exactly as it was, and only the entity's own fields are Loro's.
+
+One line of a conversation is about 0.9 KB through the whole of it, the thread's times and turn with it (200 lines, a test's).
 
 ## Voice
 
@@ -329,7 +356,8 @@ Each step ships by itself. The routes of today stay for older iPhones and Macs.
 1. **The transcript's reader** (`agents/transcript/follow.rs`). Built. A line is parsed once, however many screens show it.
 2. **Pages of a fixed size**: IDs from the line and the backend's read of a page (`agents/transcript/page.rs`, `before` in the transcript's request), built. Left: the latest page kept to its size, and the chat view joining one above, and letting them go at the end, without moving what is read.
    What was said before the end is then kept for older clients alone (`Earlier`).
-3. **The state and its one request**, in the backend, beside the routes there are.
+3. **The state and its one request**, in the backend, beside the routes there are. Built: `crates/cascade-sync` has the owner's side and a client's, over Loro, and `POST /api/session-sync`
+   (`remote/sync.rs`) serves a session on this Mac and to a paired device. No app asks for it yet. Left: the draft, which the crate syncs and the app still keeps its own way, and `sent`.
 4. **`ChatClient`, for this Mac's chat.** Its one-second timer and its second read go.
 5. **The iPhone and a paired Mac's session** on it.
 6. **Cascade's own chats** on it.
