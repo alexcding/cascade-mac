@@ -593,9 +593,9 @@ pub(crate) fn transcript_in(home: &Path, query: &TranscriptQuery, changed: Optio
         true => query.since.as_deref().or(query.from.as_deref()).filter(|had| !had.is_empty()).map(|_| changed.and_then(|changed| query.thread_since(changed)).unwrap_or_default()),
         false => query.since.as_deref(),
     };
-    let enough = |turns: &[Value]| query.part(turns, false).is_some_and(|part| part.full);
-    let enough: Option<transcript::Enough> = if detailed && query.from.is_some() { Some(&enough) } else { None };
-    let mut found = transcript::read_part(home, agent, &query.worktree, since, conversation, detailed, enough);
+    let pick = |turns: &[Value], whole: bool| query.part(turns, whole);
+    let pick: Option<transcript::Pick> = if detailed { Some(&pick) } else { None };
+    let mut found = transcript::read_part(home, agent, &query.worktree, since, conversation, detailed, pick, query.from.is_some());
     found["agent"] = json!(agent.profile());
     Some((agent, found))
 }
@@ -718,6 +718,10 @@ fn lines_in(path: &Path, start: u64, end: u64, mut each: impl FnMut(&str, bool))
             line.pop_if(|last| *last == b'\r');
         }
         each(&String::from_utf8_lossy(&line), whole);
+        // The rest of it may be written by now. Read on from here, that would pass for a line of its own, and both be lost.
+        if !whole {
+            break;
+        }
         line.clear();
         line.shrink_to(KEPT);
     }
@@ -764,6 +768,26 @@ mod tests {
         assert_eq!(read(0, 100), (vec![whole("one"), whole(""), ("x".repeat(94), false)], 6));
         assert_eq!(read(6, half).1, half);
         assert!(lines_in(&folder.path().join("gone"), 0, 1, |_, _| {}).is_none());
+    }
+
+    #[test]
+    fn a_line_finished_while_it_is_read_is_left_for_the_next_read() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        fs::write(&path, "one\nha").unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut told = Vec::new();
+        let at = lines_in(&path, 0, u64::MAX, |line, whole| {
+            told.push((line.to_owned(), whole));
+            if !whole {
+                file.write_all(b"lf\ntwo\n").unwrap();
+            }
+        });
+        assert_eq!((at, told), (Some(4), vec![("one".into(), true), ("ha".into(), false)]));
+        let mut rest = Vec::new();
+        lines_in(&path, 4, u64::MAX, |line, _| rest.push(line.to_owned()));
+        assert_eq!(rest, ["half", "two"]);
     }
 
     #[test]
