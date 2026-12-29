@@ -815,7 +815,9 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(texts == [idle.title], "voice control, which knows a row by its texts, is not told what its agent said")
     #expect(cell.icon.isHidden && dot.isHidden, "a session has no icon, and an idle one no sign")
     let title = try #require(label(idle.title)), name = title.frame
-    let line = try #require(label("All 48 tests pass")), age = try #require(label("5m")).frame
+    // "5m", or as this Mac's region has it.
+    let ago = said.age()
+    let line = try #require(label("All 48 tests pass")), age = try #require(label(ago)).frame
     #expect(name.minX < folderTitle.minX && line.frame.minX == name.minX, "both lines start in one place, where an icon would be in no folder")
     #expect(name.minY >= 0 && line.frame.minY >= name.maxY && line.frame.maxY <= cell.bounds.height)
     #expect(name.maxX < age.minX && age.maxX <= cell.bounds.width, "the name ends before the time")
@@ -844,30 +846,30 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
     cell.configure(working, shortcut: "⌘1", preview: said)
     let held = try #require(label("⌘1")).frame
-    #expect(dot.isHidden && label("5m")?.frame == age, "with ⌘ held the key takes the dot's place, and the time stays")
+    #expect(dot.isHidden && label(ago)?.frame == age, "with ⌘ held the key takes the dot's place, and the time stays")
     #expect(held.minY > name.maxY - 1 && held.maxX == age.maxX && line.frame.maxX <= held.minX, "on the second line, whose words end before it")
     var single = working
     single.twoLines = false
     cell.configure(single, shortcut: "⌘1", preview: said)
-    #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label("5m") == nil, "in a row of one line there is only the one place")
+    #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label(ago) == nil, "in a row of one line there is only the one place")
     cell.configure(single, preview: said)
-    #expect(!dot.isHidden && label("5m") == nil, "its dot has it while there is one")
+    #expect(!dot.isHidden && label(ago) == nil, "its dot has it while there is one")
     single.role = idle.role
     cell.configure(single, preview: said)
-    #expect(dot.isHidden && label("5m")?.frame.maxX == age.maxX && label("All 48 tests pass") == nil, "and the time when there is none")
+    #expect(dot.isHidden && label(ago)?.frame.maxX == age.maxX && label("All 48 tests pass") == nil, "and the time when there is none")
     #expect(try #require(label(single.title)).frame.maxX < age.minX)
     cell.configure(single, shortcut: "⌘1", keepsDot: true, preview: said)
-    #expect(label("⌘1") != nil && label("5m") == nil)
+    #expect(label("⌘1") != nil && label(ago) == nil)
 
     cell.configure(working, shortcut: "⌘1", keepsDot: true, preview: said)
     let key = try #require(label("⌘1")).frame
-    #expect(label("5m") == nil && !dot.isHidden, "the key takes the time's place, and the dot keeps its own")
+    #expect(label(ago) == nil && !dot.isHidden, "the key takes the time's place, and the dot keeps its own")
     #expect(key.maxX == age.maxX && label(working.title)?.frame.origin == name.origin && name.width > 0)
     cell.configure(working, preview: said)
-    #expect(label("⌘1") == nil && label("5m")?.frame == age)
+    #expect(label("⌘1") == nil && label(ago)?.frame == age)
     // A cell reused for a row of one line keeps none of it.
     cell.configure(project)
-    #expect(label("All 48 tests pass") == nil && label("5m") == nil && cell.accessibilityValue() == nil)
+    #expect(label("All 48 tests pass") == nil && label(ago) == nil && cell.accessibilityValue() == nil)
 }
 
 /// A folder's name is a size over its sessions', in its icon's grey, which a second line has too. A row of two lines is the row of one with its
@@ -886,14 +888,15 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
         let label = try #require(label(entry.title))
         return (label.font, label.textColor, label.frame.minY)
     }
+    let ago = SidebarPreview(text: "Done", at: Date(timeIntervalSinceNow: -320)).age()
     let folder = try name(project, height: SidebarMetrics.listHeight)
     #expect(folder.color == SidebarPalette.icon && cell.icon.contentTintColor == folder.color)
     let one = try name(session, height: SidebarMetrics.listHeight)
-    #expect(label("5m") != nil && label("Done") == nil)
+    #expect(label(ago) != nil && label("Done") == nil)
     #expect(folder.y == one.y, "a folder's name is as far from its first session as two sessions are")
     session.twoLines = true
     let two = try name(session, height: SidebarMetrics.twoLineHeight)
-    #expect(label("5m") != nil && label("Done") != nil)
+    #expect(label(ago) != nil && label("Done") != nil)
     #expect(label("Done")?.textColor == .labelColor)
     #expect(one == two && folder.font == .systemFont(ofSize: SidebarMetrics.folderSize) && one.font == .systemFont(ofSize: SidebarMetrics.threadSize))
 }
@@ -901,7 +904,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// What a row's second line says of an agent, and how long ago.
 @MainActor @Test func aSessionsSecondLineIsWhatItsAgentIsAt() {
     let now = Date(timeIntervalSince1970: 1_000_000)
-    func age(_ seconds: TimeInterval) -> String { SidebarPreview(text: "", at: now.addingTimeInterval(-seconds)).age(now: now) }
+    func age(_ seconds: TimeInterval) -> String { SidebarPreview(text: "", at: now.addingTimeInterval(-seconds)).age(now: now, locale: Locale(identifier: "en_US")) }
     let ages: [TimeInterval] = [5, 60, 119, 7_199, 259_200, 1_296_000]
     #expect(ages.map(age) == ["now", "1m", "1m", "1h", "3d", "2w"])
     #expect(SidebarPreview.unheard.age().isEmpty)

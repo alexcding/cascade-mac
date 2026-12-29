@@ -581,17 +581,24 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(backend.parts.filter { $0.last == 10 }.count, 2)
     }
 
-    /// Where two pictures differ, nil if they do not: the place tells what drew it.
+    /// Where two pictures differ, nil if they do not: the place tells what drew it. A line that stands between two of the screen's pixels
+    /// is drawn at either, by how far down the page it is, so one pixel up or down is no difference; two are.
     private static func difference(_ one: NSBitmapImageRep, _ other: NSBitmapImageRep) -> String? {
         guard one.tiffRepresentation != other.tiffRepresentation else { return nil }
         guard one.pixelsWide == other.pixelsWide, one.pixelsHigh == other.pixelsHigh else { return "\(one.size) and \(other.size)" }
+        func has(_ picture: NSBitmapImageRep, _ color: NSColor?, _ x: Int, _ y: Int) -> Bool {
+            (max(0, y - 1)...min(picture.pixelsHigh - 1, y + 1)).contains { picture.colorAt(x: x, y: $0) == color }
+        }
         var room = CGRect.null, count = 0
         for y in 0..<one.pixelsHigh {
-            for x in 0..<one.pixelsWide where one.colorAt(x: x, y: y) != other.colorAt(x: x, y: y) {
+            for x in 0..<one.pixelsWide {
+                let (was, now) = (one.colorAt(x: x, y: y), other.colorAt(x: x, y: y))
+                // What comes in at the very edge has nothing beyond it to be told from.
+                guard was != now, y > 0, y < one.pixelsHigh - 1, !has(other, was, x, y) || !has(one, now, x, y) else { continue }
                 room = room.union(CGRect(x: x, y: y, width: 1, height: 1)); count += 1
             }
         }
-        return "\(count) pixels in \(room) of \(one.pixelsWide)x\(one.pixelsHigh)"
+        return count == 0 ? nil : "\(count) pixels in \(room) of \(one.pixelsWide)x\(one.pixelsHigh)"
     }
 
     /// Put back in a view made anew, as the window makes one for each chat, the conversation never drops behind the message box.

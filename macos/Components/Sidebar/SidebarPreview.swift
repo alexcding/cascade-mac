@@ -24,13 +24,13 @@ struct SidebarPreview: Equatable, Sendable {
         return at >= start.addingTimeInterval(-2)
     }
 
-    /// How long ago, in its largest unit: "now", then 5m, 3h, 2d, 6w.
-    func age(now: Date = Date()) -> String {
+    /// How long ago, in its largest unit: "now", then 5m, 3h, 2d, 6w, as the Mac's region writes them (5min in Canada).
+    func age(now: Date = Date(), locale: Locale = .current) -> String {
         guard let at else { return "" }
         let seconds = now.timeIntervalSince(at)
         guard seconds >= 60 else { return String(localized: "now", comment: "How long ago a session was last active, under a minute; set small beside its name") }
         return Duration.seconds(seconds).formatted(.units(allowed: [.weeks, .days, .hours, .minutes], width: .narrow,
-                                                          maximumUnitCount: 1, fractionalPart: .hide(rounded: .down)))
+                                                          maximumUnitCount: 1, fractionalPart: .hide(rounded: .down)).locale(locale))
     }
 }
 

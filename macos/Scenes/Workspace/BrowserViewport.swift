@@ -379,9 +379,13 @@ import WebKit
                         e = e.parentElement;
                     return e || window;
                 };
-                if (down) scroller('scrollHeight', 'clientHeight', 'overflowY', 'scrollTop', down).scrollBy(0, down);
+                // To a place, never by a distance: WebKit takes half of one back, at twice the size, while it is not done with the zoom before.
+                const move = (at, right, down) => at === window
+                    ? at.scrollTo({ left: scrollX + right, top: scrollY + down, behavior: 'instant' })
+                    : at.scrollTo({ left: at.scrollLeft + right, top: at.scrollTop + down, behavior: 'instant' });
+                if (down) move(scroller('scrollHeight', 'clientHeight', 'overflowY', 'scrollTop', down), 0, down);
                 if (right && (zoomed || Math.abs(right) > Math.abs(down)))
-                    scroller('scrollWidth', 'clientWidth', 'overflowX', 'scrollLeft', right).scrollBy(right, 0);
+                    move(scroller('scrollWidth', 'clientWidth', 'overflowX', 'scrollLeft', right), right, 0);
                 """, arguments: ["x": input.x, "y": input.y, "dx": input.scrollX ?? 0, "dy": input.scroll ?? 0,
                                  "scale": view.magnification], in: nil, contentWorld: .defaultClient)
             return
