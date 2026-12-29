@@ -11235,82 +11235,6 @@
         }
       }
     },
-    "A shell in this worktree" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই ওয়ার্কট্রিতে একটি শেল"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una shell en este worktree"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un shell dans ce worktree"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस वर्कट्री में एक शेल"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una shell in questo worktree"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このワークツリーのシェル"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 워크트리의 셸"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um shell neste worktree"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оболочка в этом рабочем дереве"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ett skal i det här arbetsträdet"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此工作树中的 Shell"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此工作樹中的 Shell"
-          }
-        }
-      }
-    },
     "A shortcut needs ⌘, so it never takes a key from the CLI. It works while this window is in front; one a menu command holds is refused." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19362,82 +19286,6 @@
         }
       }
     },
-    "Ask an agent here" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এখানে একজন এজেন্টকে জিজ্ঞাসা করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pregunta a un agente aquí"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Interroger un agent ici"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यहाँ एजेंट से पूछें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chiedi qui a un agente"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここでエージェントに質問"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "여기서 에이전트에게 질문"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pergunte a um agente aqui"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Спросить агента здесь"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fråga en agent här"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此询问代理"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此詢問代理程式"
-          }
-        }
-      }
-    },
     "Ask anything" : {
       "localizations" : {
         "bn" : {
@@ -24574,82 +24422,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將 PR 分支更新至目標分支的最新狀態。"
-          }
-        }
-      }
-    },
-    "Browse the worktree" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ওয়ার্কট্রি ব্রাউজ করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Explora el worktree"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Parcourir le worktree"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वर्कट्री ब्राउज़ करें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sfoglia il worktree"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークツリーを閲覧"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "워크트리 탐색"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Explore o worktree"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Файлы рабочего дерева"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bläddra i arbetsträdet"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浏览工作树"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "瀏覽工作樹"
           }
         }
       }
@@ -68510,78 +68282,154 @@
         }
       }
     },
-    "Keeps it reachable while you are away, on battery too. The display still turns off, and closing the lid still puts it to sleep." : {
+    "Keep the screen on too" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "আপনি দূরে থাকলেও, ব্যাটারিতে চললেও, এটির সঙ্গে সংযোগ করা যায়। ডিসপ্লে তবু বন্ধ হয়, আর ঢাকনা বন্ধ করলে এটি তবু স্লিপে যায়।"
+            "value" : "স্ক্রিনও চালু রাখুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se puede acceder a él mientras no estás, también con batería. La pantalla se sigue apagando y, al cerrar la tapa, sigue entrando en reposo."
+            "value" : "Mantener también la pantalla encendida"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il reste joignable en votre absence, même sur batterie. L’écran s’éteint toujours, et fermer le capot le met toujours en veille."
+            "value" : "Garder aussi l’écran allumé"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "आपके दूर रहने पर भी, बैटरी पर भी, इससे कनेक्ट किया जा सकता है। डिस्प्ले फिर भी बंद होता है, और ढक्कन बंद करने पर यह फिर भी स्लीप में चला जाता है।"
+            "value" : "स्क्रीन भी चालू रखें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Resta raggiungibile mentre non ci sei, anche a batteria. Lo schermo si spegne comunque e, chiudendo il coperchio, va comunque in stop."
+            "value" : "Tieni acceso anche lo schermo"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離れている間も、バッテリー使用時も接続できます。ディスプレイは通常どおりオフになり、蓋を閉じるとスリープします。"
+            "value" : "画面もオンのままにする"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "자리를 비운 동안에도, 배터리 사용 중에도 연결할 수 있습니다. 디스플레이는 그대로 꺼지고, 덮개를 닫으면 잠자기 상태가 됩니다."
+            "value" : "화면도 켜진 상태로 유지"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ele continua acessível enquanto você está fora, mesmo na bateria. A tela ainda se apaga, e fechar a tampa ainda o coloca em repouso."
+            "value" : "Manter a tela ligada também"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "К нему можно подключиться, пока вас нет, в том числе при работе от аккумулятора. Экран по-прежнему выключается, а при закрытии крышки Mac засыпает."
+            "value" : "Не выключать и экран"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Den går att nå när du är borta, även på batteri. Skärmen släcks fortfarande, och datorn går fortfarande i vila när locket stängs."
+            "value" : "Håll även skärmen på"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你离开时仍可连接到它，使用电池时也一样。显示器仍会关闭，合上盖子仍会进入睡眠。"
+            "value" : "同时保持屏幕开启"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你離開時仍可連線到它，使用電池時也一樣。顯示器仍會關閉，闔上螢幕仍會進入睡眠。"
+            "value" : "同時保持螢幕開啟"
+          }
+        }
+      }
+    },
+    "Keeps it reachable while you are away, on battery too. Closing the lid still puts it to sleep." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনি দূরে থাকলেও, ব্যাটারিতে চললেও, এটির সঙ্গে সংযোগ করা যায়। ঢাকনা বন্ধ করলে এটি তবু স্লিপে যায়।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo mantiene accesible mientras no estás, también con batería. Al cerrar la tapa, entra igualmente en reposo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il reste joignable en votre absence, même sur batterie. Fermer le capot le met toujours en veille."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके दूर रहने पर भी, बैटरी पर भी, इससे कनेक्ट किया जा सकता है। ढक्कन बंद करने पर यह फिर भी स्लीप में चला जाता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resta raggiungibile mentre non ci sei, anche a batteria. Chiudendo il coperchio va comunque in stop."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間も、バッテリー使用時でも接続できます。ふたを閉じるとスリープします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자리를 비운 동안에도, 배터리 사용 중에도 연결할 수 있습니다. 덮개를 닫으면 여전히 잠자기 상태가 됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantém o Mac acessível enquanto você está fora, mesmo na bateria. Fechar a tampa ainda o coloca em repouso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac остаётся доступен, пока вас нет, даже от аккумулятора. При закрытии крышки он всё равно засыпает."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den går att nå medan du är borta, även på batteri. Om du stänger locket försätts den ändå i vila."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你离开时也能连接到这台 Mac，使用电池时也一样。合上盖子仍会让它进入睡眠。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你離開時也能連線到這部 Mac，使用電池時也一樣。闔上上蓋仍會讓它進入睡眠。"
           }
         }
       }
@@ -93738,160 +93586,8 @@
         }
       }
     },
-    "Open a tab in this panel" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই প্যানেলে একটি ট্যাব খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir una pestaña en este panel"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir un onglet dans ce panneau"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस पैनल में एक टैब खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri una scheda in questo pannello"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このパネルでタブを開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 패널에서 탭 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir uma aba neste painel"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть вкладку на этой панели"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna en flik i den här panelen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此面板中打开标签页"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此面板中打開標籤頁"
-          }
-        }
-      }
-    },
     "Open a tab in this task on the Mac." : {
 
-    },
-    "Open an address" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "একটি ঠিকানা খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre una dirección"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir une adresse"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "कोई पता खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri un indirizzo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アドレスを開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "주소 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abra um endereço"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть адрес"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna en adress"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开网址"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打開網址"
-          }
-        }
-      }
     },
     "Open an interactive shell." : {
       "extractionState" : "manual",
@@ -95429,82 +95125,6 @@
         }
       }
     },
-    "Open this page in your default browser" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই পৃষ্ঠাটি আপনার ডিফল্ট ব্রাউজারে খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir esta página en el navegador predeterminado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir cette page dans le navigateur par défaut"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस पेज को अपने डिफ़ॉल्ट ब्राउज़र में खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri questa pagina nel browser predefinito"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このページをデフォルトのブラウザで開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "기본 브라우저에서 이 페이지 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir esta página no navegador padrão"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть эту страницу в браузере по умолчанию"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna den här sidan i din förvalda webbläsare"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在默认浏览器中打开此页面"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在預設瀏覽器中打開此頁面"
-          }
-        }
-      }
-    },
     "Open this session’s shell in its worktree." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -96581,6 +96201,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他人"
+          }
+        }
+      }
+    },
+    "Output" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আউটপুট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sortie"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आउटपुट"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Output"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "출력"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saída"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вывод"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utdata"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输出"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸出"
           }
         }
       }
@@ -115238,83 +114935,6 @@
         }
       }
     },
-    "Review section" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "পর্যালোচনা বিভাগ"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sección de revisión"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Section de revue"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "समीक्षा अनुभाग"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sezione di revisione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "レビューセクション"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "검토 섹션"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Seção de revisão"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Раздел проверки"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Granskningsavsnitt"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审查分区"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審查區段"
-          }
-        }
-      }
-    },
     "Review sound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -115388,82 +115008,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "審查提示音"
-          }
-        }
-      }
-    },
-    "Review your changes" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "আপনার পরিবর্তনগুলি পর্যালোচনা করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisa tus cambios"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Relire vos modifications"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अपने बदलावों की समीक्षा करें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rivedi le tue modifiche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更内容をレビュー"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "변경 사항 검토"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revise suas alterações"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Просмотр изменений"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Granska dina ändringar"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审查你的更改"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審查你的變更"
           }
         }
       }
@@ -116081,82 +115625,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在專案工作區執行 zsh 指令稿（限時 60 秒）。事件存於 CASCADE_* 變數。"
-          }
-        }
-      }
-    },
-    "Run and watch the app" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "অ্যাপ চালান ও দেখুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ejecuta y observa la app"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lancer et observer l’app"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ऐप चलाएँ और देखें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esegui e osserva l’app"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリを実行して確認"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "앱을 실행하고 확인"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Execute e acompanhe o app"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Запуск и просмотр приложения"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kör och följ appen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "运行并查看 App"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "執行並查看 App"
           }
         }
       }
@@ -149122,6 +148590,82 @@
         }
       }
     },
+    "This Mac does not lock by itself while the screen is on, so anyone near it can use it." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "স্ক্রিন চালু থাকলে এই Mac নিজে থেকে লক হয় না, তাই কাছের যে কেউ এটি ব্যবহার করতে পারে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este Mac no se bloquea solo mientras la pantalla está encendida, así que cualquiera que esté cerca puede usarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Mac ne se verrouille pas tout seul tant que l’écran est allumé : toute personne à proximité peut l’utiliser."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्क्रीन चालू रहने पर यह Mac अपने आप लॉक नहीं होता, इसलिए पास का कोई भी व्यक्ति इसे इस्तेमाल कर सकता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo Mac non si blocca da solo mentre lo schermo è acceso, quindi chiunque sia vicino può usarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面がオンの間、このMacは自動でロックされないため、近くにいる人は誰でも使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면이 켜져 있는 동안 이 Mac은 저절로 잠기지 않으므로 근처에 있는 누구나 사용할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este Mac não se bloqueia sozinho enquanto a tela está ligada, então qualquer pessoa por perto pode usá-lo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пока экран включён, этот Mac не блокируется сам, поэтому им может воспользоваться любой, кто рядом."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här datorn låser sig inte själv medan skärmen är på, så vem som helst i närheten kan använda den."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕开启时，这台 Mac 不会自动锁定，附近的任何人都能使用它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕開啟時，這部 Mac 不會自動鎖定，附近的任何人都能使用它。"
+          }
+        }
+      }
+    },
     "This Mac was removed there. Forget it and pair again." : {
       "localizations" : {
         "bn" : {
@@ -158951,82 +158495,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用 %@ 表示簽出位置。"
-          }
-        }
-      }
-    },
-    "Use ＋ to open a web page or search this worktree's files." : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ওয়েব পৃষ্ঠা খুলতে বা এই ওয়ার্কট্রির ফাইল খুঁজতে ＋ ব্যবহার করুন।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usa ＋ para abrir una página web o buscar archivos de este árbol de trabajo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisez ＋ pour ouvrir une page web ou rechercher dans les fichiers de ce worktree."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वेब पेज खोलने या इस वर्कट्री की फ़ाइलें खोजने के लिए ＋ का उपयोग करें।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usa ＋ per aprire una pagina web o cercare nei file di questo worktree."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "＋ を使って Web ページを開くか、このワークツリーのファイルを検索します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "＋를 사용해 웹 페이지를 열거나 이 워크트리의 파일을 검색하세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use ＋ para abrir uma página da web ou pesquisar os arquivos desta worktree."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нажмите ＋, чтобы открыть веб-страницу или найти файлы в этом рабочем дереве."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Använd ＋ för att öppna en webbsida eller söka bland filerna i det här arbetsträdet."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用 ＋ 打开网页或搜索此工作树中的文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用 ＋ 開啟網頁或搜尋此工作樹中的檔案。"
           }
         }
       }

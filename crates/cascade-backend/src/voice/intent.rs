@@ -52,7 +52,7 @@ const ACTIONS: [&str; 15] = [
 const WAKES: [&str; 5] = ["agent_finished", "agent_permission", "run_finished", "activity", "time"];
 /// Tasks one answer may change.
 const TASK_CHANGES: usize = 8;
-const TOOLS: [&str; 6] = ["changes", "simulator", "files", "live", "terminal", "chat"];
+const TOOLS: [&str; 7] = ["changes", "simulator", "files", "live", "terminal", "chat", "output"];
 
 /// Every field required and none other: what Codex's strict output schema demands.
 /// Its properties are in the order the model writes them: what to do first, the words last, so the
@@ -86,7 +86,7 @@ session whose key ends in it (⌘0 is the tenth).\n\
 - next_session, previous_session: target \"\".\n\
 - tab: show an open tab of the pane; target is its id.\n\
 - tool: show one of the pane's tools; target is its name: changes (the Diff), simulator, files, live (the Live \
-Monitor), terminal, chat. After a session action the tool is the new session's, and any of them may be named.\n\
+Monitor), terminal, chat, output (the build log). After a session action the tool is the new session's, and any of them may be named.\n\
 - next_tab, previous_tab: target \"\".\n\
 - command: one of the app's commands listed as available now (the menus' and shortcuts' own); target is its id. \
 Only the ones listed can run: one not listed is not possible at the moment.\n\

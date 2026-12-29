@@ -696,7 +696,13 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(awake.isHeld && macIsHeldAwake(), "macOS itself says the app holds it")
     #expect(RemoteSettingsViewModel(makeBrowser: { nil }, defaults: defaults).keepsAwake, "kept for the next launch")
 
+    #expect(!awake.holdsScreen && !macIsHeldAwake(kIOPMAssertPreventUserIdleDisplaySleep), "the screen turns off until asked for too")
+    model.setKeepsScreenOn(true)
+    #expect(awake.holdsScreen && macIsHeldAwake(kIOPMAssertPreventUserIdleDisplaySleep))
+    #expect(RemoteSettingsViewModel(makeBrowser: { nil }, defaults: defaults).keepsScreenOn)
+
     awake.follow(off)
+    #expect(!awake.holdsScreen && !macIsHeldAwake(kIOPMAssertPreventUserIdleDisplaySleep))
     #expect(!awake.isHeld && !macIsHeldAwake(), "nobody can connect: it may sleep")
     awake.follow(on)
     #expect(awake.isHeld)
@@ -704,17 +710,17 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(!awake.isHeld, "the backend is gone")
     awake.follow(on)
     model.setKeepsAwake(false)
-    #expect(!awake.isHeld && !macIsHeldAwake())
+    #expect(!awake.isHeld && !macIsHeldAwake() && !awake.holdsScreen, "the screen goes with it")
     model.retire()
 }
 
 /// Whether macOS lists this process as holding off sleep for paired devices.
-@MainActor private func macIsHeldAwake() -> Bool {
+@MainActor private func macIsHeldAwake(_ type: String = kIOPMAssertPreventUserIdleSystemSleep) -> Bool {
     var held: Unmanaged<CFDictionary>?
     guard IOPMCopyAssertionsByProcess(&held) == kIOReturnSuccess,
           let all = held?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
     return (all[NSNumber(value: getpid())] ?? []).contains {
-        $0[kIOPMAssertionNameKey] as? String == RemoteKeepAwake.reason && $0[kIOPMAssertionTypeKey] as? String == kIOPMAssertPreventUserIdleSystemSleep
+        $0[kIOPMAssertionNameKey] as? String == RemoteKeepAwake.reason && $0[kIOPMAssertionTypeKey] as? String == type
     }
 }
 

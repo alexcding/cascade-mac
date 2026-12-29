@@ -146,6 +146,8 @@ import WebKit
         context.tabs.filter { tab in
             if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
             guard let model = context.workspaceViewModel else { return false }
+            // A build's log is this Mac's to read.
+            if case .tool(let tool) = tab, tool.tool == .output { return false }
             if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
             return true
         }

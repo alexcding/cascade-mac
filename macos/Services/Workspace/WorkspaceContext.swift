@@ -21,7 +21,7 @@ enum WorkspacePane: String, Codable, CaseIterable {
 /// Simulator, the worktree's files to pick one from, a shell in the worktree, and a chat working in it. At most one tab of each, but for Files, Terminal and Chat,
 /// which have as many as are opened, as web pages do.
 enum WorkspaceTool: String, Codable, CaseIterable {
-    case changes, simulator, files, terminal, chat
+    case changes, simulator, files, terminal, chat, output
     fileprivate static let prefix = "tool:"
     /// Its tab's id; of Files' tabs, the first one's.
     var id: String { Self.prefix + rawValue }
@@ -34,7 +34,7 @@ enum WorkspaceTool: String, Codable, CaseIterable {
     var unlimited: Bool { self == .files || self == .terminal || self == .chat }
     /// The pane its tab shows.
     var pane: WorkspacePane {
-        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat: .term }
+        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat, .output: .term }
     }
     var title: String {
         switch self {
@@ -43,23 +43,39 @@ enum WorkspaceTool: String, Codable, CaseIterable {
         case .files: String(localized: "Open file")
         case .terminal: String(localized: "Terminal")
         case .chat: String(localized: "Chat")
+        case .output: String(localized: "Output")
         }
     }
-    /// A few words on what it is for, on a new tab's card. None a word `AppControl.needsPerson` knows,
-    /// or voice tasks and `cascade-control` could not press the card.
-    var detail: String {
-        switch self {
-        case .changes: String(localized: "Review your changes")
-        case .simulator: String(localized: "Run and watch the app")
-        case .files: String(localized: "Browse the worktree")
-        case .terminal: String(localized: "A shell in this worktree")
-        case .chat: String(localized: "Ask an agent here")
-        }
-    }
+    /// Shown only for as long as this launch has what it shows, so its tab is never saved.
+    var passing: Bool { self == .simulator || self == .output }
     var symbol: String {
         switch self { case .changes: "plus.forwardslash.minus"; case .simulator: "iphone"; case .files: "doc";
-        case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right" }
+        case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right"; case .output: "text.alignleft" }
     }
+}
+
+/// The kinds of thing the pane shows, each an icon in its strip, in this order. A kind may have several tabs of its own,
+/// which the row under the bars lists (`PaneTabRow`).
+enum PaneKind: String, CaseIterable {
+    case diff, files, terminal, web, chat, simulator, output
+    init(_ tab: WorkspaceTab) {
+        switch tab {
+        case .page: self = .web
+        case .file: self = .files
+        case .tool(let tab):
+            self = switch tab.tool {
+            case .changes: .diff; case .simulator: .simulator; case .files: .files
+            case .terminal: .terminal; case .chat: .chat; case .output: .output }
+        }
+    }
+    /// The tool it opens; a web page is none.
+    var tool: WorkspaceTool? {
+        switch self {
+        case .diff: .changes; case .files: .files; case .terminal: .terminal; case .web: nil
+        case .chat: .chat; case .simulator: .simulator; case .output: .output }
+    }
+    var title: String { self == .files ? String(localized: "Files") : tool?.title ?? String(localized: "Web Page") }
+    var symbol: String { self == .files ? "folder" : tool?.symbol ?? "globe" }
 }
 
 /// One tab of a tool. A tool's first tab goes by the tool's name alone, which is all the tools with
@@ -275,9 +291,20 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     /// The page or file last shown, which the tabs go back to and a save on the Simulator keeps.
     /// Noted whenever the active tab changes, and on restore.
-    private var lastShownID: String?
+    private(set) var lastShownID: String?
+    /// The tab last shown of each kind, which its icon in the strip goes back to.
+    private var lastOfKind: [PaneKind: String] = [:]
+    /// The kind on show.
+    var kind: PaneKind? { activeID.flatMap(tab).map(PaneKind.init) }
+    func tabs(of kind: PaneKind) -> [WorkspaceTab] { tabs.filter { PaneKind($0) == kind } }
+    /// The tab the kind's icon shows: the one shown last, else its last. None when it has none open.
+    func lastTab(of kind: PaneKind) -> WorkspaceTab? {
+        let open = tabs(of: kind)
+        return open.first { $0.id == lastOfKind[kind] } ?? open.last
+    }
     private func remember() {
         guard let id = activeID else { return }
+        if let tab = tab(id) { lastOfKind[PaneKind(tab)] = id }
         if pages.contains(where: { $0.id == id }) || documents.contains(where: { $0.id == id }) { lastShownID = id }
     }
     var visits: [WorkspaceVisit] { historyOrder.compactMap { id in
@@ -295,16 +322,16 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         return ((preferred ?? []) + ids).filter { ids.contains($0) && seen.insert($0).inserted }
     }
     var activePage: BrowserPage? { pages.first { $0.id == activeID } }
-    /// The Simulator's tab is never saved: the stream it shows belongs to this launch, so a
+    /// The Simulator's tab and Output's are never saved: what they show belongs to this launch, so a
     /// restored workspace opens on the page or file last shown instead, never on another tool.
     var snapshot: ContextSnapshot {
-        let simulator = WorkspaceTool.simulator.id
-        let saved = activeID == simulator ? lastShownID.flatMap { tabOrder.contains($0) ? $0 : nil }
+        let passing = Set(WorkspaceTool.allCases.filter(\.passing).map(\.id))
+        let saved = passing.contains(activeID ?? "") ? lastShownID.flatMap { tabOrder.contains($0) ? $0 : nil }
             ?? tabOrder.last(where: { WorkspaceTool(id: $0) == nil }) : activeID
         return .init(pages: pages.map(\.record), activeID: saved, history: history,
                      pane: pane == .simulator ? WorkspacePane.term.rawValue : pane.rawValue,
-                     reviewSection: reviewSection, documents: documents.map(\.record), tabOrder: tabOrder.filter { $0 != simulator },
-                     tools: tools.filter { $0 != .simulator }.map(\.rawValue),
+                     reviewSection: reviewSection, documents: documents.map(\.record), tabOrder: tabOrder.filter { !passing.contains($0) },
+                     tools: tools.filter { !$0.tool.passing }.map(\.rawValue),
                      chats: chatThreads.isEmpty ? nil : Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.key.rawValue, $0.value) }),
                      fileHistory: fileHistory, historyOrder: historyOrder)
     }
@@ -446,7 +473,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         changed()
     }
     /// Closes a tab as its Close or Cmd-W does: the last one, a page or a tool, gives way to a New Tab
-    /// in its place, swapped rather than folded away and another opened out, and the pane's own, so
+    /// in its place, and so does the last web page, swapped rather than folded away and another opened out, and the pane's own, so
     /// it does not take the keyboard. A file closes later, once it may, and goes as any tab does.
     func closeByHand(_ tab: WorkspaceTab) {
         let swaps = switch tab {
@@ -454,7 +481,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         case .tool: true
         case .file: false
         }
-        guard tabs.count == 1, swaps else { close(tab); return }
+        guard swaps, tabs.count == 1 || PaneKind(tab) == .web && pages.count == 1 else { close(tab); return }
         inPlace {
             let blank = openBlankPage()
             close(tab)
@@ -475,7 +502,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             tools.removeAll { $0 == tool }
             // The tab's chat stays in the backend and the lists; only its page goes.
             if tool.tool == .chat { chatThreads[tool] = nil; workspaceViewModel?.chatTabClosed(tool) }
-            removeTab(tool.id)
+            removeTab(tool.id, of: PaneKind(tab))
             // A later Files tab's own tree goes with it; the number's next tab starts afresh. The
             // first tree stays, as the file tabs show it, but the last Files tab gone takes its
             // filter, so the next Files tab opens on the whole tree.
@@ -486,15 +513,15 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     func remove(_ file: EditorDocumentViewModel) {
         guard documents.contains(where: { $0 === file }) else { return }
-        noteHistory(file.record); file.dispose(); documents.removeAll { $0 === file }; removeTab(file.id)
+        noteHistory(file.record); file.dispose(); documents.removeAll { $0 === file }; removeTab(file.id, of: .files)
     }
-    /// A tab closed while shown gives way to the strip's last tab, as Raycast Agents' panel does. The
+    /// A tab closed while shown gives way to the last of its kind, else to the last tab there is. The
     /// last one gone leaves the tabs' pane, where the bar opens a blank page.
-    private func removeTab(_ id: String) {
+    private func removeTab(_ id: String, of kind: PaneKind) {
         if remotePanel?.tab == id { remotePanel?.end() }
         tabOrder.removeAll { $0 == id }; tabEdits += 1
         if activeID == id {
-            activeID = tabOrder.last
+            activeID = tabs(of: kind).last?.id ?? tabOrder.last
             if let activeID, let tab = tab(activeID) { select(tab) }
             else if pane != .off { pane = .term }
         }
@@ -545,7 +572,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         noteHistory(page.record)
         page.evict()
         pages.remove(at: index)
-        removeTab(page.id)
+        removeTab(page.id, of: .web)
     }
     func apply(_ snapshot: ContextSnapshot) {
         // Used only for the first backend load, before the user edits this context.
@@ -804,7 +831,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         } else if let saved = saved[id] {
             let all = saved.pages.filter { safeWebURL($0.url) != nil }.map(BrowserViewport.named)
                 + (saved.documents ?? []).map { BrowserViewport.named(file: $0.id, $0.title) }
-                + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { $0.tool != .terminal }.map(BrowserViewport.named)
+                + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { $0.tool != .terminal && $0.tool != .output }.map(BrowserViewport.named)
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             tabs = WorkspaceContext.order(saved.tabOrder, ids: all.map(\.id)).compactMap { byID[$0] }
         } else {

@@ -1,12 +1,12 @@
 import AppKit
 
 /// A session's context pane, beside its terminal: the window's inspector column, which reaches the
-/// window's top (`MainSplitViewController`). The pane draws its tab strip in the title-bar zone, as
+/// window's top (`MainSplitViewController`). The pane draws its strip of icons, one a kind, in the title-bar zone, as
 /// Xcode's inspector does — AppKit reports the zone as the safe area — clear of the toolbar's pane
 /// toggle at its trailing end. The strip is part of the column, so it slides with it, and showing
-/// or hiding the pane changes no toolbar item. Over a web page the next row is its navigation and
-/// address, the field's suggestions hanging under it over the page; a new tab has none until it is
-/// made a web page, as Raycast Agents' panel has no address. Over Diff, its review controls.
+/// or hiding the pane changes no toolbar item. Under it is one row and no more:
+/// web pages' tabs, the selected one the address, its suggestions hanging under it over the page (`AddressRow`); Diff's review
+/// controls; or the tabs of a kind that may have several (`PaneTabRow`).
 ///
 /// A workspace with no terminal has its pages and tools on the screen itself, the strip in a row of its own there.
 @MainActor final class SessionWorkspacePane: NSViewController {
@@ -21,6 +21,7 @@ import AppKit
     private var rowView: NSView?
     private let strip: PaneTabStrip
     private var suggestions: AddressSuggestionList?
+    private var tabs: PaneTabRow?
     private let zone = NSView()
     private let rule = PaintedView(.separatorColor)
     private let topRule = PaintedView(.separatorColor)
@@ -53,12 +54,14 @@ import AppKit
         }
         observing = [
             Observing { [weak self] in self?.update() },
-            Observing(reading: { [model] in model.simulator == nil }) { [model] ended in if ended { model.leaveEndedSimulator() } },
+            Observing(reading: { [context] in PaneTabRow.shows(context) }) { [weak self] in self?.showTabs($0) },
+            Observing(reading: { [model] in model.simulator == nil }) { [model] ended in if ended { model.leaveEnded(.simulator) } },
+            Observing(reading: { [model] in model.buildTerminal == nil }) { [model] ended in if ended { model.leaveEnded(.output) } },
         ]
     }
 
     private func update() {
-        let next: Row? = if model.showsChanges { .review } else if context.activePage?.controls.showsAddressRow == true { .address } else { nil }
+        let next: Row? = if model.showsChanges { .review } else if context.activePage != nil { .address } else { nil }
         guard next != row else { return }
         row = next
         rowView?.removeFromSuperview()
@@ -79,6 +82,14 @@ import AppKit
         view.needsLayout = true
     }
 
+    private func showTabs(_ on: Bool) {
+        guard on != (tabs != nil) else { return }
+        tabs?.removeFromSuperview()
+        tabs = on ? PaneTabRow(context: context, model: model) : nil
+        if let tabs { view.addSubview(tabs) }
+        view.needsLayout = true
+    }
+
     fileprivate func layout() {
         let bounds = view.bounds, hairline = Theme.Size.hairline
         var top: CGFloat = 0
@@ -89,14 +100,21 @@ import AppKit
             strip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: zone.frame.height)
         }
         top = strip.frame.maxY
-        rule.isHidden = row == nil
+        rule.isHidden = row == nil && tabs == nil
         if let rowView {
-            rowView.frame = NSRect(x: 0, y: top, width: bounds.width, height: row == .review ? ReviewBar.height : CompactTabMetrics.barHeight)
+            rowView.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
             if let suggestions {
                 let width = min(560, bounds.width)
-                suggestions.frame = NSRect(x: (bounds.width - width) / 2, y: top + 52, width: width, height: suggestions.height)
+                suggestions.frame = NSRect(x: (bounds.width - width) / 2, y: top + TabRow.height - 4, width: width, height: suggestions.height)
             }
-            rule.frame = NSRect(x: 0, y: rowView.frame.maxY, width: bounds.width, height: hairline)
+            top = rowView.frame.maxY
+        }
+        if let tabs {
+            tabs.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
+            top = tabs.frame.maxY
+        }
+        if !rule.isHidden {
+            rule.frame = NSRect(x: 0, y: top, width: bounds.width, height: hairline)
             top = rule.frame.maxY
         }
         content.view.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))

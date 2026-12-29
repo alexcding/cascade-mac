@@ -574,6 +574,27 @@ private struct Late<Content: View>: View {
     }
 }
 
+/// The task's title as the Mac's toolbar has it, its project's name quiet before it, on glass of its own: the bar draws none under
+/// what is in its middle. Short of room, the project goes first.
+private struct SessionTitle: View {
+    let title: String
+    let project: String?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if let project { HStack(spacing: 5) { Text(project).foregroundStyle(.secondary); Text(verbatim: "/").foregroundStyle(.tertiary); name }.fixedSize() }
+            name
+        }
+        .font(.subheadline).lineLimit(1)
+        .padding(.horizontal, 16).frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([project, title].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(.isHeader)
+    }
+    private var name: some View { Text(title).fontWeight(.semibold).truncationMode(.tail) }
+}
+
 private struct SessionDetail: View {
     let host: SessionHost
     let directory: SessionDirectory
@@ -594,6 +615,11 @@ private struct SessionDetail: View {
             }
         }
         .toolbar {
+            if let session = workspace.selected {
+                ToolbarItem(placement: .principal) {
+                    SessionTitle(title: session.label, project: model.snapshot?.projects.first { $0.id == session.projectId }.map(\.name).flatMap { $0.isEmpty || $0 == session.label ? nil : $0 })
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) { actions }
         }
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {

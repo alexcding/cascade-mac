@@ -1820,9 +1820,9 @@ private enum VoiceRecordingFixture {
         for label in ["Settings", "New Tab", "Run", "Deny", "Pull Requests", "Allowance", "Okayama", "Copy message", "设置"] {
             #expect(!AppControl.needsPerson(label), "\(label)")
         }
-        // A new tab's cards, which are read with what each is for.
+        // The strip's icons.
         for tool in WorkspaceTool.allCases {
-            #expect(!AppControl.needsPerson("\(tool.title), \(tool.detail)"), "\(tool)")
+            #expect(!AppControl.needsPerson("\(tool.title)"), "\(tool)")
         }
     }
 
@@ -1849,7 +1849,7 @@ private enum VoiceRecordingFixture {
             }
             let named = String(format: try #require(table["Delete “%@”?"]), "payments")
             #expect(AppControl.needsPerson(named, own: own), "\(language): \(named)")
-            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session"] + WorkspaceTool.allCases.map(\.detail) + ["Open an address"] {
+            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session", "Output"] {
                 #expect(!AppControl.needsPerson(try #require(table[key]), own: own), "\(language): \(key)")
             }
         }

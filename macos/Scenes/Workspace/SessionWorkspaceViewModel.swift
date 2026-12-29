@@ -348,11 +348,13 @@ extension WorkspaceServing {
     /// As Raycast Agents' panel closes a tab: the pane's last tab, a New Tab, shuts the pane; any
     /// other last tab gives way to a New Tab, which the strip opens in its place.
     func closeTab(_ tab: WorkspaceTab) {
-        if showsInspector, let context, context.tabs.count == 1, case .page(let page) = tab, page.controls.isBlank {
-            setContextPresented(false)
-            return
-        }
-        onAction(.closeTab(tab.id))
+        if !shutsPane(closing: tab) { onAction(.closeTab(tab.id)) }
+    }
+    /// Shuts the pane where the tab closed is its last, a New Tab.
+    func shutsPane(closing tab: WorkspaceTab) -> Bool {
+        guard showsInspector, let context, context.tabs.count == 1, case .page(let page) = tab, page.controls.isBlank else { return false }
+        setContextPresented(false)
+        return true
     }
     func moveTab(_ id: String, before target: String?) { onAction(.moveTab(id, before: target)) }
     /// Only the workspace on screen may open tabs.
@@ -365,6 +367,7 @@ extension WorkspaceServing {
         guard let context else { return false }
         return context.tabs.count > 1 || !page.controls.isBlank || showsInspector
     }
+    func canBookmark(_ page: BrowserPage) -> Bool { context?.bookmarks?.canBookmark(page.url) == true }
     /// Whether the workspace on screen is visible to the user, for taking keyboard focus.
     var isActive: Bool { active }
     func newTab() { guard canOpenTab else { return }; onAction(.newTab) }
@@ -436,55 +439,74 @@ extension WorkspaceServing {
     func openEditor() { if canOpenExternal && editorLabel != nil { perform(.openEditor) } }
     func openFile() { perform(.openFile) }
     func toggleChanges() { if canShowChanges { perform(.changes) } }
-    /// What a session's blank tab offers to open: its worktree's Files explorer, a shell in its
-    /// worktree, its changes, its agent's Live diagram, and the Simulator for an Xcode project or a
-    /// session whose agent attached one. A web page is the blank tab itself.
-    /// With `includingOpen`, as the strip's "+" lists them, a tool with one tab already open is still
-    /// offered, and picking it selects that tab.
-    func startPageTools(includingOpen: Bool = false) -> [StartPageTool] {
+    /// The tools voice control may open beside the tabs there are: Files, Terminal and Chat every time, as each pick opens another,
+    /// the others while they have no tab.
+    func startPageTools() -> [StartPageTool] {
         guard let context, listsWorktree else { return [] }
-        // One tab of each tool: one already open is in the strip, not offered again. But for Files,
-        // offered every time: each pick opens another tab of it, as a web page gets another.
-        let open = Set(context.tools)
-        func reselect(_ tool: WorkspaceToolTab) -> StartPageTool {
-            .init(id: tool.tool.rawValue, title: tool.tool.title, detail: tool.tool.detail, symbol: tool.tool.symbol) { [weak self] in self?.selectTab(.tool(tool)) }
-        }
-        var tools: [StartPageTool] = []
-        tools.append(.init(id: "files", title: String(localized: "Files"), detail: WorkspaceTool.files.detail, symbol: "folder") { [weak context] in
-            context?.openTool(.files, replacingBlank: true, another: true)
-        })
-        // Offered every time too: each pick opens another shell in the worktree.
-        tools.append(.init(id: "terminal", title: WorkspaceTool.terminal.title, detail: WorkspaceTool.terminal.detail, symbol: WorkspaceTool.terminal.symbol) { [weak context] in
-            context?.openTool(.terminal, replacingBlank: true, another: true)
-        })
-        if canShowChanges, open.contains(.changes), includingOpen { tools.append(reselect(.changes)) }
-        if canShowChanges, !open.contains(.changes) {
-            tools.append(.init(id: "diff", title: WorkspaceTool.changes.title, detail: WorkspaceTool.changes.detail, symbol: WorkspaceTool.changes.symbol) { [weak self, weak context] in
-                // As the other tools do, Diff takes the blank tab's place once it opens.
-                guard let context else { return }
-                let blank = context.replaceableBlank
-                context.inPlace {
-                    self?.toggleChanges()
-                    if let blank, context.activeTool == .changes { context.close(.page(blank)) }
-                }
-            })
-        }
-        // As Files, offered every time: each pick opens another Chat tab, with a chat of its own.
-        tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, detail: WorkspaceTool.chat.detail, symbol: WorkspaceTool.chat.symbol) { [weak context] in
-            context?.openChat(replacingBlank: true)
-        })
-        if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
-           open.contains(.simulator), includingOpen { tools.append(reselect(.simulator)) }
-        else if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
-           !open.contains(.simulator) {
-            tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, detail: WorkspaceTool.simulator.detail, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
-                context?.openTool(.simulator, replacingBlank: true)
-            })
+        func offer(_ kind: PaneKind, _ perform: @escaping () -> Void) -> StartPageTool { .init(id: kind.rawValue, perform: perform) }
+        var tools = [offer(.files) { [weak context] in context?.openTool(.files, replacingBlank: true, another: true) },
+                     offer(.terminal) { [weak context] in context?.openTool(.terminal, replacingBlank: true, another: true) }]
+        if canShowChanges, !context.tools.contains(.changes) { tools.append(offer(.diff) { [weak self] in self?.toggleChanges() }) }
+        tools.append(offer(.chat) { [weak context] in context?.openChat(replacingBlank: true) })
+        for kind in [PaneKind.simulator, .output] where paneKinds.contains(kind) && context.tabs(of: kind).isEmpty {
+            tools.append(offer(kind) { [weak self] in self?.showKind(kind) })
         }
         return tools
     }
-    /// What the strip's "+" opens, as Raycast's plus menu lists it: each tool, then a web page.
-    func newTabItems() -> [CompactTabNewItem] { newTabChoices { [weak self] in self?.openWebPage() } }
+
+    // MARK: The pane's kinds (`PaneTabStrip`)
+
+    /// The kinds the strip lists: those this workspace has something to show for, and any with a tab open.
+    var paneKinds: [PaneKind] {
+        guard let context else { return [] }
+        let open = Set(context.tabs.map(PaneKind.init))
+        return reading {
+            PaneKind.allCases.filter { kind in
+                switch kind {
+                case .web: true
+                case .diff, .files, .terminal, .chat: listsWorktree || open.contains(kind)
+                case .simulator: open.contains(kind) || simulator.map { state.project?.ide == "xcode" || $0.attachedDeviceUdid != nil } == true
+                case .output: buildTerminal != nil
+                }
+            }
+        }
+    }
+    /// The kind's tab shown last, or its first one, opened.
+    func showKind(_ kind: PaneKind) {
+        guard canOpenTab, let context else { return }
+        if context.kind == kind, showsPage { return }
+        if let tab = context.lastTab(of: kind) { return selectTab(tab) }
+        switch kind {
+        case .diff: toggleChanges()
+        case .web: newTab()
+        case .chat: context.openChat()
+        case .files, .terminal, .simulator, .output: kind.tool.map { context.openTool($0) }
+        }
+    }
+    /// Another tab of the kind, from the "+" beside its tabs.
+    func addTab(_ kind: PaneKind) {
+        guard canOpenTab, let context else { return }
+        switch kind {
+        case .web:
+            // Always one more, empty ones beside it or not, and the pane's own blank page is one of them.
+            context.fillerPageID = nil
+            newTab()
+            context.replaceableBlank?.controls.setEditingAddress(true)
+        case .files, .terminal: kind.tool.map { context.openTool($0, another: true) }
+        case .chat: context.openChat()
+        case .diff, .simulator, .output: showKind(kind)
+        }
+    }
+    /// A pane brought in with no tab shows the changes, the strip's first, or where there are none a web page of the pane's own.
+    func fillPane() {
+        guard let context, context.activeID == nil else { return }
+        if canShowChanges, listsWorktree { toggleChanges() }
+        guard context.activeID == nil else { return }
+        newTab()
+        context.fillerPageID = context.activePage?.id
+    }
+    /// The build's terminal, once it may be shown: a viewer and a build that both found no shell would each create one.
+    var buildOutput: TerminalSession? { buildTerminal.flatMap { $0.ready || build?.starting != true ? $0 : nil } }
 
     // MARK: The chat's glass menu (`SessionQuickMenu`)
 
@@ -501,7 +523,7 @@ extension WorkspaceServing {
         _ = openInBrowser(url)
     }
 
-    /// Web Page from the "+": the new tab shown becomes one, else a new tab is opened as one, its
+    /// Another web page: the new one on show, else one opened, its
     /// address field ready to type in.
     func openWebPage() {
         guard canOpenTab, let context else { return }
@@ -510,32 +532,16 @@ extension WorkspaceServing {
         context.replaceableBlank?.controls.setEditingAddress(true)
     }
 
-    /// The tools, a tool with one tab already open selecting that tab, then a web page, made by `webPage`:
-    /// what both the "+" and a new tab offer.
-    func newTabChoices(webPage: @escaping () -> Void) -> [CompactTabNewItem] {
-        Self.newTabOrder(startPageTools(includingOpen: true).map {
-            CompactTabNewItem(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol, action: $0.perform)
-        } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), detail: String(localized: "Open an address"), symbol: "globe", action: webPage)])
-    }
-    /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, and
-    /// the Simulator last. An open tool picked again ("changes") goes as Diff.
-    static let newTabRank = ["diff", "files", "page", "terminal", "chat", "simulator"]
-    static func newTabOrder(_ choices: [CompactTabNewItem]) -> [CompactTabNewItem] {
-        func rank(_ item: CompactTabNewItem) -> Int {
-            newTabRank.firstIndex(of: item.id == WorkspaceTool.changes.rawValue ? "diff" : item.id) ?? newTabRank.count
-        }
-        return choices.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
-    }
     /// Whether there is a worktree for the Files picker to list. The scratch Terminal has none, but
     /// can still open files, from the terminal's links.
     var listsWorktree: Bool { session?.worktree.isEmpty == false }
-    /// The Simulator's model went (the backend changed, the session closed): its tab has nothing
+    /// What the Simulator or Output shows went (the backend changed, the session closed): its tab has nothing
     /// left to show, so the pane goes back to the page or file shown before it rather than sitting
     /// blank with no tabs.
-    func leaveEndedSimulator() {
-        guard let context, simulator == nil, context.tools.contains(.simulator) else { return }
-        if context.activeTool == .simulator { context.showPages() }
-        context.close(.tool(.simulator))
+    func leaveEnded(_ tool: WorkspaceTool) {
+        guard let context, tool == .simulator ? simulator == nil : buildTerminal == nil, context.tools.contains(where: { $0.tool == tool }) else { return }
+        if context.activeTool == tool, let last = context.lastShownID.flatMap(context.tab) { context.select(last) }
+        context.close(.tool(WorkspaceToolTab(tool)))
     }
     /// A link from elsewhere in the window (a Today menu row) opens in this session's browser, as
     /// the chat's links do.
