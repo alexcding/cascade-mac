@@ -2,12 +2,7 @@
 //! (docs/CHAT-SYNC.md, "Steps"). Most of a conversation is what tools were given and gave back, and hardly any of it is looked at.
 use std::collections::HashMap;
 
-use axum::extract::{Query, State};
-use axum::Json;
 use serde_json::{json, Map, Value};
-
-use super::listener::{self, SessionTranscript};
-use crate::{error::ApiError, AppState};
 
 /// The longest text in a row, which shows one line of it.
 const LINE: usize = 200;
@@ -23,7 +18,7 @@ fn call(activity: &Value) -> Option<&str> {
 }
 
 /// A thread's activities with one short row for each tool call, where it began: `tool:{call}`, which changes as it ends.
-pub(super) fn rows(activities: Vec<Value>) -> Vec<Value> {
+pub(crate) fn rows(activities: Vec<Value>) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::with_capacity(activities.len());
     let mut calls: HashMap<String, usize> = HashMap::new();
     for activity in activities {
@@ -123,23 +118,8 @@ fn clip(text: &str, most: usize) -> String {
     text.trim().chars().take(most).collect()
 }
 
-#[derive(serde::Deserialize)]
-pub struct Asked {
-    task: String,
-    /// The tool call's id, as its row has it.
-    step: String,
-}
-
-/// `GET /api/session-step`: what is in a step, for the one screen that opened it. It is read from the CLI's file, and nothing keeps it.
-pub async fn session_step(State(state): State<AppState>, Query(asked): Query<Asked>) -> Result<Json<Value>, ApiError> {
-    let mut query = SessionTranscript::latest(&asked.task, None);
-    query.step = Some(asked.step.clone());
-    let read = listener::transcript(&state, &query).await?;
-    step(read, &asked.step).map(Json).ok_or_else(|| ApiError::not_found("No such step"))
-}
-
 /// `{status, data}` of a call in what was read, as a thread has them.
-pub(super) fn step(mut read: Value, step: &str) -> Option<Value> {
+pub(crate) fn step(mut read: Value, step: &str) -> Option<Value> {
     // The last of a call has what those before it had.
     let found = read["snapshot"]["thread"]["activities"].as_array_mut()?.iter_mut().rev().find(|activity| call(activity) == Some(step))?;
     let payload = &mut found["payload"];

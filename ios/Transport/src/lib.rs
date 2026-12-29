@@ -193,6 +193,8 @@ enum Request {
         #[serde(default)]
         models: bool,
     },
+    /// What is in one step of a conversation, for which its transcript has a short row.
+    Step { mac: Mac, task: String, step: String },
     Transcript {
         mac: Mac,
         task: String,
@@ -216,7 +218,7 @@ struct Part {
 
 fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, part: &Part) -> String {
     let mut path = format!(
-        "/api/session-transcript?task={0}&format=thread&asks=true&threadId=transcript-{0}",
+        "/api/session-transcript?task={0}&format=thread&asks=true&brief=true&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
     );
     if let Some(since) = since {
@@ -442,6 +444,11 @@ async fn perform(request: Request) -> Result<Value> {
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }
+        Request::Step { mac, task, step } => {
+            let [task, step] = [&task, &step].map(|name| utf8_percent_encode(name, NON_ALPHANUMERIC));
+            // As it is: the chat view alone reads it.
+            mac.get(&format!("/api/session-step?task={task}&step={step}")).await.map(|step| Value::String(step.to_string()))
+        }
         Request::Transcript { mac, task, since, wait, part } => {
             let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, &part)).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
@@ -552,7 +559,7 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 fn transcript_parameters_are_data() {
     assert_eq!(
         transcript_path("a&b", Some("x+1#"), None, &Part { last: Some(40), from: Some("u&1".into()), lines: Some(100) }),
-        "/api/session-transcript?task=a%26b&format=thread&asks=true&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
+        "/api/session-transcript?task=a%26b&format=thread&asks=true&brief=true&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
     );
 }
 

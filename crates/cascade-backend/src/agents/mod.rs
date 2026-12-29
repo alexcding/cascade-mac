@@ -474,7 +474,11 @@ pub struct TranscriptQuery {
     /// With `format=thread`: the page of history that ends here, by itself (`transcript::page`), or the latest when empty.
     #[serde(default)]
     pub before: Option<String>,
-    /// One call alone, by its id, with all there is of it.
+    /// With `format=thread`: a short row for each call (`chat::steps`), for a reader that asks for what is in one as it is opened.
+    #[serde(default)]
+    pub brief: bool,
+    /// And that: one call alone, by its id, `{status, data}` with all there is of it, or null.
+    #[serde(default)]
     pub step: Option<String>,
 }
 

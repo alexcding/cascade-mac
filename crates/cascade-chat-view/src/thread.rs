@@ -41,6 +41,21 @@ macro_rules! thread_functions {
         /// Opens the row of that key, or closes it.
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn chat_thread_toggle(thread: *mut $crate::Output, p: *const u8, n: usize) { unsafe { (*thread).toggle($crate::thread::text(p, n)) } }
+        /// The next call that was opened and is to be asked for, its id written into `room`: how long it is, or 0 for none.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn chat_thread_wants(thread: *mut $crate::Output, room: *mut u8, size: usize) -> usize {
+            let Some(call) = (unsafe { (*thread).wants() }).filter(|call| call.len() <= size) else { return 0 };
+            unsafe { std::ptr::copy_nonoverlapping(call.as_ptr(), room, call.len()) };
+            call.len()
+        }
+        /// That call takes a while; whether its row shows that now.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn chat_thread_late(thread: *mut $crate::Output, p: *const u8, n: usize) -> bool { unsafe { (*thread).late($crate::thread::text(p, n)) } }
+        /// What is in it, as JSON, or nothing when it could not be had; whether its row shows something else now.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn chat_thread_told(thread: *mut $crate::Output, p: *const u8, n: usize, json: *const u8, size: usize) -> bool {
+            unsafe { (*thread).told($crate::thread::text(p, n), $crate::thread::text(json, size)) }
+        }
         /// What it shows, for the host's own function that shows them, or `chat_items_free`. `day` writes the time of day of milliseconds since 1970
         /// into the room it is given, and says how much it wrote.
         #[unsafe(no_mangle)]

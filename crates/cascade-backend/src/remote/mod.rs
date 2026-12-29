@@ -21,7 +21,6 @@ pub(crate) mod routes;
 mod browser;
 mod live;
 mod store;
-pub(crate) mod steps;
 pub(crate) mod sync;
 pub(crate) mod commands;
 pub(crate) mod terminal;

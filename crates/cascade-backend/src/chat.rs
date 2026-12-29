@@ -12,6 +12,7 @@
 mod flight;
 pub(crate) mod knowledge;
 pub(crate) mod titles;
+pub(crate) mod steps;
 mod transcript;
 mod workspace;
 

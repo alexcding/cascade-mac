@@ -101,6 +101,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         /// `{revision, snapshot}` from the transcript endpoint with `format=thread`. Given the last
         /// revision, a backend that can tell may leave `snapshot` out when nothing changed.
         var read: (_ since: String?, _ part: ChatPart) async throws -> JSONValue
+        /// What is in one of its steps, `{status, data}`, for which `read` gives a short row.
+        var step: ((_ call: String) async throws -> JSONValue)? = nil
         /// The chat backend's RPC, for the worktree's files (`context.cwd`) in the box's `@` menu; none without it.
         var files: (@Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue)? = nil
     }
@@ -350,6 +352,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             wantsOlder = true; threadStale = true
             Task { await self.refreshThread() }
         }
+        chat.steps = thread.step.map { step in ChatSteps { try await step($0).jsonText } }
         chat.onFail = { [weak self] in self?.sendError = String(localized: "The conversation could not be read.") }
         return chat
     }

@@ -161,7 +161,7 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
         .route("/api/session-sync", post(super::sync::session_sync))
-        .route("/api/session-step", get(super::steps::session_step))
+        .route("/api/session-step", get(super::sync::session_step))
         .route("/api/session-page", get(super::sync::session_page))
         .route("/api/session-agent", get(session_agent))
         .route("/api/session-browser", post(super::browser::frame))
@@ -563,7 +563,10 @@ pub(super) struct SessionTranscript {
     lines: Option<usize>,
     #[serde(default)]
     pub(super) before: Option<String>,
-    /// One call alone (`steps`).
+    /// A short row for each call (`chat::steps`), whose reader asks for what is in one as it is opened (`sync::session_step`).
+    #[serde(default)]
+    brief: bool,
+    /// One call alone.
     #[serde(skip)]
     pub(super) step: Option<String>,
     /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
@@ -574,7 +577,7 @@ pub(super) struct SessionTranscript {
 impl SessionTranscript {
     /// The end of `task`'s conversation, with what its agent asks (`sync`).
     pub(super) fn latest(task: &str, since: Option<String>) -> Self {
-        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, step: None, asks: true }
+        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, brief: false, step: None, asks: true }
     }
 }
 
@@ -622,7 +625,7 @@ pub(super) async fn transcript(state: &AppState, asked: &SessionTranscript) -> R
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
         "format": asked.format, "runId": run, "threadId": asked.thread_id, "projectId": session.project_id,
-        "last": asked.last, "from": asked.from, "lines": asked.lines, "before": asked.before, "step": asked.step,
+        "last": asked.last, "from": asked.from, "lines": asked.lines, "before": asked.before, "step": asked.step, "brief": asked.brief,
     }));
     let query = serde_json::Result::<crate::agents::TranscriptQuery>::map_err(query, |error| ApiError::bad_request(error.to_string()))?;
     let mut answer = routes::agent_transcript(State(state.clone()), Query(query)).await.0;

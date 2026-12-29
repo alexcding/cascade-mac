@@ -183,6 +183,14 @@ pub async fn peer_session_browser(State(state): State<AppState>, headers: Header
     forward(&state, &id, Method::POST, "/api/session-browser", Some(&body)).await
 }
 
+/// What is in a step of a paired Mac's session that a person opened here (`sync::session_step`).
+pub async fn peer_session_step(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-step?{}", query.unwrap_or_default()), None).await
+}
+
 /// What a paired Mac's session's agent asks (`listener::session_asks`).
 pub async fn peer_session_asks(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
     if let Err(error) = local_only(&headers) {

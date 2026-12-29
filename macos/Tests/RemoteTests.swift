@@ -91,6 +91,10 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
         log("thread \(id) \(session)")
         return ["revision": "", "snapshot": .null]
     }
+    func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue {
+        log("step \(id) \(session) \(step)")
+        return ["status": "completed", "data": [:]]
+    }
     /// What a session's agent asks, held for as long as it is what the reader has.
     private var _asked: [(id: String, request: AgentPermissionPrompt.Details)] = []
     private var _answers: [RemoteReply] = []

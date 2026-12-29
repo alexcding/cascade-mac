@@ -111,6 +111,8 @@ protocol RemoteServing: Sendable {
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue
+    /// What is in one of its steps, for which the thread has a short row, `{status, data}`.
+    func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue
     /// What a session's agent there asks, held up to `wait` seconds until it is not `since`.
     func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked
     /// The person's answer to it, or to what a chat there asks.
@@ -212,9 +214,12 @@ struct APIRemoteService: RemoteServing {
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue {
-        var query = ["task": session, "format": "thread", "threadId": threadID].merging(part.query) { $1 }
+        var query = ["task": session, "format": "thread", "threadId": threadID, "brief": "true"].merging(part.query) { $1 }
         if let since { query["since"] = since }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
+    }
+    func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue {
+        try await api.get(APIClient.query(Routes.remotePeerSessionStep(id), ["task": session, "step": step]), timeout: 20)
     }
     func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked {
         var query = ["task": session]

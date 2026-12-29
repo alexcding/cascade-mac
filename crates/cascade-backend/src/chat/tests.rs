@@ -823,6 +823,38 @@ async fn a_page_of_a_thread_is_read_by_its_cursor() {
     assert_eq!(read("1:5").await, json!({"gone": true}));
 }
 
+/// A reader that shows a row for each call is given no more, and what is in one by itself.
+#[tokio::test]
+async fn a_thread_comes_with_short_rows_and_a_step_by_itself() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let printed = "x".repeat(5_000);
+    let lines = [
+        json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}),
+        json!({"type": "assistant", "uuid": "a", "message": {"model": "m", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
+        json!({"type": "user", "uuid": "r", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": printed}]}}),
+    ];
+    std::fs::write(&file, lines.map(|line| line.to_string()).join("\n") + "\n").unwrap();
+    let read = async |more: Value| {
+        let mut query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"});
+        query.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await
+    };
+    for part in [json!({"brief": true}), json!({"brief": true, "last": 2, "lines": 100}), json!({"brief": true, "before": ""})] {
+        let short = read(part).await;
+        let steps = short["snapshot"]["thread"]["activities"].as_array().unwrap();
+        let steps: Vec<_> = steps.iter().filter(|step| step["payload"]["data"]["toolCallId"] == "t1").collect();
+        assert_eq!((steps.len(), &steps[0]["payload"]["data"]["more"], &steps[0]["payload"]["data"]["input"]), (1, &json!(true), &json!({"command": "ls"})));
+        assert!(!short.to_string().contains(&printed));
+    }
+    assert!(read(json!({})).await.to_string().contains(&printed), "one that asks for no rows has it all");
+    let step = read(json!({"step": "t1"})).await;
+    assert_eq!((&step["status"], step["data"]["result"]["content"].as_str().map(str::len)), (&json!("completed"), Some(5_000)));
+    assert_eq!(read(json!({"step": "t2"})).await, Value::Null);
+}
+
 #[tokio::test]
 async fn an_attachment_is_read_back_as_base64_and_only_by_its_id() {
     let dir = tempfile::tempdir().unwrap();

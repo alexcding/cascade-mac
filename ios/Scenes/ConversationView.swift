@@ -170,6 +170,13 @@ final class ConversationViewModel {
         return try await remote.transcript(on: mac, task: session.id, since: since, wait: wait, part: part)
     }
 
+    /// What is in a step the reader opens. A chat's own thread has all there is.
+    var steps: ChatSteps? {
+        guard session.chatID == nil else { return nil }
+        let (remote, mac, task) = (remote, mac, session.id)
+        return ChatSteps { try await remote.step(on: mac, task: task, step: $0) }
+    }
+
     /// Told to the Mac once. One that got no answer may have been taken: what still waits is asked again.
     func answer(_ ask: AgentAsk, _ reply: AgentPromptReply) async {
         guard !answering, ask.asking == self.ask?.asking else { return }
@@ -346,7 +353,7 @@ struct ConversationView: View {
         if model.renderError == nil, RuneChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
             ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
-                         insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } },
+                         insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } }, steps: model.steps,
                          renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }
                 .overlay(alignment: .bottomTrailing) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }

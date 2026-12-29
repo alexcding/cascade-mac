@@ -264,6 +264,8 @@ actor Remote: RemoteServing {
                           latestTurn: latestTurn, asks: since == transcriptVersion ? nil : prompts)
     }
 
+    func step(on mac: PairedMac, task: String, step: String) -> String { "{}" }
+
     private func page(since: String?, _ part: ChatPart) -> Transcript {
         parts.append(part)
         let first = max(0, (turns.firstIndex { $0 == part.from } ?? turns.count) - part.last)

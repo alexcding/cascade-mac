@@ -507,12 +507,16 @@ public final class AppViewModel {
 
     func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
-        var params = ["cli": query.cli, "worktree": query.worktree, "format": "thread",
-                      "threadId": query.threadID, "projectId": query.projectID].merging(part.query) { $1 }
+        var params = query.params.merging(part.query) { $1 }
+        params["brief"] = "true"
         if let since { params["since"] = since }
-        if let conversation = query.conversation { params["session"] = conversation }
         if let run = query.runID { params["runId"] = run }
         return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, params))
+    }
+
+    func agentTranscriptStep(_ query: TranscriptThreadQuery, step: String) async throws -> JSONValue {
+        guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
+        return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query.params.merging(["step": step]) { $1 }))
     }
 
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] {

@@ -80,9 +80,12 @@ The Mac a session runs on is the source of truth. Every screen is a read-only co
 What is folded behind a `>` in the chat is not synced. Measured on the latest pages of six real sessions, 91% of them was what tools were given and gave back.
 
 - **Synced: one row for each tool call**, `tool:{call}`, which changes in place as it ends: the tool, the line it is about, its status, the lines each edit added and took out, and the first 400 characters of why it
-  failed (`remote/steps.rs`). Thinking is sent whole: it is about 1%.
+  failed (`chat/steps.rs`). Thinking is sent whole: it is about 1%.
 - **Opened by a person: `GET /api/session-step`** answers that one call whole, to the screen that asked. It is found by its own id, from the file's end back (`agents/transcript/page.rs` `step`), so it opens wherever its row is by now. It is read from the CLI's file, is no part of the synced document, and is written nowhere. The screen keeps it in memory
   until the step is closed or the chat is left, and asks again when a running one ends.
+- **On screen now**, before the switch to the synced document: a session's chat on the Mac, on the iPhone and of a paired Mac reads its thread with `brief=true`, which has
+  these rows, and `ChatSteps` (`macos/Services/Chat/ChatRows.swift`, both apps') asks for a step as the chat view wants it (`Output::wants`). Its row says "Loading…" once that has taken 0.2 seconds, and
+  offers another try when it fails. An older Mac knows of no `brief` and sends its steps whole, which open as they did; so do our own chats' (`LiveChat`).
 - What is open is each screen's own.
 
 ## Pages

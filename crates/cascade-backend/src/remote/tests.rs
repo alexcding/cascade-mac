@@ -694,6 +694,9 @@ async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
     // A phone names the part of it to read.
     let (code, part) = get(&router, &format!("/api/remote/peers/{id}/session-transcript?task=session-1&format=thread&last=20&from=u%2F1")).await;
     assert_eq!((code, &part["earlier"]), (200, &json!(false)), "{part}");
+    // What is in a step there, asked of that Mac, which has no such one.
+    let (code, refused) = get(&router, &format!("/api/remote/peers/{id}/session-step?task=session-1&step=toolu_1")).await;
+    assert_eq!((code, refused["error"].as_str()), (404, Some("No such step")), "{refused}");
 }
 
 #[tokio::test]
@@ -2154,7 +2157,7 @@ async fn real_conversations_come_as_they_are() {
             told.as_object_mut().unwrap().remove("of");
             // A step is a short row, and what is in it is what the thread has.
             if let Some(call) = item["payload"]["data"]["toolCallId"].as_str().filter(|_| item["payload"]["data"]["more"] == true) {
-                let opened = super::steps::step(read.clone(), call).unwrap();
+                let opened = crate::chat::steps::step(read.clone(), call).unwrap();
                 let last = said.get(&json!(format!("tool:{call}:completed")).to_string()).unwrap_or_else(|| &said[&json!(format!("tool:{call}:started")).to_string()]);
                 assert_eq!((opened["data"].to_string(), &opened["status"]), (last["payload"]["data"].to_string(), &last["payload"]["status"]));
                 assert_eq!(item["payload"]["status"], opened["status"]);
@@ -2219,7 +2222,7 @@ async fn read_back_while_it_grows(id: &str, lines: &[String], most: usize) {
         let page = read(json!({ "before": before })).await;
         for call in page["snapshot"]["thread"]["activities"].as_array().unwrap().iter().filter_map(|step| step["payload"]["data"]["toolCallId"].as_str()) {
             // Some of what an agent does names a call and is no step.
-            if let Some(step) = super::steps::step(page.clone(), call) { steps.entry(call.to_owned()).or_insert(step.to_string()); }
+            if let Some(step) = crate::chat::steps::step(page.clone(), call) { steps.entry(call.to_owned()).or_insert(step.to_string()); }
         }
         let page = super::sync::older(page);
         all.splice(0..0, page["items"].as_array().unwrap().iter().cloned());
@@ -2235,7 +2238,7 @@ async fn read_back_while_it_grows(id: &str, lines: &[String], most: usize) {
     for item in screen.items().iter().filter(|item| item["payload"]["data"]["more"] == true) {
         let call = item["payload"]["data"]["toolCallId"].as_str().unwrap();
         let started = std::time::Instant::now();
-        let alone = super::steps::step(read(json!({ "step": call })).await, call).unwrap();
+        let alone = read(json!({ "step": call })).await;
         slowest = slowest.max(started.elapsed().as_millis());
         assert_eq!(alone.to_string(), steps[call]);
         opened += 1;

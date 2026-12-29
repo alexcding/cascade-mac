@@ -17,6 +17,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     /// Whether the Mac has more of it, before the first message here.
     enum Older { case none, more, loading }
     let older: Older, loadOlder: () -> Void
+    let steps: ChatSteps?
     /// It cannot be drawn.
     let failed: () -> Void
     @Binding var renderedRevision: String?
@@ -26,7 +27,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
-    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, steps: ChatSteps? = nil, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
         self.thread = thread
         self.snapshot = snapshot
@@ -38,6 +39,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
         self.arrived = arrived
         self.older = older
         self.loadOlder = loadOlder
+        self.steps = steps
         self.failed = failed
         self.jumps = jumps
         _renderedRevision = renderedRevision
@@ -51,6 +53,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.onRendered = { [thread] in if $0 == thread { renderedRevision = $1 } }
         controller.onFailed = failed
         controller.onLink = { openURL($0) }
+        controller.steps = steps
         controller.fontSize = $fontSize
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
@@ -93,6 +96,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// While it is covered the chat before stays, so there is no empty page behind what covers it.
     var covered = false { didSet { if oldValue, !covered, shownThread == nil || revealing { scroller.alpha = 0 } } }
     var onLink: ((URL) -> Void)?
+    /// Those of the chat shown.
+    var steps: ChatSteps?
     /// Older messages are asked for as the reader comes near the first; they are waited for over it, with a wheel that turns.
     var onOlder: (() -> Void)?
     var older = ChatRowsView.Older.none { didSet { if older != oldValue { wake() } } }
@@ -282,6 +287,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             guard let rows else { onFailed?(); return }
             waiting = (rows, thread, revision)
             give()
+            await askForSteps(of: thread)
+        }
+    }
+    /// What is in the steps that were opened comes into them once it is here.
+    private func askForSteps(of thread: String) async {
+        await steps?.ask(for: thread) { [weak self] made in
+            Task { [weak self] in
+                guard let rows = await made(), let self, shownThread == thread else { return }
+                waiting = (rows, thread, nil)
+                give()
+            }
         }
     }
     /// Another chat had the view, and the script, since.
@@ -375,6 +391,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
                 guard let thread, let rows = await ChatRows.shared.toggle(key, of: thread), let self, shownThread == thread else { return }
                 waiting = (rows, thread, nil)
                 give()
+                await askForSteps(of: thread)
             }
         case .link(let address):
             if let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? "") { onLink?(url) }

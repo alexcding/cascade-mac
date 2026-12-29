@@ -516,6 +516,7 @@ extension AppViewModel {
                 context: ChatPageContext(threadId: threadID, projectId: session.projectId, cwd: session.worktree,
                                          projectName: "", readOnly: true),
                 read: { since, part in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since, part: part) },
+                step: { try await service.sessionStep(peer: peer, session: id, step: $0) },
                 files: { _, params in try await service.completions(peer: peer, session: id, files: params["query"]?.string ?? "") }),
             showTerminal: showTerminal,
             // Only a web link is followed: a file it names is on the other Mac.

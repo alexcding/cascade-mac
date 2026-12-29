@@ -446,7 +446,8 @@ the message box is the app's over its foot (`TerminalChatPage`). `TerminalChat` 
   Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
   A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
 - **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (tool calls and thinking are kept for its last 4 MB alone,
-  `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI.
+  `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI. A tool call is a short row in it (`brief`, `chat/steps.rs`);
+  what is in one is read as it is opened (`ChatSteps`), kept in memory while it is open, and never in a file.
 
 Both, on the iPhone too, are read from their end (`ChatPart`, one for both apps): the last two of the person's messages with what came of them, further back until
 there are about two windows of text (`agents::first_ask`), so that a chat shows at once, and ten more each time

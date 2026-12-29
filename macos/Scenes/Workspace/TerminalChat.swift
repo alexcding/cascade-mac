@@ -20,6 +20,8 @@ import Observation
     @ObservationIgnored var onThread: ((String) -> Void)?
     /// The reader is near the first message there is here: those before it are wanted.
     @ObservationIgnored var onNearTop: () -> Void = {}
+    /// What is in a step comes once it is opened; without it the thread has all there is.
+    @ObservationIgnored var steps: ChatSteps?
     /// The conversation could not be read.
     @ObservationIgnored var onFail: () -> Void = {}
     /// Its name among the rows kept: this chat's alone, though the session has another after it.
@@ -111,6 +113,18 @@ import Observation
                 rows = await ChatRows.shared.toggle(key, of: chat.id)
             }
             if let rows, !chat.closed { chat.show(rows) }
+            await chat.askForSteps(opened: true)
+        }
+    }
+
+    /// What was just `opened` stays where it is as it fills. One that is read again as it ended moves no more than anything else new does.
+    private func askForSteps(opened: Bool) async {
+        await steps?.ask(for: id) { [weak self] made in
+            self?.next { chat in
+                guard let rows = await made(), !chat.closed else { return }
+                if opened { chat.transcript.hold() }
+                chat.show(rows)
+            }
         }
     }
 
@@ -130,6 +144,7 @@ import Observation
         guard !closed else { return }
         guard let rows else { return onFail() }
         show(rows)
+        await askForSteps(opened: false)
     }
 
     private func show(_ rows: ChatRows.Rows) {

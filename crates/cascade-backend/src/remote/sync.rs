@@ -3,7 +3,7 @@
 //! from one `cascade_sync::Owner` for the session: however many look, its files are looked at once.
 //!
 //! It is kept in a file for each session, `<data>/chats/<session>.loro`, so a screen that has all of it is sent nothing when the app
-//! starts again. What a person opened in a step (`steps`) is in neither.
+//! starts again. What a person opened in a step (`session_step`) is in neither.
 //!
 //! The draft is not in it yet: the app has that (`dictation`).
 use std::{
@@ -158,7 +158,7 @@ fn items(thread: &mut Value) -> Vec<Value> {
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
-    let (messages, activities) = (take("messages"), super::steps::rows(take("activities")));
+    let (messages, activities) = (take("messages"), crate::chat::steps::rows(take("activities")));
     let mut items = Vec::with_capacity(messages.len() + activities.len());
     let (mut messages, mut activities) = (messages.into_iter().rev().peekable(), activities.into_iter().rev().peekable());
     loop {
@@ -254,4 +254,20 @@ async fn look(state: &AppState, task: &str, kept: &mut Kept) -> Result<(), ApiEr
         kept.save().await;
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct AskedStep {
+    task: String,
+    /// The tool call's id, as its row has it.
+    step: String,
+}
+
+/// `GET /api/session-step`: what is in a step, `{status, data}`, for the one screen that opened it. It is read from the CLI's file, and
+/// nothing keeps it.
+pub async fn session_step(State(state): State<AppState>, Query(asked): Query<AskedStep>) -> Result<Json<Value>, ApiError> {
+    let mut query = SessionTranscript::latest(&asked.task, None);
+    query.step = Some(asked.step);
+    let step = listener::transcript(&state, &query).await?;
+    if step["data"].is_object() { Ok(Json(step)) } else { Err(ApiError::not_found("No such step")) }
 }

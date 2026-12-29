@@ -54,14 +54,25 @@ pub(crate) async fn transcript_thread_in(app: &AppState, query: TranscriptQuery,
     let Some((agent, found)) = found else {
         return json!({"revision": "", "snapshot": null});
     };
-    if query.before.is_some() || query.step.is_some() {
-        return page_of_transcript(agent, &query, found);
+    if let Some(step) = &query.step {
+        return super::steps::step(page_of_transcript(agent, &query, found), step).unwrap_or_default();
+    }
+    if query.before.is_some() {
+        return brief(&query, page_of_transcript(agent, &query, found));
     }
     if found.get("turns").is_none() {
         let revision = found["revision"].as_str().unwrap_or_default();
         return json!({ "revision": format!("{revision}:{changed}") });
     }
-    thread_of_transcript(app, agent, &query, found).await
+    brief(&query, thread_of_transcript(app, agent, &query, found).await)
+}
+
+/// With a short row for each call, for a reader that asked for no more.
+fn brief(query: &TranscriptQuery, mut answer: Value) -> Value {
+    if let Some(Value::Array(activities)) = answer.pointer_mut("/snapshot/thread/activities").filter(|_| query.brief) {
+        *activities = super::steps::rows(std::mem::take(activities));
+    }
+    answer
 }
 
 /// `{before, earlier, snapshot:{thread}}` for a page of history: what the agent asks and whether it works are not of it.
