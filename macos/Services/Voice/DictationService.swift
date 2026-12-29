@@ -26,7 +26,7 @@ import Observation
     private var consumed: [String: (id: UUID, reply: String)] = [:]
     var compose: (ComposerRequest) async throws -> ComposerReply = { _ in throw PtyError.closed }
 
-    struct ChatSend: Decodable {
+    struct ChatSend: Codable, Sendable {
         let target: InputTarget
         let text: String
         /// Sent before it, piece by piece.

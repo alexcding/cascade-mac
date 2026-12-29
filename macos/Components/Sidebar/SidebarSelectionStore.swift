@@ -59,7 +59,7 @@ struct SidebarOrder: Equatable {
     var sessions: [String] = []
     /// What is pinned, by row id (`SidebarEntry.pinKey`), in the Pinned section's own order: projects, sessions and
     /// chats together. Pinning appends and unpinning forgets, so one pinned again comes last, not where it used to be.
-    /// A paired Mac's rows are pinned on this Mac only, and stand first in that Mac's section.
+    /// A paired Mac's rows are among them, pinned on this Mac only.
     var pinned: [String] = []
     /// The headings closed with a click (Pinned, Tasks, Sessions, a paired Mac's), by heading id:
     /// each hides its rows until opened again.

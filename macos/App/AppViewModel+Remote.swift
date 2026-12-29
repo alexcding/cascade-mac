@@ -171,10 +171,12 @@ extension AppViewModel {
     /// The states with what each agent asks or last said, for the row's second line there, and when.
     private func toldStates() -> [String: RemoteSessionStatus] {
         var states = sidebarStates
+        let kinds = Dictionary(sessions.map { ($0.id, tabKinds(for: $0)) }, uniquingKeysWith: { first, _ in first })
         for id in states.keys {
             states[id]?.promptCheck = true
             states[id]?.hasTabs = sharedTabs[id] != nil
             states[id]?.tabs = sharedTabs[id]
+            states[id]?.opens = kinds[id]
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
@@ -494,7 +496,16 @@ extension AppViewModel {
         }
         let model = RemoteTerminalModel(peer: peer, session: session, macName: mac.name, terminal: terminal)
         model.browserRead = { try await service.browserFrame(peer: peer, $0) }
+        model.simulator = { task, _ in service.simulator(peer: peer, session: task) }
         model.agentState = { [weak self] in self?.remotePeers.states[peer]?[id] }
+        model.tabCommand = { [weak self] op, args in
+            guard let self else { throw CancellationError() }
+            return try await remotePeers.perform(peer: peer, RemoteCommand(op: op, task: id, args: args), wait: .seconds(20))
+        }
+        model.askFit = { [weak self] grid in
+            _ = try await self?.remotePeers.perform(peer: peer, RemoteCommand(op: "fit-terminal", task: id, args: ["cols": .number(Double(grid.cols)), "rows": .number(Double(grid.rows))]), wait: .seconds(10))
+        }
+        model.onTabError = { [weak self] in self?.remoteFailed($0) }
         model.attemptedRun = model.availableRun
         if let cli = session.cli, !cli.isEmpty {
             model.makeChat = { [weak self, weak model] in
@@ -525,7 +536,7 @@ extension AppViewModel {
     }
 
     /// A paired Mac's session's Chat mode: its conversation as that Mac's transcript has it, and a
-    /// message typed into its terminal from here. What its agent asks is answered here too, and the draft is
+    /// message given to that Mac, which types it into the CLI. What its agent asks is answered here too, and the draft is
     /// the one in that Mac's own box. Files on this Mac do not go with a message, nor is the session forked here.
     static func remoteChat(peer: String, session: WorkspaceSession, cli: String, service: any RemoteServing,
                                    away: @escaping @MainActor () -> Bool = { false },
@@ -557,6 +568,13 @@ extension AppViewModel {
             load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: nil) },
             loadNext: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: 10) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
+            hand: { text in
+                guard !before else { return false }
+                do {
+                    try await draft.send(text) { try await service.sendChat(peer: peer, .init(target: $0, text: text, files: nil, id: UUID(), was: $1)) }
+                    return true
+                } catch BackendError.operation("Not found") { return false }
+            },
             interrupt: TranscriptChatModel.interrupting { terminal },
             commands: {
                 struct Commands: Decodable { let commands: [AgentCommand] }

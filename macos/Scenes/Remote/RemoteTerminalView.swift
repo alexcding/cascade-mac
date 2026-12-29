@@ -2,7 +2,7 @@ import AppKit
 
 /// A paired Mac's session, opened here: its agent's terminal on that Mac, live, typed into from
 /// this one. The agent runs there with that Mac's CLI and sign-ins; this Mac only attaches. The
-/// terminal keeps that Mac's size, so the view shows it as large as it is there.
+/// terminal is one for both Macs, and as large as the one using it has room for (`fit`).
 @MainActor @Observable final class RemoteTerminalModel {
     let peer: String
     let sessionID: String
@@ -30,6 +30,32 @@ import AppKit
     /// The agent's state as that Mac's app last reported it.
     @ObservationIgnored var agentState: () -> RemoteSessionStatus? = { nil }
 
+    /// Asks that Mac to make the terminal this large.
+    @ObservationIgnored var askFit: ((PtyGrid) async throws -> Void)?
+    @ObservationIgnored private var fitting: Task<Void, Never>?
+    @ObservationIgnored private var fitWanted = false
+    /// Not asked before then: an older Cascade there refuses, and its terminal keeps that Mac's size.
+    @ObservationIgnored private var fitAfter = ContinuousClock.now
+
+    /// Has the terminal fill this view, once a resize here has settled. That Mac takes its size back when someone there
+    /// uses it, and the next click or key here asks again.
+    private func fit() {
+        guard !retired, askFit != nil else { return }
+        fitWanted = true
+        guard fitting == nil else { return }
+        fitting = Task { [weak self] in
+            while self?.fitWanted == true {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self else { return }
+                fitWanted = false
+                guard !retired, let askFit, .now >= fitAfter, terminal.ready, let room = terminal.roomFor, room.isUsable,
+                      room != terminal.sharedGrid else { continue }
+                do { try await askFit(room) } catch { fitAfter = .now + .seconds(30) }
+            }
+            self?.fitting = nil
+        }
+    }
+
     init(peer: String, session: WorkspaceSession, macName: String, terminal: TerminalSession) {
         self.peer = peer
         sessionID = session.id
@@ -37,10 +63,18 @@ import AppKit
         self.macName = macName
         agent = session.agent
         self.terminal = terminal
+        terminal.wantsFit = { [weak self] in self?.fit() }
     }
 
     /// Reads the session's tabs from that Mac: nil where there is none to ask.
     @ObservationIgnored var browserRead: RemoteBrowserRead?
+    /// Opens the line to that session's simulator.
+    @ObservationIgnored var simulator: RemoteLine.Open?
+    /// The picked tab is its Simulator, which sends the device's own screen (`RemoteSimulatorView`) and not its picture.
+    var showsSimulator: Bool {
+        guard simulator != nil, let tab = browser.tab else { return false }
+        return (agentState()?.tabs ?? browser.tabs).contains { $0.id == tab && $0.kind == "simulator" } || (opened?.id == tab && opened?.kind == "simulator")
+    }
     /// The tab shown and its picture, while the pane is open.
     let browser = RemoteBrowserModel()
     /// The context pane beside the terminal, with that Mac's tabs in it (`RemoteSessionPane`).
@@ -51,16 +85,115 @@ import AppKit
         showsPane = shown
     }
 
-    /// The session's tabs on that Mac: as its pictures say while it sends any, else as it last reported them.
+    /// The session's tabs on that Mac: as its pictures say while it sends any, else as it last reported them, with what
+    /// was opened and closed from here already so.
     var tabs: [RemoteBrowserFrame.Tab] {
-        if showsPane, browser.ready { return browser.tabs }
-        return agentState()?.tabs ?? browser.tabs
+        let there = toldTabs.filter { !closing.contains($0.id) }
+        guard let opened, !there.contains(where: { $0.id == opened.id }) else { return there }
+        return there + [opened]
+    }
+    private var toldTabs: [RemoteBrowserFrame.Tab] {
+        if showsPane, browser.ready, !showsSimulator { return browser.tabs }
+        guard let state = agentState() else { return browser.tabs }
+        return state.hasTabs == false ? [] : state.tabs ?? browser.tabs
+    }
+
+    /// Asks that Mac to open or close a tab, or to send one somewhere (`AppViewModel.changeRemoteTab`).
+    @ObservationIgnored var tabCommand: ((_ op: String, _ args: [String: JSONValue]) async throws -> JSONValue)?
+    @ObservationIgnored var onTabError: (String) -> Void = { _ in }
+    /// What may be opened there: nothing on a Mac too old to say, whose tabs are only looked at.
+    var tabKinds: [String] { retired || tabCommand == nil ? [] : agentState()?.opens ?? [] }
+    var canChangeTabs: Bool { !tabKinds.isEmpty }
+    /// Counts the tabs opened and closed here, which the strip slides for.
+    private(set) var tabEdits = 0
+    /// Closed here: left out of what that Mac lists until its list is without them.
+    private var closing: Set<String> = []
+    @ObservationIgnored private var askingToClose: Set<String> = []
+    /// Opened here, and not in that Mac's list yet.
+    private var opened: RemoteBrowserFrame.Tab?
+    private(set) var openingTab = false
+    /// An address is being typed for a page not opened yet.
+    private(set) var newPage = false
+    /// There is no tab there to ask for pictures of. One a session was started from has no name until it is looked at.
+    var showsNoTab: Bool { canChangeTabs && tabs.isEmpty && (!closing.isEmpty || agentState()?.hasTabs == false) }
+    /// Where the shown tab is, if it is a page: known by its tab, so that the row does not come and go with the pictures.
+    var showsAddress: Bool { canChangeTabs && (newPage || tabs.contains { $0.id == browser.tab && $0.kind == "page" }) }
+
+    func setNewPage(_ on: Bool) {
+        guard newPage != on, !on || canChangeTabs else { return }
+        newPage = on
+    }
+
+    func openTab(_ kind: String, address: String? = nil) {
+        guard canChangeTabs, !openingTab, let tabCommand else { return }
+        openingTab = true
+        var args: [String: JSONValue] = ["kind": .string(kind)]
+        if let address { args["address"] = .string(address) }
+        Task { [weak self] in
+            do {
+                let tab = try await tabCommand("open-tab", args).decode(RemoteBrowserFrame.Tab.self)
+                guard let self, !retired else { return }
+                (openingTab, newPage) = (false, false)
+                tabEdits += 1
+                closing.remove(tab.id)
+                opened = tab
+                settleTabs()
+                browser.select(tab.id)
+            } catch {
+                guard let self, !retired else { return }
+                openingTab = false
+                onTabError(error.localizedDescription)
+            }
+        }
+    }
+
+    func closeTab(_ id: String) {
+        guard canChangeTabs, let tabCommand, tabs.contains(where: { $0.id == id }) else { return }
+        closing.insert(id)
+        askingToClose.insert(id)
+        if opened?.id == id { opened = nil }
+        tabEdits += 1
+        // Its last tab takes its place, as in a strip here; asked first, so that no picture is of one that is gone.
+        let shown = browser.tab == id
+        if shown { if let next = tabs.last { browser.select(next.id) } else { browser.forgetTab() } }
+        Task { [weak self] in
+            do {
+                _ = try await tabCommand("close-tab", ["tab": .string(id)])
+                self?.askingToClose.remove(id)
+                self?.settleTabs()
+            } catch {
+                guard let self, !retired else { return }
+                askingToClose.remove(id)
+                closing.remove(id)
+                tabEdits += 1
+                if shown { browser.select(id) }
+                onTabError(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Back, forward, reload, stop, or to an address, of the page that is shown.
+    func go(_ to: String, address: String? = nil) {
+        guard canChangeTabs, let tabCommand, let tab = browser.tab else { return }
+        var args: [String: JSONValue] = ["tab": .string(tab), "to": .string(to)]
+        if let address { args["address"] = .string(address) }
+        Task { [weak self] in
+            do { _ = try await tabCommand("go-tab", args) } catch { self?.onTabError(error.localizedDescription) }
+        }
+    }
+
+    /// That Mac's list as it now is: what it says of a tab changed here is what holds from then on.
+    func settleTabs() {
+        let there = Set(toldTabs.map(\.id))
+        let left = closing.filter { there.contains($0) || askingToClose.contains($0) }
+        if left != closing { closing = left }
+        if let id = opened?.id, there.contains(id) { opened = nil }
     }
 
     /// Before the pane asks for pictures again: the tab it was on may have been closed there meanwhile, and would be
     /// refused for as long as it was asked for.
     func checkTab() {
-        guard let tab = browser.tab, let there = agentState()?.tabs, !there.contains(where: { $0.id == tab }) else { return }
+        guard let tab = browser.tab, tab != opened?.id, let there = agentState()?.tabs, !there.contains(where: { $0.id == tab }) else { return }
         browser.forgetTab()
     }
 
@@ -160,6 +293,8 @@ import AppKit
         retired = true
         showsPane = false
         browserRead = nil
+        tabCommand = nil
+        askFit = nil
         chat?.retire()
         terminal.disconnect()
     }

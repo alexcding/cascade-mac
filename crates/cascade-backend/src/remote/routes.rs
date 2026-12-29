@@ -242,6 +242,29 @@ pub async fn peer_session_input(State(state): State<AppState>, headers: HeaderMa
     forward(&state, &id, Method::POST, "/api/session-input", Some(&body)).await
 }
 
+/// How long a message is tried again for while the Mac it is for does not answer.
+const LOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A message for the session's agent there, which that Mac types (`listener::send_chat`). It has an `id`, by which it is typed
+/// once however often it is asked, so a network lost for a moment is waited out.
+pub async fn peer_session_send(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    if !body["id"].is_string() {
+        return ApiError::bad_request("a message needs an id").into_response();
+    }
+    let until = tokio::time::Instant::now() + LOST;
+    loop {
+        let answer = forward(&state, &id, Method::POST, "/api/session-input/send", Some(&body)).await;
+        // Only what never came is this Mac's own word for it.
+        if answer.status() != StatusCode::BAD_GATEWAY || tokio::time::Instant::now() >= until {
+            return answer;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 /// A command for a paired Mac's session or project (`commands`), answered at once; what its app
 /// did is told later as `session-command-done`.
 pub async fn peer_session_command(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
@@ -361,6 +384,37 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
         Ok(None) => return ApiError::not_found("No such Mac").into_response(),
         Err(error) => return ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
     };
+    offer(|app| async move {
+        let _ = super::terminal::bridge(app, peer).await;
+    })
+}
+
+#[derive(Deserialize)]
+pub struct LiveBody {
+    task: String,
+}
+
+/// `POST /api/remote/peers/{id}/live` `{task}` → `{socket}`: the peer's line for the simulator of a session there
+/// (`live`), offered on a socket as a terminal's is, or `{refused}` with the status the peer answered: it has
+/// none open, or is too old to know.
+pub async fn open_peer_live(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<LiveBody>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("task", &body.task).append_pair("show", "simulator").finish();
+    match links::line(&state, &id, &format!("{}?{query}", super::live::PATH), super::live::UPGRADE).await {
+        // Its records go through as they are: the app reads them (`RemoteLineSocket`).
+        Ok(Some((_, Ok(mut peer)))) => offer(|mut app| async move {
+            let _ = tokio::io::copy_bidirectional(&mut app, &mut peer.io).await;
+        }),
+        Ok(Some((_, Err(status)))) => Json(json!({ "refused": status.as_u16() })).into_response(),
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
+}
+
+/// `{socket}`: a socket for the app to connect to once, soon, and what then happens on it.
+fn offer<Serving: std::future::Future<Output = ()> + Send>(serve: impl FnOnce(tokio::net::UnixStream) -> Serving + Send + 'static) -> Response {
     let (path, listener) = match terminal_socket() {
         Ok(opened) => opened,
         Err(error) => return ApiError::internal(error).into_response(),
@@ -370,7 +424,7 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
         let accepted = tokio::time::timeout(TERMINAL_ACCEPT, listener.accept()).await;
         let _ = std::fs::remove_file(&socket);
         let Ok(Ok((app, _))) = accepted else { return };
-        let _ = super::terminal::bridge(app, peer).await;
+        serve(app).await;
     });
     Json(json!({ "socket": path })).into_response()
 }

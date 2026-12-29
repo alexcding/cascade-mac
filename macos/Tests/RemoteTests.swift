@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import IOKit.pwr_mgt
 import Testing
@@ -141,6 +142,7 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
             return _draft
         }
     }
+    func sendChat(peer id: String, _ chat: DictationService.ChatSend) async throws { log("send \(id) \(chat.target.task) \(chat.text)") }
     func completions(peer id: String, session: String, files: String?) async throws -> JSONValue {
         log("completions \(id) \(session) \(files ?? "-")")
         return files == nil ? ["commands": [["name": "review", "description": "Look", "hint": "", "source": "user"]]] : ["entries": [["path": "Sources/A.swift", "kind": "file"]]]
@@ -168,6 +170,7 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     func setSessionStatus(_ report: RemoteSessionReport) async throws {
         lock.withLock { reported.append(report.sessions) }
     }
+    @MainActor func simulator(peer id: String, session: String) -> RemoteLine { RemoteLine(opening: { .init(refused: 409) }) }
     func openTerminal(peer id: String) async throws -> String {
         log("terminal \(id)")
         return "/tmp/remote-\(id).sock"
@@ -448,6 +451,106 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(next.browser.tab == nil)
     model.setPaneShown(true)
     #expect(!model.showsPane, "over is over")
+}
+
+/// Its tabs are opened and closed from here where that Mac says they may be, and an older one's only looked at.
+@MainActor @Test func aPairedMacsTabsAreOpenedAndClosedFromHere() async throws {
+    let model = RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini",
+                                    terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    defer { model.retire() }
+    model.browserRead = { _ in throw CancellationError() }
+    var state = RemoteSessionStatus(live: true), asked = [String](), failed = [String](), refuses = false
+    state.hasTabs = true
+    state.tabs = [.init(id: "one", title: "One", kind: "page"), .init(id: "two", title: "Two", kind: "file")]
+    model.agentState = { state }
+    model.onTabError = { failed.append($0) }
+    model.tabCommand = { op, args in
+        asked.append("\(op) \(args["tab"]?.string ?? args["kind"]?.string ?? "") \(args["address"]?.string ?? args["to"]?.string ?? "")".trimmingCharacters(in: .whitespaces))
+        if refuses { throw BackendError.operation("unsaved") }
+        return op == "open-tab" ? ["id": "three", "title": "Terminal", "kind": "terminal"] : .null
+    }
+    func settled(_ count: Int) async throws { for _ in 0..<200 where asked.count < count || model.openingTab { try await Task.sleep(for: .milliseconds(5)) }; try await Task.sleep(for: .milliseconds(20)) }
+    model.setPaneShown(true)
+    model.browser.select("one")
+    model.closeTab("one"); model.openTab("terminal")
+    #expect(!model.canChangeTabs && asked.isEmpty && !model.showsAddress && model.tabs.count == 2, "an older Mac")
+
+    state.opens = ["changes", "page", "terminal", "later"]
+    #expect(model.newTabKinds == [.diff, .terminal, .web], "in this Mac's order, and none it does not know")
+    #expect(model.showsAddress)
+    model.go("address", address: "example.com")
+    model.openTab("terminal")
+    try await settled(2)
+    #expect(Set(asked) == ["go-tab one example.com", "open-tab terminal"])
+    #expect(model.browser.tab == "three" && model.tabs.map(\.id) == ["one", "two", "three"] && !model.showsAddress, "there before that Mac lists it")
+    model.checkTab()
+    #expect(model.browser.tab == "three")
+    state.tabs?.append(.init(id: "three", title: "Terminal", kind: "terminal"))
+    model.settleTabs()
+
+    // The one shown gives way to the last, at once, and stays gone until that Mac's list is without it.
+    model.closeTab("three")
+    #expect(model.browser.tab == "two" && model.tabs.map(\.id) == ["one", "two"])
+    try await settled(3)
+    #expect(asked.last == "close-tab three" && model.tabs.map(\.id) == ["one", "two"])
+    state.tabs?.removeLast()
+    model.settleTabs()
+
+    refuses = true
+    model.closeTab("two")
+    #expect(model.browser.tab == "one")
+    try await settled(4)
+    #expect(failed == ["unsaved"] && model.tabs.map(\.id) == ["one", "two"] && model.browser.tab == "two", "refused, it is back")
+    refuses = false
+    model.closeTab("two"); model.closeTab("one")
+    #expect(model.showsNoTab && model.browser.tab == nil, "nothing is asked for pictures of")
+    try await settled(6)
+    (state.tabs, state.hasTabs) = (nil, false)
+    model.settleTabs()
+    #expect(model.showsNoTab && model.tabs.isEmpty)
+    model.setNewPage(true)
+    #expect(model.showsAddress)
+}
+
+/// What is typed in the address row is for the tab it was begun on, and never goes with another.
+@MainActor @Test func anAddressBeingTypedDoesNotGoToAnotherTab() async throws {
+    let model = RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini",
+                                    terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    defer { model.retire() }
+    var state = RemoteSessionStatus(live: true), asked = [String]()
+    state.hasTabs = true
+    state.tabs = [.init(id: "one", title: "One", kind: "page"), .init(id: "two", title: "Two", kind: "page")]
+    state.opens = ["page"]
+    model.agentState = { state }
+    model.tabCommand = { op, args in asked.append("\(op) \(args["tab"]?.string ?? "") \(args["address"]?.string ?? "")"); return .null }
+    model.browser.select("one")
+    let row = RemoteAddressRow(model: model), window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 40), styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = row
+    defer { window.contentView = nil }
+    func type(_ text: String) throws -> NSTextView {
+        #expect(window.makeFirstResponder(row.field))
+        let editor = try #require(row.field.currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(row.field.stringValue == text)
+        return editor
+    }
+    func enter(_ editor: NSTextView) { _ = row.control(row.field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline)) }
+    var editor = try type("for-one.test")
+    model.browser.select("two")
+    try await soon { row.field.currentEditor() == nil && row.field.stringValue.isEmpty }
+    enter(editor)
+    // Nor is one for a new page, given up for the tab that was there.
+    model.setNewPage(true)
+    try await soon { row.field.currentEditor() != nil }
+    editor = try type("for-new.test")
+    model.setNewPage(false)
+    try await soon { row.field.currentEditor() == nil && row.field.stringValue.isEmpty }
+    enter(editor)
+    #expect(asked.isEmpty)
+    enter(try type("for-two.test"))
+    try await soon { !asked.isEmpty }
+    #expect(asked == ["go-tab two for-two.test"])
 }
 
 @MainActor @Test func aPairedMacsSessionsAreInItsProjectsFolders() {
@@ -955,6 +1058,43 @@ private func event(_ json: String) throws -> ServerEvent {
     there.text = ""
     #expect(draft.hear(told()))
     try await soon { input.text.isEmpty }
+}
+
+/// The box here is empty as the message goes. Told ahead of it, that Mac would take the message for one sent already.
+@MainActor @Test func aMessageToAPairedMacTakesTheDraftThereWithIt() async throws {
+    let input = SessionInput(), there = SessionInput(), service = DictationService()
+    service.resolve = { _ in there }
+    var typed: [String] = []
+    service.sendChat = { _, text, _, was in
+        try await there.sendChat(text, was: was) { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            typed.append(text)
+        }
+    }
+    let draft = RemoteDraft(input: input, key: "synced", store: TestDefaults.store("remote-draft-sent"), target: { .init(task: "s1", run: "r1", mode: .chat) },
+                            exchange: {
+                                try await Task.sleep(for: .milliseconds(20))
+                                return try await service.read($0, client: "ab")
+                            })
+    _ = draft.hear(["text": "", "n": .number(there.change)])
+    let following = Task { await draft.follow { "" } }
+    defer { following.cancel() }
+    // At once, and after the box was seen to be empty.
+    for (text, wait) in [("run the tests", 0), ("and push", 5), ("then rest", 60)] {
+        input.text = text
+        try await soon { there.text == text }
+        input.text = ""
+        try await Task.sleep(for: .milliseconds(wait))
+        let sending = Task { try await draft.send(text) { try await service.send(.init(target: $0, text: text, files: nil, id: UUID(), was: $1), client: "ab") } }
+        try await Task.sleep(for: .milliseconds(50))
+        // Written while it goes: that is the next one, and stays.
+        input.text = "next"
+        try await sending.value
+        #expect(typed.last == text)
+        try await soon { there.text == "next" }
+        #expect(input.text == "next")
+    }
+    #expect(typed == ["run the tests", "and push", "then rest"])
 }
 
 @Test func aChatOnAnotherMacTakesAnAnswerAndNothingElseThatWay() async throws {

@@ -494,8 +494,7 @@ import AppKit
         // only where the order is the person's (`SidebarListOptions`); a pinned row within Pinned, whose order always is. The pasteboard carries the row's placement id.
         private enum Drag: Equatable { case project, session, pinned }
         private func drag(for node: Node) -> Drag? {
-            // A paired Mac's stay as they were pinned.
-            if node.entry.pinned { return node.entry.remote ? nil : .pinned }
+            if node.entry.pinned { return .pinned }
             return switch node.entry.destination {
             case .project: parent.list.projectsByActivity ? nil : .project
             // One listed without its folder stays put.
@@ -642,6 +641,7 @@ import AppKit
         private func configure(_ cell: SidebarCellView, node: Node, row: Int) {
             guard let outline else { return }
             cell.onNewTask = { [weak self] id in self?.parent.onNewTask(id) }
+            cell.onNewRemoteTask = { [weak self, weak node] in if let node { self?.newRemoteTask(in: node) } }
             cell.onProjectSettings = { [weak self] id in self?.parent.onSelect(.project(id)) }
             cell.onToggleExpanded = { [weak self, weak node] in if let node { self?.reselected(node) } }
             cell.onToggleDisclosure = { [weak self, id = node.entry.id] in self?.parent.onToggleSection(id) }
@@ -738,7 +738,7 @@ import AppKit
                 }
             }
             // A paired Mac's folder, which opens nothing.
-            if node.entry.id.hasPrefix("remote-project:") {
+            if node.entry.isRemoteProject {
                 add("New Task…", action: #selector(newRemoteTask(_:)))
                 pin()
                 return menu
@@ -869,7 +869,10 @@ import AppKit
         /// A paired Mac's folder's New Task: the branch, the agent and a first message, as a sheet;
         /// the session is made there and its agent started there.
         @objc private func newRemoteTask(_ sender: NSMenuItem) {
-            guard let node = sender.representedObject as? Node, node.entry.id.hasPrefix("remote-project:") else { return }
+            if let node = sender.representedObject as? Node { newRemoteTask(in: node) }
+        }
+        private func newRemoteTask(in node: Node) {
+            guard node.entry.isRemoteProject else { return }
             let key = node.entry.id
             let alert = NSAlert()
             alert.window.setAccessibilityIdentifier("remote-new-task-dialog")
@@ -1331,6 +1334,8 @@ final class SidebarRowIcon: NSImageView {
 
 @MainActor final class SidebarCellView: NSTableCellView {
     var onNewTask: (String) -> Void = { _ in }
+    /// The same button on a paired Mac's project.
+    var onNewRemoteTask: () -> Void = {}
     /// A project row's hover gear: the project's Settings.
     var onProjectSettings: (String) -> Void = { _ in }
     /// Opens or closes the folder, as a click on it does.
@@ -1580,8 +1585,8 @@ final class SidebarRowIcon: NSImageView {
         settings.restTint = entry.filtering ? .controlAccentColor : quiet
         forkMark.contentTintColor = selected ? .labelColor : quiet
         switch entry.role {
-        // A folder's Settings and New Task show under the pointer: this Mac's folders only, a paired
-        // Mac's having nothing here to set or start. The chats' has no Settings, and starts a chat.
+        // A folder's Settings and New Task show under the pointer. A paired Mac's project has New Task alone, its
+        // settings being that Mac's; the chats' has no Settings, and starts a chat, which a paired Mac's does not.
         case .project:
             accessory.isHidden = !hovered || !entry.starts; settings.isHidden = !hovered || entry.projectID == nil; dot.isHidden = true
             // With a chevron after its name, as Tasks has, when it has something to open.
@@ -1607,8 +1612,9 @@ final class SidebarRowIcon: NSImageView {
         count.stringValue = "\(entry.badge)"
         // Only VoiceOver is told how many sessions a closed folder holds: to the eye its icon says it is closed.
         if case .project = entry.role {
-            setAccessibilityLabel(expanded != false ? entry.title : entry.id == SidebarEntry.chatsID ? "\(entry.title), \(entry.children.count)"
-                                  : String(localized: "\(entry.title), \(entry.children.count) sessions"))
+            let name = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
+            setAccessibilityLabel(expanded != false ? name : entry.id == SidebarEntry.chatsID ? "\(name), \(entry.children.count)"
+                                  : String(localized: "\(name), \(entry.children.count) sessions"))
         }
         needsLayout = true
     }
@@ -1616,7 +1622,10 @@ final class SidebarRowIcon: NSImageView {
     @objc private func accessoryPressed() {
         if entry.offersAdd { onNewProject(); return }
         if entry.id == SidebarEntry.chatsID { onNewChat(); return }
-        if let id = entry.projectID { onNewTask(id) }
+        startTask()
+    }
+    private func startTask() {
+        if let id = entry.projectID { onNewTask(id) } else if entry.isRemoteProject { onNewRemoteTask() }
     }
 
     @objc private func settingsPressed() {
@@ -1665,10 +1674,9 @@ final class SidebarRowIcon: NSImageView {
                 guard let id = self?.entry.projectID else { return false }
                 self?.onProjectSettings(id); return true
             })
-            actions.append(.init(name: String(localized: "New Task")) { [weak self] in
-                guard let id = self?.entry.projectID else { return false }
-                self?.onNewTask(id); return true
-            })
+        }
+        if isProject, entry.projectID != nil || entry.isRemoteProject {
+            actions.append(.init(name: String(localized: "New Task")) { [weak self] in self?.startTask(); return true })
         }
         if entry.offersAdd {
             actions.append(.init(name: String(localized: "New Project")) { [weak self] in self?.onNewProject(); return true })
@@ -1760,11 +1768,20 @@ final class SidebarRowIcon: NSImageView {
                                  width: size.width, height: size.height)
             titleWidth = min(titleWidth, max(0, count.frame.minX - SidebarMetrics.gap - titleX))
         }
-        if project, !chevron.isHidden {
-            // Just after the name, on its lowercase letters' middle; a long name gives way to it.
+        if project, !chevron.isHidden || !subtitle.isHidden {
+            // Just after the name, and the paired Mac's of a pinned folder, on its lowercase letters' middle; a long name gives way to it.
             let size = SidebarChevron.size, gap = SidebarChevron.gap, font = title.font ?? .systemFont(ofSize: NSFont.systemFontSize)
-            titleWidth = min(naturalTitleWidth, max(0, titleWidth - size - gap))
-            chevron.frame = NSRect(x: titleX + titleWidth + gap, y: (titleY + font.ascender - font.xHeight / 2 - size / 2).rounded(), width: size, height: size)
+            let room = max(0, titleWidth - (chevron.isHidden ? 0 : size + gap))
+            titleWidth = min(naturalTitleWidth, room)
+            var end = titleX + titleWidth
+            if !subtitle.isHidden {
+                subtitle.sizeToFit()
+                let widths = Self.titleAndSubtitle(available: room, title: naturalTitleWidth, subtitle: subtitle.frame.width.rounded(.up))
+                subtitle.frame = NSRect(x: end + Self.subtitleGap, y: (titleY + font.ascender - (subtitle.font?.ascender ?? font.ascender)).rounded(),
+                                        width: widths.subtitle, height: subtitle.frame.height)
+                if widths.subtitle > 0 { end = subtitle.frame.maxX }
+            }
+            chevron.frame = NSRect(x: end + gap, y: (titleY + font.ascender - font.xHeight / 2 - size / 2).rounded(), width: size, height: size)
         }
         title.frame = NSRect(x: titleX, y: titleY, width: titleWidth, height: titleHeight)
     }

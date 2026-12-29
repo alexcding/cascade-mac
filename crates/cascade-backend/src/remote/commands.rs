@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use crate::{error::ApiError, AppState};
 
 /// What this Mac's app does when a paired Mac asks: start a stopped session's agent (off screen),
-/// say what removing one would lose (`removal`), remove it, fork it, change its agent or that agent's model, stop its agent's turn, create one in a project, and
-/// make a project (`PROJECT_OPS`).
-pub(crate) const APP_OPS: &[&str] = &["agent-prompt", "start", "removal", "remove", "fork", "handoff", "switch-model", "interrupt", "create", "folders", "detect", "create-project"];
+/// say what removing one would lose (`removal`), remove it, fork it, change its agent or that agent's model, stop its agent's turn, open, close and move about in the tabs of its
+/// panel, create one in a project, and make a project (`PROJECT_OPS`).
+pub(crate) const APP_OPS: &[&str] = &["agent-prompt", "start", "removal", "remove", "fork", "handoff", "switch-model", "interrupt", "open-tab", "close-tab", "go-tab", "fit-terminal", "create", "folders", "detect", "create-project"];
 
 /// Of those, the ones about no session or project here yet: New Project on this Mac, which lists its
 /// folders, reads what one holds and makes the project.

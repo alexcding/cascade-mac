@@ -77,6 +77,7 @@ Read-only allowlist (phase 1):
 | `GET /api/stream` | filtered to `Tasks`, `ChatThread`, `ChatShell`, `ChatRemoved`, and `Reload` (sent when the client fell behind, so it reads again) |
 | `POST /api/chat/rpc` | filtered by method: `orchestration.getShellSnapshot`, `orchestration.getThreadDetailSnapshot`, `orchestration.getTurnDiff`, `orchestration.getFullThreadDiff`, `orchestration.getInlineVisual` (a visual the chat's agent showed), `chat.listThreads`, `chat.providerStatuses`. Every other method is `403`, so no `dispatchCommand`, `projects.readFile` or `attachments.*` |
 | `GET /api/session-asks`, `POST /api/session-answer` | what a session's agent asks, held until it changes, and the person's answer to it; the answer to a chat's own request too (`{thread, id, generation, decision or answers}`), only while it waits and only with what it offered |
+| `POST /api/session-input/send` | a message for a session's agent, which this Mac types into the CLI, once for its `id` |
 | `POST /api/session-input`, `GET /api/session-completions` | the draft in a session's message box, and the commands and files it completes |
 
 `remote_clients` (in `schema_durable.sql`): `id`, `label` (the client Mac's name),
@@ -198,6 +199,7 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
   fork, hand off and create sessions here. **Continue in…** sends `handoff` with `from` and `cli`. The host verifies
   the recorded agent and refuses a busy session or a pending question before stopping its shell. The new
   agent runs on the same Mac in the same worktree, with the handoff recap prepared there.
+  `create` takes the branch as it was typed: this Mac's backend names it for git (`local::branch_name`).
   A peer can also make a project. `folders` lists one of this Mac's folders, `detect` reads
   what one holds, and `create-project` makes it from the fields New Project asks for
   (`RemoteProjectService.fields`), never a command it would run (a worktree
@@ -210,6 +212,13 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
   again at each address Bonjour sees it at. Nothing tries it on a timer.
 - `App-Info.plist`: `NSLocalNetworkUsageDescription` and `NSBonjourServices = [_cascade._tcp]`.
   macOS asks for local network access once, on both Macs.
+
+- **A terminal's size.** One terminal, one grid, two windows: it has the grid of the Mac using it. The other Mac asks for
+  its own (`fit-terminal` with `cols` and `rows`, 20–500 by 5–300) when it attaches, its window is resized, or it is clicked, typed or scrolled
+  in there; never while it already has it. The Mac it runs on takes its own back when someone there opens the session, uses its terminal, or brings
+  Cascade forward with it on screen. Until then its window shows the other's grid, with room left over or cut short. A Mac too old to
+  know the command refuses it, and its terminals keep its own size.
+- **Its context pane** can be worked from here: `open-tab`, `close-tab` and `go-tab` ([07-browser.md](07-browser.md)).
 
 ## Plan
 

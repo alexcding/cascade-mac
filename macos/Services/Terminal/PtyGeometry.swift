@@ -1,5 +1,13 @@
 import Foundation
 
+/// How large a terminal is, in cells.
+struct PtyGrid: Equatable, Sendable {
+    let cols: UInt16
+    let rows: UInt16
+    /// What a paired Mac may ask for: neither a sliver, which a window passing through one leaves, nor past what any screen has.
+    var isUsable: Bool { (20...500).contains(cols) && (5...300).contains(rows) }
+}
+
 struct PtyGeometry: Codable, Sendable, Equatable {
     let cols: UInt16
     let rows: UInt16

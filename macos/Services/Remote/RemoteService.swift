@@ -122,6 +122,8 @@ protocol RemoteServing: Sendable {
     func answer(peer id: String, _ answer: RemoteReply) async throws
     /// The draft in the session's message box there, read or edited, and what it is then.
     func sessionInput(peer id: String, _ request: InputRequest) async throws -> String
+    /// A message for the session's agent there, which that Mac types, once for its `id`.
+    func sendChat(peer id: String, _ chat: DictationService.ChatSend) async throws
     /// `{commands}` for the session's agent there, or with `files` the files there that match, `{entries}`.
     func completions(peer id: String, session: String, files: String?) async throws -> JSONValue
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
@@ -136,6 +138,8 @@ protocol RemoteServing: Sendable {
     /// Opens a connection to the paired Mac's session terminals and answers the local socket the
     /// app's terminal client connects to, once, as to its own daemon (`TerminalSession.remote`).
     func openTerminal(peer id: String) async throws -> String
+    /// The simulator a session there has open, as it moves, and touched from here.
+    @MainActor func simulator(peer id: String, session: String) -> RemoteLine
     /// Tells the backend where this app's terminal daemon listens, for paired Macs' terminals.
     func setTerminalDaemon(socket: String) async throws
     /// The paired Mac's chat engine, through this Mac's backend; the other Mac answers only reads.
@@ -244,6 +248,10 @@ struct APIRemoteService: RemoteServing {
         let draft: Draft = try await api.request(Routes.remotePeerSessionInput(id), method: "POST", body: request, timeout: 20)
         return draft.text
     }
+    func sendChat(peer id: String, _ chat: DictationService.ChatSend) async throws {
+        // Asked again for half a minute by the backend while that Mac does not answer.
+        let _: Bool = try await api.request(Routes.remotePeerSessionSend(id), method: "POST", body: chat, timeout: 60)
+    }
     func completions(peer id: String, session: String, files: String?) async throws -> JSONValue {
         var query = ["task": session]
         if let files { query["files"] = files }
@@ -275,6 +283,11 @@ struct APIRemoteService: RemoteServing {
         struct Opened: Decodable, Sendable { let socket: String }
         let opened: Opened = try await api.request(Routes.remotePeerTerminal(id), method: "POST", body: Empty(), timeout: 30)
         return opened.socket
+    }
+    @MainActor func simulator(peer id: String, session: String) -> RemoteLine {
+        RemoteLine(opening: { [api] in
+            try await api.request(Routes.remotePeerLive(id), method: "POST", body: ["task": session], timeout: 30)
+        })
     }
     func setTerminalDaemon(socket: String) async throws {
         let _: OK = try await api.request(Routes.REMOTE_TERMINAL_DAEMON, method: "POST", body: ["socket": socket])
@@ -350,10 +363,13 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var hasTabs: Bool?
     /// Those tabs, in the panel's order; empty when they have no name yet.
     var tabs: [RemoteBrowserFrame.Tab]?
+    /// What a paired Mac may open there as a tab (`AppViewModel.tabKinds`): `page`, or a tool's name. Absent from an
+    /// older Mac, whose tabs are only looked at.
+    var opens: [String]?
     var workingSince: Date? { since.map { Date(timeIntervalSince1970: $0) } }
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs, opens }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

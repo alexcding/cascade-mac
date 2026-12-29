@@ -4,8 +4,9 @@
 //! connection speaks the terminal daemon's own protocol (newline-delimited JSON, `cascade-ptyd`),
 //! relayed to the daemon the app runs through a filter:
 //!
-//! - Only `OPS` pass. Creating, killing, resizing and recolouring a terminal are this Mac's own;
-//!   a paired Mac watches and types into a terminal at the size this Mac gives it.
+//! - Only `OPS` pass. Creating, killing, resizing and recolouring a terminal are this Mac's own.
+//!   A paired Mac that uses one asks this Mac's app for the size it has room for (`fit-terminal`,
+//!   `commands.rs`), and the app takes its own back when someone here uses it.
 //! - `hello` is narrowed to the terminals the connection attached to (`eventScope: attached`), so
 //!   it hears no other terminal's output.
 //! - A paired Mac never holds a terminal up (`backpressure: false`, and no `flow`): one that falls

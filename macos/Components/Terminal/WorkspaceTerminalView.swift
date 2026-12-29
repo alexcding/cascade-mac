@@ -21,6 +21,15 @@ final class TerminalStream: @unchecked Sendable {
     weak var attachedPlatformView: WorkspaceTerminalView?
     weak var pipe: TerminalPipe?
     var style = TerminalStyle() { didSet { attachedPlatformView?.applyStyle() } }
+    /// The grid a paired Mac that uses this terminal has room for, in place of this view's own (`TerminalSession.fit`).
+    var fitted: (cols: UInt16, rows: UInt16)? { didSet { attachedPlatformView?.refresh() } }
+    /// The view was opened, clicked or typed in, or measured anew.
+    var onUse: () -> Void = {}
+    /// Someone at this Mac uses the terminal: it is as large as they have it again.
+    fileprivate func use() {
+        if fitted != nil { fitted = nil }
+        onUse()
+    }
     var isSurfaceVisible = true { didSet { attachedPlatformView?.setSurfaceVisible(isSurfaceVisible) } }
     /// A session just gone to asks before its page is in the window: the keyboard is given once it is, unless that
     /// takes so long that the person has gone on to something else.
@@ -79,6 +88,7 @@ final class TerminalStream: @unchecked Sendable {
         super.init(frame: frame)
         wantsLayer = true
         registerForDraggedTypes(TerminalDrop.types)
+        NotificationCenter.default.addObserver(self, selector: #selector(cameToFront), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -97,8 +107,12 @@ final class TerminalStream: @unchecked Sendable {
         return ok
     }
     func acquireProgrammaticFocus() -> Bool { !refusesFocus() && window?.makeFirstResponder(self) == true }
+    @objc private func cameToFront() {
+        if window?.isVisible == true, !isHiddenOrHasHiddenAncestor { state?.use() }
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { state?.use() }
         refresh(); schedule(); visibilityChanged()
         // After the page is mounted, and the one before it is gone.
         if window != nil, state?.takeFocusWanted() == true { DispatchQueue.main.async { [weak self] in self?.state?.requestFocus() } }
@@ -135,14 +149,15 @@ final class TerminalStream: @unchecked Sendable {
                   window?.firstResponder === self, &w, &h)
         guard w > 0, h > 0 else { return }
         cell = NSSize(width: CGFloat(w), height: CGFloat(h))
-        let next = PtyGeometry(cols: UInt16(clamping: max(1, Int((bounds.width - 2 * gridInset) / cell.width))),
-                               rows: UInt16(clamping: max(1, Int((bounds.height - 2 * gridInset) / cell.height))),
+        let next = PtyGeometry(cols: state.fitted?.cols ?? UInt16(clamping: max(1, Int((bounds.width - 2 * gridInset) / cell.width))),
+                               rows: state.fitted?.rows ?? UInt16(clamping: max(1, Int((bounds.height - 2 * gridInset) / cell.height))),
                                cellWidthPixels: UInt32((cell.width * scale).rounded()),
                                cellHeightPixels: UInt32((cell.height * scale).rounded()))
         if grid != next {
             grid = next
             if let pipe = state.pipe { pipe.resize(next) }
             else { stream?.resize(next.cols, next.rows, width: next.cellWidthPixels, height: next.cellHeightPixels) }
+            state.onUse()
         }
     }
     func applyStyle() {
@@ -403,6 +418,7 @@ final class TerminalStream: @unchecked Sendable {
     }
     override func keyDown(with event: NSEvent) {
         guard let host, !refusesFocus() else { return }
+        state?.use()
         if !hasMarkedText(), let binding = state?.style.binding(for: event) {
             sendBytes(binding)
             return
@@ -522,6 +538,7 @@ final class TerminalStream: @unchecked Sendable {
     }
     override func mouseDown(with event: NSEvent) {
         _ = acquireProgrammaticFocus()
+        state?.use()
         linkClick = nil
         mouse(event, 1)
         selecting = linkClick == nil
@@ -541,6 +558,7 @@ final class TerminalStream: @unchecked Sendable {
     }
     override func scrollWheel(with event: NSEvent) {
         guard let host, event.scrollingDeltaY != 0 else { return }
+        state?.use()
         let amount = event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? cell.height : 1)
         if isMouseCaptured && !event.modifierFlags.contains(.shift) {
             let metalScale = window?.backingScaleFactor ?? 2

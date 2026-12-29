@@ -90,10 +90,8 @@ private let homeProject = Project(id: "home", name: "Home", repo: "o/r", color: 
     #expect(model.canStart && model.hint == nil, "Shell with nothing typed starts on a fresh branch")
     model.text = "feature/new thing"
     await model.submit()
-    #expect(await operations.drafts.last.map { ($0.branch, $0.createBranch, $0.agent) } ?? ("", false, .claude) == ("feature/new-thing", true, .shell))
-    model.text = "bad..name"
-    await model.submit()
-    #expect(model.hint?.isError == true && created().count == 2)
+    #expect(await operations.drafts.last.map { ($0.branch, $0.createBranch, $0.agent) } ?? ("", false, .claude) == ("feature/new thing", true, .shell),
+            "as typed: the backend names the branch")
 }
 
 @MainActor @Test func existingBranchWorksOnTheChosenBranchWithTheTaskAsItsPrompt() async throws {

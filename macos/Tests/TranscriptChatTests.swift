@@ -52,7 +52,7 @@ import Testing
     }
 
     /// Held strongly by what it builds: a send can finish after the test that started it.
-    func model(remoteDriver: (any AgentDriver)? = nil) -> TranscriptChatModel {
+    func model(remoteDriver: (any AgentDriver)? = nil, hand: ((String) async throws -> Bool)? = nil) -> TranscriptChatModel {
         TranscriptChatModel(
             agentName: "Claude",
             load: { _ in
@@ -69,6 +69,7 @@ import Testing
                 self.entered.append(text)
                 self.submitted.append(submit)
             },
+            hand: hand,
             interrupt: { self.interrupts += 1 },
             commands: { self.commands },
             menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
@@ -831,6 +832,33 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     fixture.watcher?.show(asked)
     try await chat.decide(asked, "accept")
     #expect(fixture.answers.last! == ("p6", "allow") && fixture.terminalShown == 1 && chat.permission == nil)
+}
+
+/// Claude suggests something in grey at an empty prompt, which reads here as a draft. The Mac it is on knows better, and types the message.
+@MainActor @Test func aPairedMacsMessageIsTypedByThatMacWhateverItsPromptLooksLikeHere() async {
+    let rule = String(repeating: "─", count: 60), fixture = ChatFixture()
+    fixture.screen = ["", rule, "❯ now run the tests", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    var handed: [String] = [], refused = false
+    let chat = fixture.model(remoteDriver: ClaudeDriver()) { text in
+        if refused { throw BackendError.operation("Claude is asking something in the terminal.") }
+        handed.append(text)
+        return true
+    }
+    defer { chat.retire() }
+    await chat.send("one")
+    #expect(handed == ["one"] && fixture.typed.isEmpty && chat.error == nil && chat.returned == nil)
+    // What that Mac says against it is told, with the message back in the box.
+    refused = true
+    await chat.send("two")
+    #expect(handed == ["one"] && fixture.typed.isEmpty)
+    #expect(chat.returned?.text == "two" && chat.error == "Claude is asking something in the terminal.")
+
+    // One with an older Cascade takes none: it is typed from here, and only at a prompt that looks empty.
+    let older = fixture.model(remoteDriver: ClaudeDriver()) { _ in false }
+    defer { older.retire() }
+    fixture.screen = ["", rule, "❯ ", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    await older.send("three")
+    #expect(fixture.entered == ["three"] && older.error == nil)
 }
 
 @MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {

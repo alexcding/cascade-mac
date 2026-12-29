@@ -362,29 +362,37 @@ pub async fn forward(
 }
 
 /// Opens a terminal connection to the peer (`terminal`), at the first of its addresses that
-/// answers; None for a peer not paired. A `401` marks the peer revoked, another certificate marks
-/// it changed, as for `forward`.
+/// answers; None for a peer not paired.
 pub async fn terminal(state: &AppState, id: &str) -> Result<Option<client::Upgraded>> {
+    match line(state, id, "/api/terminal", super::terminal::UPGRADE).await? {
+        None => Ok(None),
+        Some((_, Ok(upgraded))) => Ok(Some(upgraded)),
+        // An older Cascade there has no terminals to give (`404`), or it has none free.
+        Some((name, Err(status))) => {
+            super::log(state, "error", "peer_terminal_refused", json!({ "peer": super::short(id), "name": name, "status": status.as_u16() }));
+            anyhow::bail!(match status {
+                StatusCode::NOT_FOUND => format!("{name} runs a Cascade without remote terminals; update it"),
+                StatusCode::SERVICE_UNAVAILABLE => format!("{name} cannot open its terminals now"),
+                other => format!("{name} refused the terminal ({other})"),
+            });
+        }
+    }
+}
+
+/// Opens `path` on the peer as a line of `protocol`, with the peer's name, or the status it refused with. A `401`
+/// marks the peer revoked, another certificate marks it changed, as for `forward`.
+pub async fn line(state: &AppState, id: &str, path: &str, protocol: &str) -> Result<Option<(String, std::result::Result<client::Upgraded, StatusCode>)>> {
     let Some((peer, token)) = peer(state, id).await? else { return Ok(None) };
-    let opened = async { client::upgraded(dial(&peer.id, &token, &peer.addresses).await?.1, "/api/terminal", super::terminal::UPGRADE, &token).await };
+    let opened = async { client::upgraded(dial(&peer.id, &token, &peer.addresses).await?.1, path, protocol, &token).await };
     let failure = match opened.await {
-        Ok(Ok(upgraded)) => return Ok(Some(upgraded)),
         Ok(Err(StatusCode::UNAUTHORIZED)) => {
             set_reach(state, id, None, Reach::Revoked);
             anyhow::bail!("{} removed this Mac; pair it again", peer.name);
         }
-        // An older Cascade there has no terminals to give (`404`), or it has none free.
-        Ok(Err(status)) => {
-            super::log(state, "error", "peer_terminal_refused", json!({ "peer": super::short(id), "name": peer.name, "status": status.as_u16() }));
-            anyhow::bail!(match status {
-                StatusCode::NOT_FOUND => format!("{} runs a Cascade without remote terminals; update it", peer.name),
-                StatusCode::SERVICE_UNAVAILABLE => format!("{} cannot open its terminals now", peer.name),
-                other => format!("{} refused the terminal ({other})", peer.name),
-            });
-        }
+        Ok(answered) => return Ok(Some((peer.name, answered))),
         Err(error) => error,
     };
-    super::log(state, "error", "peer_terminal_failed", json!({ "peer": super::short(id), "name": peer.name, "error": format!("{failure:#}") }));
+    super::log(state, "error", "peer_line_failed", json!({ "peer": super::short(id), "name": peer.name, "protocol": protocol, "error": format!("{failure:#}") }));
     if failure.is::<client::CertificateChanged>() {
         set_reach(state, id, None, Reach::Changed);
     }

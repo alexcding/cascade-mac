@@ -200,6 +200,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   build title turns a spinner for. Creating a session selects it, so a new one is warmed too. The module is IDE-neutral: each IDE contributes a `Plan` from
   its own module, and an IDE with no plan reports `ready`. It is background and non-fatal — a
   failed warm-up never blocks a session.
+- **A new branch's name is made where the session is** (`local::branch_name`, called by `sessions::create`): words typed on this
+  Mac, a paired one or an iPhone go as they are, and the Mac that makes the worktree puts hyphens for what git refuses. No client does it.
 - **Worktree creation never touches the network.** It adds from what the checkout has and
   only fetches when adopting a branch that is not local yet — a fetch on the create path
   cannot succeed and once froze New Session for a minute. The one opt-in exception is
@@ -280,7 +282,7 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **Pinned stands over Tasks, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
   and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Tasks is sorted by, and never
   filtered out. A pinned row is listed nowhere else; a pinned project takes its sessions with it, but for those pinned themselves. A pin is
-  the window's, kept with the order: the backend is not told, and a paired Mac's rows are pinned here alone, first in its section.
+  the window's, kept with the order: the backend is not told. A paired Mac's rows are pinned here alone, in the same section and order, with the Mac's name after theirs, and are there while it is.
 - **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
   loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
   does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
@@ -327,7 +329,7 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   Codex's waits five minutes, and a prompt nothing on the Mac shows (`unshown`) stays only while a phone reads that conversation. A chat's
   own requests, ACP's among them, go the same way, read by both apps in `ChatRequest` and taken by `chat::answer_from_afar`: the one
   thing a paired device may tell a chat. Another Mac shows and answers the same (`RemoteAsks`, told with the conversation; `RemoteChatAnswers`),
-  and its message box has the session's own draft (`RemoteDraft`) and completes that Mac's commands and files. A prompt
+  its message goes to the Mac that runs the CLI, which types it (`session-send`), and its message box has the session's own draft (`RemoteDraft`) and completes that Mac's commands and files. A prompt
   no hook tells of is read from the terminal's screen where the CLI's adapter can (`AgentDriver.screenPrompt`, `ScreenAsks`): offered in the same list (`/api/agent/permission/screen`), a yes for this once or a no,
   and pressed in the terminal only with the same prompt seen there still and its marker on the yes. Any other shows as a note to answer on the Mac.
 - **A session's draft is one value, and the last change wins** (`DraftSync`, `SessionInput`; `docs/CHAT-SYNC.md`): the Mac that owns the session holds it, and every chat box and the CLI's own text field show it.
@@ -342,9 +344,16 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
-- **A paired Mac's session has the pane column too** (`RemoteSessionPane`, `AppCoordinator.shownRemoteSession`): its tabs in the strip, picked
-  here and opened or closed there, and the picked one's pictures under it, mounted only while the pane is open. A pinch or a drag on a tab,
+- **A paired Mac's session has the pane column too** (`RemoteSessionPane`, `AppCoordinator.shownRemoteSession`): its tabs in the strip, a "+" after them, picked,
+  opened and closed here (`open-tab`, `close-tab`, `go-tab`; `AppViewModel.changeRemoteTab` there, offered where its state says what it `opens`),
+  and the picked one's pictures under it, mounted only while the pane is open. A click gives the picture the keyboard: what is typed goes with the next
+  picture asked for (`RemoteStroke`), to a web page or a terminal alone and only where its pictures say `types`, and is given to that view itself,
+  never to the event queue. It is never sent twice. A chat, a file and a diff are only looked at. The
+  Simulator's tab is the device's own video on the line a phone has (`RemoteSimulatorView`, `SimulatorModel` for both apps), touched with the mouse. A pinch or a drag on a tab,
   here or on the phone, is done to the page on its own Mac (`BrowserViewport`, `Input.zoom`), sent only where its pictures say `zooms`.
+- **A session's terminal is as large as the Mac using it has room for** (`TerminalSession.fit`): another Mac asks for its own grid (`fit-terminal`,
+  `RemoteTerminalModel.fit`) when it attaches, is resized, or is clicked or typed in, and the Mac it runs on takes its size back when someone opens, clicks
+  or types in it there, or brings the app forward with it on screen. A refusal is an older Cascade's: its terminal keeps that Mac's size. A phone asks for no size.
 - **What a paired phone watches is pushed to it, and held to what it has shown** (`remote/live.rs`, `flow.rs`; `docs/remote/07-browser.md`):
   a tab's pictures or the simulator's own video. Late pictures are never sent: skip before the encoder, never after it.
 - **Paired devices talk over QUIC where it passes, on the same port as TCP** (`remote/quic.rs`; `docs/remote/09-realtime.md`): TCP first, QUIC behind it,

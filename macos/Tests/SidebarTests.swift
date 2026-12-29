@@ -265,17 +265,27 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(ids() == plain, "with nothing pinned there is no heading")
 }
 
-/// A paired Mac's rows are pinned at the top of its own section, and go with the Mac.
-@Test func aPairedMacsRowsArePinnedInItsSection() {
+/// A paired Mac's rows are pinned with this Mac's, in the one order, say which Mac they are on, and go with it.
+@Test func aPairedMacsRowsArePinnedWithThisMacs() {
     let section = SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Studio", reach: .online),
                                        sessions: [workspaceSession("a", created: "2026-01", project: "r1"), workspaceSession("b", created: "2026-02", project: "r2")],
                                        projects: [RemoteProject(id: "r1", name: "One"), RemoteProject(id: "r2", name: "Two")])
     var order = SidebarOrder()
-    order.pinned = ["remote-project:ab:r2", "remote-session:ab:a", "session:here"]
-    let rows = SidebarEntry.make(projects: [], sessions: [], order: order, remote: [section]).drop { $0.remotePeer != "ab" }.dropFirst()
-    let all = rows.flatMap(\.descendants).map(\.id)
-    #expect(rows.prefix(2).map(\.id) == ["remote-project:ab:r2", "remote-session:ab:a"])
-    #expect(Set(all).count == all.count)
+    order.pinned = ["remote-project:ab:r2", "session:here", "remote-session:ab:a"]
+    func rows(_ reach: RemotePeer.Reach = .online) -> [SidebarEntry] {
+        var section = section
+        if reach != .online { section = SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Studio", reach: reach), sessions: section.sessions, projects: section.projects) }
+        return Array(SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("here", created: "2026-01")], order: order, remote: [section]).dropFirst(3))
+    }
+    #expect(rows().flatMap(\.descendants).map(\.id) == ["label:pinned", "remote-project:ab:r2", "remote-session:ab:b", "session:here", "remote-session:ab:a",
+                                                        "label:projects", "project:p1", "label:remote:ab", "remote-project:ab:r1"])
+    #expect(rows()[1...3].map(\.subtitle) == ["Studio", sidebarProject.name, "One · Studio"] && rows()[1...3].allSatisfy(\.pinned))
+    order.movePinned("remote-session:ab:a", before: "session:here")
+    #expect(rows()[1...3].map(\.id) == ["remote-project:ab:r2", "remote-session:ab:a", "session:here"])
+    // Its section closed, they are still there; the Mac away, they are not, and keep their places.
+    order.hiddenSections = ["label:remote:ab"]
+    #expect(rows().prefix(4).map(\.id) == ["label:pinned", "remote-project:ab:r2", "remote-session:ab:a", "session:here"])
+    #expect(rows(.offline).map(\.id) == ["label:pinned", "session:here", "label:projects", "project:p1"])
     #expect(order.pruned(paired: ["ab"]) { _ in nil }.pinned == order.pinned)
     #expect(order.pruned(paired: []) { _ in nil }.pinned == ["session:here"])
 }
@@ -1577,6 +1587,34 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(!AppViewModel.inventoryLists(.session("gone"), projects: projects, sessions: sessions))
     #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
+}
+
+/// Under the pointer a paired Mac's project has New Task, as this Mac's has, but no Settings; its chats' folder has neither.
+@MainActor @Test func aPairedMacsProjectHasNewTaskUnderThePointer() throws {
+    func cell(_ entry: SidebarEntry) -> SidebarCellView {
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+        cell.configure(entry)
+        cell.setExpanded(true)
+        return cell
+    }
+    func buttons(_ cell: SidebarCellView) -> [SidebarAccessoryButton] {
+        cell.layoutSubtreeIfNeeded()
+        return cell.subviews.compactMap { $0 as? SidebarAccessoryButton }.filter { !$0.isHidden }
+    }
+    let here = cell(.init(id: "project:p", title: "Same", symbol: ProjectDraft.defaultIcon, destination: .project("p"), role: .project))
+    let there = cell(.init(id: "remote-project:ab:p", title: "Same", symbol: ProjectDraft.defaultIcon, role: .project))
+    let chats = cell(.init(id: "remote-chats:ab", title: "Chats", symbol: "chat", role: .project))
+    #expect(buttons(there).isEmpty)
+    for each in [here, there, chats] { each.hovered = true }
+    let add = try #require(buttons(there).first)
+    #expect(buttons(there).count == 1 && buttons(here).count == 2 && buttons(chats).isEmpty)
+    #expect(buttons(here).contains { $0.frame == add.frame && $0.toolTip == add.toolTip })
+    var asked = 0
+    there.onNewRemoteTask = { asked += 1 }
+    there.onNewTask = { _ in Issue.record("not this Mac's") }
+    add.performClick(nil)
+    let action = try #require(there.accessibilityCustomActions()?.first { $0.name == add.toolTip })
+    #expect(action.handler?() == true && asked == 2)
 }
 
 /// A paired Mac's folders, sessions and chats are drawn as this Mac's are: the same sizes, places and colours.

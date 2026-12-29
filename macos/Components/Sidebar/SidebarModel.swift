@@ -118,8 +118,10 @@ struct SidebarEntry: Equatable {
     var remote: Bool { id.hasPrefix("remote-") }
     /// A folder, a project's or the chats', which a click opens and closes.
     var folds: Bool { role == .project }
-    /// A folder with a button that starts something in it: a paired Mac's has none here.
-    var starts: Bool { projectID != nil || id == Self.chatsID }
+    /// A paired Mac's project folder: its New Task makes one there.
+    var isRemoteProject: Bool { id.hasPrefix("remote-project:") }
+    /// A folder with a button that starts something in it: a project's, this Mac's or a paired one's, and this Mac's chats'.
+    var starts: Bool { projectID != nil || isRemoteProject || id == Self.chatsID }
     /// A session's or a chat's row, this Mac's or a paired one's.
     var isThread: Bool {
         switch role { case .session, .chat: true; default: false }
@@ -144,7 +146,8 @@ struct SidebarEntry: Equatable {
     var forked = false
     /// Agent recorded by the paired Mac, independent of what is currently running in its shell.
     var remoteAgentCLI: String?
-    /// Secondary text after the title: a session's project, where sessions are not listed by project.
+    /// Secondary text after the title: a session's project, where sessions are not listed by project, and the paired
+    /// Mac a pinned row is on.
     var subtitle = ""
     /// A heading that opens and closes what is under it: whether it is open. Nil for every other row.
     var disclosure: Bool?
@@ -152,7 +155,7 @@ struct SidebarEntry: Equatable {
     var badge = 0
     /// A session's or chat's row of two lines: its name, and what it is at (`SidebarPreview`).
     var twoLines = false
-    /// Listed first, in Pinned or at the top of its paired Mac's section, rather than among the others.
+    /// Listed in Pinned, rather than among the others.
     var pinned = false
     /// Tasks' or a paired Mac's heading while its list leaves some out (`SidebarListOptions.filters`).
     var filtering = false
@@ -166,7 +169,7 @@ struct SidebarEntry: Equatable {
     var sessionKey: String? { sessionID ?? (id.hasPrefix("remote-session:") ? id : nil) }
     /// What Pin and Unpin name the row by, a project's, a session's or a chat's, this Mac's or a paired one's; nil for
     /// one that cannot be pinned.
-    var pinKey: String? { isThread || projectID != nil || id.hasPrefix("remote-project:") ? id : nil }
+    var pinKey: String? { isThread || projectID != nil || isRemoteProject ? id : nil }
     var chatID: String? { if case .chat(let id) = destination { id } else { nil } }
 
     /// Dashboard, Pull Requests and Automation, then what is pinned under a heading of its own while anything is
@@ -183,7 +186,8 @@ struct SidebarEntry: Equatable {
     /// First has each; `kept`, the row selected, is listed whatever the filters say.
     ///
     /// Each paired Mac follows in a section of its own, headed by its name, of the same rows (`remoteRows`),
-    /// listed as Tasks is but for which of its projects are (`order.list(on:)`).
+    /// listed as Tasks is but for which of its projects are (`order.list(on:)`), and without those pinned, which
+    /// stand in Pinned with this Mac's.
     /// Only while the Mac is there: offline, still connecting or no longer paired, it has nothing to
     /// open, and lists nothing; Settings → Remote says which.
     static func make(projects: [Project], sessions: [WorkspaceSession],
@@ -233,7 +237,21 @@ struct SidebarEntry: Equatable {
             Folder(id: project.id, name: project.name, row: folder("project:\(project.id)", project.name, symbol: project.symbol, detail: project.workspace,
                                                                    destination: .project(project.id), []))
         }
-        let pinned = pinnedRows(order.pinned, from: &folders, sessions: &every, chats: &talks, by: list, since: since, kept: kept)
+        var pinned = pinnedRows(order.pinned, from: &folders, sessions: &every, chats: &talks, by: list, since: since, kept: kept)
+        var there: [(section: SidebarRemoteSection, rows: RemoteParts)] = []
+        for section in remote where section.peer.reach == .online {
+            var rows = remoteParts(section, list: list, places: places, now: now)
+            pinned += pinnedRows(order.pinned, from: &rows.folders, sessions: &rows.sessions, chats: &rows.chats, by: list, since: since, kept: kept)
+                .map { row in
+                    var row = row
+                    row.subtitle = row.subtitle.isEmpty ? section.peer.name : "\(row.subtitle) · \(section.peer.name)"
+                    return row
+                }
+            there.append((section, rows))
+        }
+        // One order for them all, whichever Mac each is on.
+        let place = Dictionary(order.pinned.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        pinned.sort { place[$0.id] ?? .max < place[$1.id] ?? .max }
         if !pinned.isEmpty {
             result.append(label(pinnedID, String(localized: "Pinned")))
             if open(pinnedID) { result += pinned }
@@ -252,12 +270,12 @@ struct SidebarEntry: Equatable {
             result.append(label("label:sessions", String(localized: "Sessions")))
             if open("label:sessions") { result += sorted(orphans, by: list.sort) }
         }
-        for section in remote where section.peer.reach == .online {
+        for (section, rows) in there {
             let list = order.list(on: section.peer.id)
             var heading = label(remotePrefix + section.peer.id, section.peer.name)
             heading.filtering = list.filters
             result.append(heading)
-            if open(heading.id) { result += remoteRows(section, list: list, pinned: order.pinned, places: places, kept: kept, now: now) }
+            if open(heading.id) { result += remoteRows(section, rows, list: list, kept: kept, now: now) }
         }
         return result
     }
@@ -396,11 +414,23 @@ struct SidebarEntry: Equatable {
         folder(id, String(localized: "Chats"), symbol: "chat", chats)
     }
 
-    /// A paired Mac's rows, as this Mac's are: what is pinned on this Mac, then a folder for each project there, sessions of no project it
-    /// listed, then its chats in theirs, listed as `list` says. No row names a path of this Mac's, so none
-    /// offers Finder; a session opens its terminal there, and a chat opens read-only.
-    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(), pinned: [String] = [], places: SidebarPlaces = .init(),
+    /// A paired Mac's rows, as this Mac's are: a folder for each project there, sessions of no project it
+    /// listed, then its chats in theirs, listed as `list` says.
+    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(), places: SidebarPlaces = .init(),
                            kept: SidebarDestination? = nil, now: Date = Date()) -> [Self] {
+        remoteRows(section, remoteParts(section, list: list, places: places, now: now), list: list, kept: kept, now: now)
+    }
+    private static func remoteRows(_ section: SidebarRemoteSection, _ rows: RemoteParts, list: SidebarListOptions,
+                                   kept: SidebarDestination?, now: Date) -> [Self] {
+        listing(rows.folders, sessions: rows.sessions, chats: rows.chats, chatsID: "remote-chats:\(section.peer.id)", by: list,
+                since: list.since(now), kept: kept, strays: true, made: section.made)
+    }
+
+    /// What a paired Mac's rows are made of, those pinned still among them.
+    private struct RemoteParts { var folders: [Folder], sessions: [Row], chats: [Row] }
+    /// No row names a path of this Mac's, so none offers Finder; a session opens its terminal there, and a chat
+    /// opens read-only.
+    private static func remoteParts(_ section: SidebarRemoteSection, list: SidebarListOptions, places: SidebarPlaces, now: Date) -> RemoteParts {
         let peer = section.peer
         func row(_ session: WorkspaceSession) -> Row {
             let told = section.states.map { $0[session.id] ?? RemoteSessionStatus() }
@@ -423,15 +453,11 @@ struct SidebarEntry: Equatable {
             return Row(entry, project: chatsID, cli: chat.cli, state: SidebarChatStatus(chat).session, since: chat.workingSince,
                        last: chat.lastTurnAt, created: chat.createdAt, places: places, now: now)
         }
-        var folders = section.projects.map { project in
+        let folders = section.projects.map { project in
             Folder(id: project.id, name: project.name,
                    row: folder("remote-project:\(peer.id):\(project.id)", project.name, symbol: Project.symbol(for: project.icon), []))
         }
-        var sessions = section.sessions.map { row($0) }, chats = section.chats.map { row($0) }
-        let since = list.since(now)
-        let first = pinnedRows(pinned, from: &folders, sessions: &sessions, chats: &chats, by: list, since: since, kept: kept)
-        return first + listing(folders, sessions: sessions, chats: chats,
-                       chatsID: "remote-chats:\(peer.id)", by: list, since: since, kept: kept, strays: true, made: section.made)
+        return RemoteParts(folders: folders, sessions: section.sessions.map { row($0) }, chats: section.chats.map { row($0) })
     }
 
     /// The session to show once those `removed` are gone, `shown` among them: the next in its folder as `entries` list
