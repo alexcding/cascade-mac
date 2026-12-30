@@ -2070,8 +2070,8 @@ private enum VoiceRecordingFixture {
         return (window, list)
     }
 
-    /// The glass menu's Run and Stop start and end a build: a task or `cascade-control` may not press them.
-    @Test func theGlassMenusRunIsKnownAsABuildsButton() async throws {
+    /// The quick menu's Run and Stop start and end a build: a task or `cascade-control` may not press them.
+    @Test func theQuickMenusRunIsKnownAsABuildsButton() async throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "Build buttons"

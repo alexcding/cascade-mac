@@ -29,7 +29,7 @@ final class PillBar: NSView {
     private static let inset: CGFloat = 2
     private let height: CGFloat, padding: CGFloat, fontSize: CGFloat, soft: Bool
 
-    /// `glass` draws the thumb in Liquid Glass. `soft` is for a menu: the parts share the bar's whole
+    /// `glass` draws the thumb in Liquid Glass, for the toolbar, whose items are all of it. `soft` is for a menu: the parts share the bar's whole
     /// width, and track and thumb only tint the menu's own material.
     init(label: String, identifier: String, glass: Bool = false, height: CGFloat = Theme.Size.toolbarControl, padding: CGFloat = 12, fontSize: CGFloat = 13,
          fill: NSColor = Theme.palette.surfaceHover.nsColor, soft: Bool = false) {
@@ -52,7 +52,7 @@ final class PillBar: NSView {
             tint.radius = (height - Self.inset * 2) / 2
             thumb = tint
         } else {
-            thumb = Thumb()
+            thumb = RaisedThumb()
         }
         super.init(frame: .zero)
         track.border = Theme.palette.border.nsColor
@@ -153,21 +153,6 @@ final class PillBar: NSView {
         key == "thumbFrame" ? CABasicAnimation() : super.defaultAnimation(forKey: key)
     }
 
-    private final class Thumb: PaintedView {
-        init() {
-            super.init(Theme.palette.segmentSelected.nsColor)
-            border = Theme.palette.border.nsColor
-        }
-        override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); radius = size.height / 2 }
-        override func updateLayer() {
-            super.updateLayer()
-            layer?.shadowColor = Theme.palette.segmentThumbShadow.nsColor.cgColor
-            layer?.shadowOpacity = 1
-            layer?.shadowRadius = 1
-            layer?.shadowOffset = CGSize(width: 0, height: 1)
-        }
-    }
-
     private final class Symbol: NSImageView {
         private(set) weak var part: Part?
         init(of part: Part) {
@@ -227,5 +212,21 @@ final class PillBar: NSView {
                 element.setAccessibilityValue(chosen ? 1 : 0)
             }
         }
+    }
+}
+
+/// The chosen part of a track, raised on it: a lighter plate with a line round it.
+final class RaisedThumb: PaintedView {
+    init() {
+        super.init(Theme.palette.segmentSelected.nsColor)
+        border = Theme.palette.border.nsColor
+    }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); radius = size.height / 2 }
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.shadowColor = Theme.palette.segmentThumbShadow.nsColor.cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 1
+        layer?.shadowOffset = CGSize(width: 0, height: 1)
     }
 }

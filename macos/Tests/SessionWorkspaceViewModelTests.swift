@@ -73,7 +73,7 @@ import XCTest
     #expect(service.renames == ["s=Better name"], "a name typed while the agent thought stays")
 }
 
-/// The chat's glass menu: there only beside the conversation, and what it opens comes in the pane, once.
+/// The chat's quick menu: there only beside the conversation, and what it opens comes in the pane, once.
 @MainActor @Test func theQuickMenuOpensChangesInThePane() {
     #expect(!SessionQuickMenu.fits(940) && SessionQuickMenu.fits(944))
     let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
@@ -709,10 +709,10 @@ import XCTest
     #expect(pages.isEmpty)
 }
 
-/// The glass menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.
+/// The quick menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.
 /// Not beside other tests, as those of Swift Testing run: it handles the app's events, theirs among them.
 @MainActor final class SessionQuickMenuTests: XCTestCase {
-    func testTheGlassMenuStandsBesideTheChat() async throws {
+    func testTheQuickMenuStandsBesideTheChat() async throws {
         _ = NSApplication.shared
         let library = Bundle(for: SessionQuickMenu.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: library.path), "The chat view was not built.")

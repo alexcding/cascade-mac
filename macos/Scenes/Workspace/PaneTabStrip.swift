@@ -1,12 +1,12 @@
 import AppKit
 
-/// The strip of a session's context pane: an icon for each kind of thing it can show, as Alma's side panel has, on the Liquid Glass
-/// switch the toolbar's Terminal / Chat is. A kind with nothing to show is left out: Simulator where the project has none, Output
+/// The strip of a session's context pane: an icon for each kind of thing it can show, as Alma's side panel has, on the
+/// review bar's own switch (`PillBar`). A kind with nothing to show is left out: Simulator where the project has none, Output
 /// until something is built. It keeps the pane from being empty: with no tab on screen it opens the changes, or a web page.
 final class PaneTabStrip: NSView {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
-    private let bar = PillBar(label: String(localized: "Panel"), identifier: "pane-kind", glass: true)
+    private let bar = PillBar(label: String(localized: "Panel"), identifier: "pane-kind")
     private let trailing: CGFloat
     private var observing: [Observing] = []
 

@@ -1,6 +1,6 @@
 import AppKit
 
-/// A thin glass strip of icons down the top right of a session's chat, each named by its tooltip: its worktree in the IDE, Run, its changes and its pull
+/// A thin strip of icons down the top right of a session's chat, each named by its tooltip: its worktree in the IDE, Run, its changes and its pull
 /// request, the last two opened in the pane. It stands in the margin beside the conversation, and is not there
 /// when the margin has no room for it (`fits`).
 final class SessionQuickMenu: NSView {
@@ -26,7 +26,7 @@ final class SessionQuickMenu: NSView {
     init(model: SessionWorkspaceViewModel) {
         self.model = model
         super.init(frame: .zero)
-        ComposerGlass(radius: Self.width / 2, faint: false).fill(self)
+        RaisedSheet().fill(self)
         addSubview(rule)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)

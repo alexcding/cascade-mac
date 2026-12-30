@@ -496,7 +496,7 @@ extension WorkspaceServing {
     /// The build's terminal, once it may be shown: a viewer and a build that both found no shell would each create one.
     var buildOutput: TerminalSession? { buildTerminal.flatMap { $0.ready || build?.starting != true ? $0 : nil } }
 
-    // MARK: The chat's glass menu (`SessionQuickMenu`)
+    // MARK: The chat's quick menu (`SessionQuickMenu`)
 
     /// Changes in the pane, which it brings in. Asked for again, the app would put them away.
     func openChanges() { if canOpenTab, listsWorktree, !showsChanges { toggleChanges() } }
