@@ -1,13 +1,13 @@
 import AppKit
 
 /// The review's controls, in a row under the pane's tab strip while Diff's tab is shown
-/// (`SessionWorkspacePane`): Changes and History as its tabs, in the row every kind has (`TabRow`), then Commit and the changed
-/// files' toggle. The same buttons over History, so switching moves nothing: Commit still commits the working changes, and
+/// (`SessionWorkspacePane`): Changes and History on the Dashboard's switch (`PillBar`), with less of its track round the chosen one,
+/// then Commit and the changed files' toggle. The same buttons over History, so switching moves nothing: Commit still commits the working changes, and
 /// the changed files' toggle waits.
 final class ReviewBar: NSView, NSPopoverDelegate {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
-    private let row = TabRow()
+    private let sections = PillBar(label: String(localized: "Diff"), identifier: "review-section", height: CompactTabMetrics.pillHeight, inset: 1)
     private let spinner = NSProgressIndicator.small()
     private lazy var commit = BarWords(String(localized: "Commit…"), symbol: "checkmark.circle", identifier: "commit-changes") { [model] in model.diff?.requestActions() }
     private lazy var files = FileTreeToggle { [model] in model.diff?.filesShown.toggle() }
@@ -23,11 +23,8 @@ final class ReviewBar: NSView, NSPopoverDelegate {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("workspace-review-bar")
-        row.track.leastTitled = 0
-        row.trailing = buttons
-        row.track.select = { id in if let section = ReviewSection(rawValue: id) { context.setReviewSection(section) } }
-        row.fill(self)
-        addSubview(spinner)
+        sections.select = { id in if let section = ReviewSection(rawValue: id) { context.setReviewSection(section) } }
+        [sections, buttons, spinner].forEach(addSubview)
         observing = Observing { [weak self] in self?.update() }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -35,8 +32,7 @@ final class ReviewBar: NSView, NSPopoverDelegate {
 
     private func update() {
         let diff = model.diff, actions = diff?.actions
-        row.track.show(ReviewSection.allCases.map { .init(id: $0.rawValue, title: $0.title, identifier: "review-section-\($0.rawValue)", closable: false) },
-                       active: context.reviewSection.rawValue, scope: context.id, edits: 0)
+        sections.show(ReviewSection.allCases.map { .init(id: $0.rawValue, title: $0.title) }, selection: context.reviewSection.rawValue, of: context.id)
         spinner.turn(diff?.showsProgress == true)
         buttons.isHidden = diff == nil
         commit.isHidden = actions == nil
@@ -44,7 +40,6 @@ final class ReviewBar: NSView, NSPopoverDelegate {
         files.show(diff?.filesShown == true, enabled: context.reviewSection == .changes)
         buttons.invalidateIntrinsicContentSize()
         buttons.needsLayout = true
-        row.needsLayout = true
         needsLayout = true
         ask(diff?.coordinator.showsActions == true ? diff : nil)
     }
@@ -77,9 +72,13 @@ final class ReviewBar: NSView, NSPopoverDelegate {
 
     override func layout() {
         super.layout()
-        row.layoutSubtreeIfNeeded()
-        // At the tabs' end, ahead of the buttons, which keep their place while it spins.
-        spinner.frame = NSRect(x: row.track.frame.maxX - 26, y: bounds.midY - 8, width: 16, height: 16)
+        let side: CGFloat = 12, gap: CGFloat = 8, height = CompactTabMetrics.pillHeight, y = (bounds.height - height) / 2
+        let taken = buttons.isHidden ? 0 : buttons.intrinsicContentSize.width
+        buttons.frame = NSRect(x: bounds.width - side - taken, y: y, width: taken, height: height)
+        let room = bounds.width - 2 * side - (taken > 0 ? taken + gap : 0)
+        sections.frame = NSRect(x: side, y: y, width: max(0, min(sections.intrinsicContentSize.width, room)), height: height)
+        // After the sections, or over their end where there is no room for it.
+        spinner.frame = NSRect(x: min(sections.frame.maxX + gap, side + room - 16), y: bounds.midY - 8, width: 16, height: 16)
     }
 
     isolated deinit { observing?.end() }

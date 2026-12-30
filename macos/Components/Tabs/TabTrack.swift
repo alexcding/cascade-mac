@@ -38,9 +38,6 @@ final class TabTrack: NSView {
     fileprivate let flat: Bool
     /// Whether the selected tab holds an address, which needs more room than a name.
     var addressed = false { didSet { if addressed != oldValue { settle(sliding: nil) } } }
-    /// The least a tab's title is shown in, short of which the others go to their icons. Zero for a few with no icons: they share what room
-    /// there is, and none is ever left out.
-    var leastTitled = CompactTabMetrics.minTrackTitledTabWidth
     /// Told as the tabs are put in their places, each frame of a slide.
     var placed: () -> Void = {}
     /// Where the selected tab stands.
@@ -157,8 +154,8 @@ final class TabTrack: NSView {
     private func settle(sliding length: CFTimeInterval?) {
         let stay = slots.filter { !$0.leaving }
         let room = max(0, bounds.width - 2 * Self.inset)
-        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: leastTitled,
-                                      minActive: flat && !addressed ? leastTitled : CompactTabMetrics.minActiveTabWidth,
+        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: CompactTabMetrics.minTrackTitledTabWidth,
+                                      minActive: flat && !addressed ? CompactTabMetrics.minTrackTitledTabWidth : CompactTabMetrics.minActiveTabWidth,
                                       squeezed: flat ? CompactTabMetrics.minTrackTitledTabWidth : nil)
         iconOnly = layout.iconOnly
         // What the grey track leaves out, a flat row scrolls to.

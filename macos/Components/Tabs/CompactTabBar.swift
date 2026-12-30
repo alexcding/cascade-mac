@@ -3,8 +3,8 @@ import Foundation
 /// The sizes of the pane's strip (`TabTrack`) and of the bars drawn as Safari's compact one is, a field in a pill.
 enum CompactTabMetrics {
     /// The pane's strip, in its title-bar zone, as Raycast Agents' side panel draws it: a 36pt
-    /// track holding capsule tabs that share its whole width, Inset as the
-    /// review bar's segment pill is (`pillInset`), so the two rows' gaps match.
+    /// track holding capsule tabs that share its whole width, inset as the
+    /// pane's rows are (`pillInset`), so their gaps match.
     static let trackHeight: CGFloat = 36
     static let trackInset: CGFloat = pillInset
     static let trackTabHeight: CGFloat = trackHeight - 2 * trackInset

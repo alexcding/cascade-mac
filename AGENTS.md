@@ -920,7 +920,7 @@ user collapses from the divider is told back to the workspace.
   switcher at its foot (`AgentSwitchNoticeView`), which switches when the modifiers are let go, as
   ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch
   (`WindowToolbarItem.agentMode`, `AgentModeSwitch`): the review bar's own switch (`PillBar`), icons only, its
-  chosen side Liquid Glass, here alone, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is Maximize Panel, only while the pane is open, and the pane's own toggle (the
+  chosen side Liquid Glass, as the pane's icons beside it are, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is Maximize Panel, only while the pane is open, and the pane's own toggle (the
   `sidebar.right` symbol) in one glass capsule, at the window's
   edge, which the strip keeps clear of (`PaneControls.inset`). They are drawn as AppKit draws its own symbols, size and ink measured. They are one toolbar item with one view (`PaneControls`), never items
   put in, hidden or shown: AppKit slides those over half a second whatever the animation context says, and going to a session whose
@@ -928,16 +928,16 @@ user collapses from the divider is told back to the workspace.
   own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
   through the workspace, which the column follows. Maximized, the screen's column is folded and its
   toolbar items go with it.
-  The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the review
-  bar's switch (`PillBar`): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
+  The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the
+  Liquid Glass switch Terminal / Chat is (`PillBar`): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
   listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built. An icon goes
   back to its kind's tab shown last, or opens the first. Under the icons is one row and never two, one component for every kind (`TabRow`):
   the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
   (`AddressRow`); Files has the row once a file is open beside its explorer. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
   kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' grey track) share it equally, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Diff's tab goes through the app, which loads the changes first, and over it
-  the pane's next row is its review controls (`ReviewBar`: Changes and History as tabs, Commit and Push, the
+  the pane's next row is its review controls (`ReviewBar`: Changes and History on the Dashboard's switch, Commit and Push, the
   changed files' toggle); over a web page it is Back and Forward, then the pages' tabs (`AddressRow`),
-  the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing in the pane is glass: its shapes are painted (`BarCapsule`, `RaisedThumb`, `RaisedSheet`). A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing under that switch is glass: the pane's other shapes are painted (`BarCapsule`, `RaisedThumb`, `RaisedSheet`). A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
