@@ -51317,8 +51317,82 @@
         }
       }
     },
-    "Enter a Cargo, Swift Testing or XCTest command. Cascade runs it in a new worktree after each turn. The agent can try up to two repairs." : {
-
+    "Enter a Cargo, unittest, pytest, node --test, Minitest, Swift Testing or XCTest command. The agent can try up to two repairs." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargo, unittest, pytest, node --test, Minitest, Swift Testing বা XCTest কমান্ড লিখুন। এজেন্ট সর্বোচ্চ দুবার সংশোধনের চেষ্টা করতে পারে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce un comando de Cargo, unittest, pytest, node --test, Minitest, Swift Testing o XCTest. El agente puede intentar corregir los errores hasta dos veces."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez une commande Cargo, unittest, pytest, node --test, Minitest, Swift Testing ou XCTest. L’agent peut tenter deux corrections au maximum."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargo, unittest, pytest, node --test, Minitest, Swift Testing या XCTest कमांड दर्ज करें। एजेंट अधिकतम दो बार सुधार की कोशिश कर सकता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserisci un comando Cargo, unittest, pytest, node --test, Minitest, Swift Testing o XCTest. L’agente può tentare fino a due correzioni."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargo、unittest、pytest、node --test、Minitest、Swift Testing、XCTest のいずれかのコマンドを入力してください。エージェントは最大 2 回まで修正を試みます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargo, unittest, pytest, node --test, Minitest, Swift Testing 또는 XCTest 명령을 입력하세요. 에이전트가 최대 두 번 수정을 시도할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digite um comando do Cargo, unittest, pytest, node --test, Minitest, Swift Testing ou XCTest. O agente pode tentar corrigir os erros até duas vezes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите команду Cargo, unittest, pytest, node --test, Minitest, Swift Testing или XCTest. Агент может предпринять до двух попыток исправления."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ange ett kommando för Cargo, unittest, pytest, node --test, Minitest, Swift Testing eller XCTest. Agenten kan göra högst två försök att rätta fel."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入 Cargo、unittest、pytest、node --test、Minitest、Swift Testing 或 XCTest 命令。智能体最多可尝试修复两次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸入 Cargo、unittest、pytest、node --test、Minitest、Swift Testing 或 XCTest 指令。代理程式最多可嘗試修正兩次。"
+          }
+        }
+      }
     },
     "Enter a command with an executable name and no more than 256 arguments." : {
       "extractionState" : "manual",

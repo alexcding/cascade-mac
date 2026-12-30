@@ -146,7 +146,7 @@ private final class AutomationScheduleSettings: ColumnStack {
         if shape.tests {
             section(String(localized: "Test command")) { column in
                 field("cargo test", String(localized: "Test command"), \.testCommand, code: 12, identifier: "automation-test-command", in: column)
-                note(String(localized: "Enter a Cargo, Swift Testing or XCTest command. Cascade runs it in a new worktree after each turn. The agent can try up to two repairs."), 11.5, in: column)
+                note(String(localized: "Enter a Cargo, unittest, pytest, node --test, Minitest, Swift Testing or XCTest command. The agent can try up to two repairs."), 11.5, in: column)
                 note(String(localized: "Use trusted projects and commands only. Permission requests stop the run."), 11.5, in: column)
             }
         } else {

@@ -47,8 +47,10 @@ After each completed turn, Cascade runs the command in the worktree through zsh
 with startup files disabled. A pass requires a zero exit code, at least one
 verified test and the same code before and after the check.
 
-- Cascade accepts Cargo, XCTest and Swift Testing results. It counts each Swift
-  target once and excludes skipped and disabled tests.
+- Cascade accepts Cargo, XCTest, Swift Testing, Python unittest, pytest,
+  Node's built-in test runner and Ruby Minitest summaries. It counts each
+  Swift target once and excludes skipped and disabled tests. Keep the
+  runner's complete summary in the output.
 - The candidate fingerprint covers HEAD, working changes and non-ignored
   untracked files. Keep generated output in ignored directories. Validation
   stops if a submodule has uncommitted edits or untracked files.

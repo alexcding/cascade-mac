@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cli;
 
+mod consoles;
+
 const TEST_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -169,8 +171,7 @@ fn parse(log: &str, code: i32) -> Result<(bool, String)> {
     static FAILED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^test ([a-zA-Z0-9_:.-]{1,180}) \.\.\. FAILED$").unwrap());
 
-    let mut total = 0u64;
-    let mut failures = 0u64;
+    let (mut total, mut failures) = consoles::counts(log)?;
     for capture in CARGO.captures_iter(log) {
         let passed: u32 = capture[1].parse()?;
         let failed: u32 = capture[2].parse()?;
@@ -240,7 +241,7 @@ fn parse(log: &str, code: i32) -> Result<(bool, String)> {
     }
     ensure!(
         total > 0,
-        "No valid Cargo, XCTest or Swift Testing count. Check the command and test selection."
+        "No completed tests in a supported runner summary. Check the command and test selection."
     );
     let failed = failures > 0 || swift_failed;
     ensure!(
