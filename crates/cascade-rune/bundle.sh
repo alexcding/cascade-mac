@@ -52,6 +52,7 @@ install -m 644 vendor/vt100/LICENSE "$contents/Resources/vt100-LICENSE.txt"
 install -m 644 ../../macos/Resources/DefaultIconTheme.vsix "$contents/Resources/DefaultIconTheme.vsix"
 install -m 644 ../../macos/Resources/VSCodeLanguages.bundle/LICENSE.txt "$contents/Resources/Licenses/VSCodeLanguages-LICENSE.txt"
 install -m 644 icons/LICENSE "$contents/Resources/Lucide-LICENSE.txt"
+install -m 644 fonts/OFL.txt "$contents/Resources/Licenses/Inter-OFL.txt"
 install -m 755 target/release/cascade-rune "$contents/MacOS/cascade-rune"
 # Strip only the distribution copy. Keep local profiling symbols.
 /usr/bin/strip "$contents/MacOS/cascade-rune"

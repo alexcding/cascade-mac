@@ -120,7 +120,7 @@ pub(in crate::ui) fn suggestions(
         .max_h(visible as f32 * 30.)
         .radius(12.)
         .fill(t.control)
-        .border(1., t.rule);
+        .border(t.hairline(), t.rule);
     for (index, (pick, name, detail, folder)) in items.into_iter().enumerate() {
         let word = word.to_owned();
         let icon = if folder {

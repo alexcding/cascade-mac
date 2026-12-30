@@ -1,7 +1,7 @@
 use super::*;
 mod start;
 use Action::Web;
-use browser::{Command as B, Tab};
+use browser::{Command as B, Kind, Tab};
 use rune::{PopupItem, PopupMenu};
 
 #[derive(Clone, Copy)]
@@ -52,60 +52,143 @@ fn choose_tab(m: &Model, tx: &mut Tx) {
         }
     });
 }
+/// The pane's top: one icon for each kind of thing it shows, as the native pane has them,
+/// with Maximize and the pane's toggle at the end. A kind's tabs are in the row under it.
 pub(super) fn strip(m: &Model, t: Theme, width: f32, maximized: bool, files: bool) -> El {
     let inset = if maximized && m.hide_sidebar { 86. } else { 8. };
-    let mut row_tabs = row()
+    let current = match m.web() {
+        Some(tab) => Some(tab.kind()),
+        None if m.folder().is_empty() => None,
+        None if files => Some(Kind::Files),
+        None => Some(Kind::Diff),
+    };
+    let folder = !m.folder().is_empty();
+    let mut kinds = row().key("pane-kinds").role("tablist").gap(2.).center_y();
+    for (kind, icon, title, key, shown) in [
+        (Kind::Diff, "difference-modified", tr("Diff"), "diff-tab", folder),
+        (Kind::Files, "folder-2", tr("Files"), "files-title", folder),
+        (Kind::Terminal, "tool-terminal", tr("Terminal"), "kind-terminal", folder),
+        (Kind::Page, "globe", tr("Web Page"), "kind-page", true),
+        (Kind::Chat, "chat-bubbles", tr("Chat"), "kind-chat", browser::Tool::Chat.available(m)),
+    ] {
+        if !shown {
+            continue;
+        }
+        let on = current == Some(kind);
+        kinds = kinds.child(
+            click(
+                row()
+                    .size(36., 30.)
+                    .radius(15.)
+                    .center()
+                    .fill(if on { t.ink.alpha(0.07) } else { t.ink.alpha(0.) })
+                    .hover(t.hover)
+                    .child(glyph(icon, 17., if on { t.ink } else { t.muted })),
+                title,
+                Web(B::Kind(kind)),
+            )
+            .key(key)
+            .role("tab")
+            .a11y_selected(on)
+            .help(title),
+        );
+    }
+    let top = row()
         .w_full()
         .h(50.)
         .center_y()
         .pl(inset)
         .pr(8.)
-        .gap(6.)
-        .window_drag();
-    let selected = if files { tr("Files") } else { tr("Diff") };
+        .gap(8.)
+        .window_drag()
+        .child(kinds)
+        .child(flex())
+        .child(t.round(
+            if maximized { "restore" } else { "arrows-hide" },
+            tr("Maximize Panel"),
+            Action::Maximize,
+        ))
+        .child(t.round("sidebar-simple-right-wide", tr("Hide Inspector"), Action::Inspector).key("hide-pane"));
+    let mut pane = col().w_full().child(top);
+    let files_tab = m.web().is_some_and(|tab| tab.files.is_some());
+    if let Some(kind @ (Kind::Terminal | Kind::Chat | Kind::Files)) = current
+        && (kind != Kind::Files || files_tab)
+    {
+        pane = pane.child(
+            row()
+                .w_full()
+                .h(44.)
+                .px(8.)
+                .center_y()
+                .child(tab_row(m, t, kind, width - 16., None)),
+        );
+    }
+    pane
+}
+
+/// One row of a kind's tabs in an outlined capsule, sharing it equally, and a round "+" for another.
+/// A page's selected tab is its address, given as `selected`.
+fn tab_row(m: &Model, t: Theme, kind: Kind, width: f32, selected: Option<El>) -> El {
     let list = m.tabs().map_or(&[][..], |tabs| tabs.list.as_slice());
-    let mut track = t.toolbar_group().grow(1.).min_w(0.);
-    let room = width - inset - 126.;
-    let mut base = row()
-        .center()
-        .h(30.)
-        .radius(15.)
-        .gap(4.)
-        .hover(t.hover)
-        .child(glyph(
-            if files {
-                "folder-2"
-            } else {
-                "difference-modified"
-            },
-            16.,
-            t.muted,
-        ));
-    base = if list.is_empty() || room > 300. && list.len() < 3 {
-        base.grow(1.)
-            .min_w(0.)
-            .child(label(selected, 13., 550., t.ink))
-    } else {
-        base.w(32.)
-    };
-    if m.web().is_none() {
-        base = base.fill(t.hover)
-    }
-    if !m.folder().is_empty() {
-        track = track.child(click(base, selected, Web(B::Select(0))).key(if files {
-            "files-title"
-        } else {
-            "diff-tab"
-        }));
-    }
-    let count = (1. + ((room - 156.) / 36.).floor()).max(1.) as usize;
-    let compact = room < 120. * (list.len() + 1) as f32;
-    let start = list
+    let mine: Vec<&Tab> = list.iter().filter(|tab| tab.kind() == kind).collect();
+    let room = width - 44.;
+    let compact = room < 120. * mine.len().max(1) as f32;
+    let reserve = if selected.is_some() { 230. } else { 120. };
+    let count = ((room - reserve) / 36.).floor().max(0.) as usize + 1;
+    let start = mine
         .iter()
-        .position(|page| Some(page.id) == m.web().map(|x| x.id))
+        .position(|tab| Some(tab.id) == m.web().map(|x| x.id))
         .unwrap_or(0)
         .saturating_sub(count - 1);
-    for tab in list.iter().skip(start).take(count) {
+    let mut selected = selected;
+    let mut track = row()
+        .key("tab-track")
+        .grow(1.)
+        .min_w(0.)
+        .h(32.)
+        .px(2.)
+        .gap(2.)
+        .center_y()
+        .radius(16.)
+        .border(0.5, t.ink.alpha(0.12));
+    for tab in mine.iter().skip(start).take(count) {
+        let active = m.web().is_some_and(|x| x.id == tab.id);
+        track = track.child(match active.then(|| selected.take()).flatten() {
+            Some(own) => own,
+            None => tab_pill(m, t, tab, list, compact, room),
+        });
+    }
+    if mine.len() > count {
+        track = track.child(
+            t.popup(
+                "tab-list",
+                tr("All Tabs"),
+                row().size(26., 26.).center().radius(13.).child(glyph("down", 14., t.ink)),
+                choose_tab,
+            ),
+        );
+    }
+    let tool = match kind {
+        Kind::Terminal => browser::Tool::Terminal,
+        Kind::Chat => browser::Tool::Chat,
+        Kind::Files => browser::Tool::Files,
+        _ => browser::Tool::Page,
+    };
+    let title = match kind {
+        Kind::Terminal => tr("New Terminal"),
+        Kind::Chat => tr("New Chat"),
+        _ => tr("New Tab"),
+    };
+    row()
+        .grow(1.)
+        .min_w(0.)
+        .gap(8.)
+        .center_y()
+        .child(track)
+        .child(t.round("plus-medium", title, Web(B::Tool(tool))).size(32., 32.).key("new-tab"))
+}
+
+fn tab_pill(m: &Model, t: Theme, tab: &Tab, list: &[Tab], compact: bool, room: f32) -> El {
         let active = m.web().is_some_and(|x| x.id == tab.id);
         let title = tab
             .chat
@@ -123,13 +206,11 @@ pub(super) fn strip(m: &Model, t: Theme, width: f32, maximized: bool, files: boo
         } else {
             tr("Mute this tab")
         };
-        let position = list.iter().position(|t| t.id == id).unwrap();
-        let total = list.len();
         let mut pill = row()
             .key(format!("pill-{id}"))
-            .h(30.)
+            .h(28.)
             .min_w(0.)
-            .radius(15.)
+            .radius(14.)
             .center_y()
             .px(3.)
             .hover(t.hover);
@@ -137,14 +218,10 @@ pub(super) fn strip(m: &Model, t: Theme, width: f32, maximized: bool, files: boo
         if icon_only {
             pill = pill.w(36.)
         } else {
-            pill = pill.grow(1.)
+            pill = pill.w(0.).grow(1.).pl(6.)
         }
         if active {
-            pill = pill.fill(t.hover).child(
-                t.icon("cross-small", tr("Close Tab"), Web(B::Close))
-                    .key("web-close")
-                    .size(24., 24.),
-            );
+            pill = pill.fill(t.ink.alpha(0.07));
         }
         let mut content = row().h(28.).grow(1.).min_w(0.).gap(4.).center();
         if tab.asleep || icon_only || !compact {
@@ -175,110 +252,20 @@ pub(super) fn strip(m: &Model, t: Theme, width: f32, maximized: bool, files: boo
             )
         }
         let content = click(content, &title, Web(B::Select(tab.id)))
-            .key(format!("tab-{}", tab.id))
-            .drag_payload(DragTab(id))
-            .drag_preview_label(&title)
-            .accepts_payload(move |s: &State, p| {
-                p.downcast_ref::<DragTab>().is_some_and(|from| {
-                    from.0 != id
-                        && s.model
-                            .tabs()
-                            .is_some_and(|tabs| tabs.list.iter().any(|t| t.id == from.0))
-                })
-            })
-            .on_payload_drop_as(move |s: &mut State, from: &DragTab, _, tx| {
-                s.act(Web(B::MoveTab(from.0, id)), tx)
-            })
-            .on_secondary_press(move |_: &mut State, p, tx| {
-                let mut menu = PopupMenu::new();
-                if can_sleep {
-                    menu = menu.item(PopupItem::new("sleep", tr("Sleep Tab")))
-                }
-                if asleep {
-                    menu = menu.item(PopupItem::new("resume", tr("Resume")))
-                }
-                if speaker {
-                    menu = menu.item(PopupItem::new("mute", mute_title));
-                }
-                menu = menu.item(PopupItem::new("close", tr("Close Tab")));
-                if total > 1 {
-                    menu = menu
-                        .item(PopupItem::new("others", tr("Close Other Tabs")))
-                        .item(
-                            PopupItem::new("left", tr("Close Tabs to the Left")).enabled(position > 0),
-                        )
-                        .item(
-                            PopupItem::new("right", tr("Close Tabs to the Right"))
-                                .enabled(position + 1 < total),
-                        );
-                }
-                tx.popup_menu(menu, p, move |s: &mut State, pick, tx| {
-                    if !s
-                        .model
-                        .tabs()
-                        .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.id == id))
-                    {
-                        return;
-                    }
-                    let command = match pick {
-                        Some("mute") => return s.act(Web(B::Mute(id)), tx),
-                        Some(side @ ("others" | "left" | "right")) => {
-                            let tabs = s.model.tabs().unwrap();
-                            let Some(at) = tabs.list.iter().position(|t| t.id == id) else {
-                                return;
-                            };
-                            let mut ids = vec![];
-                            let mut shells = 0;
-                            for (i, t) in tabs.list.iter().enumerate() {
-                                if i == at
-                                    || (side == "left" && i > at)
-                                    || (side == "right" && i < at)
-                                {
-                                    continue;
-                                }
-                                ids.push(t.id);
-                                if t.shell {
-                                    shells += 1;
-                                }
-                            }
-                            if shells == 0 {
-                                return close_group(s, id, &ids, tx);
-                            }
-                            tx.popup_menu(
-                                PopupMenu::new()
-                                    .item(PopupItem::new("cancel", tr("Cancel")))
-                                    .item(PopupItem::new(
-                                        "end",
-                                        if shells == 1 {
-                                            tr("Stop Shell and Close Tabs").to_owned()
-                                        } else {
-                                            trf("Stop %@ Shells and Close Tabs", &[&shells])
-                                        },
-                                    )),
-                                format!("tab-{id}"),
-                                move |s: &mut State, pick, tx| {
-                                    if pick == Some("end") {
-                                        close_group(s, id, &ids, tx)
-                                    }
-                                },
-                            );
-                            return;
-                        }
-                        Some("sleep") => B::Sleep,
-                        Some("resume") => B::Resume,
-                        Some("close") => B::Close,
-                        _ => return,
-                    };
-                    s.act(Web(B::Select(id)), tx);
-                    s.act(Web(command), tx)
-                })
-            })
-            .help(if tab.title.is_empty() {
-                &title
-            } else {
-                &tab.title
-            });
+            .key(format!("tab-{}", tab.id));
+        let content = tab_events(content, m, tab);
         pill = pill.child(content);
+        if active {
+            pill = pill.child(
+                click(
+                    row().size(20., 20.).radius(10.).center().hover(t.hover).child(glyph("cross-small", 12., t.muted)),
+                    tr("Close Tab"),
+                    Web(B::Close),
+                )
+                .key("web-close")
+                .help(tr("Close Tab")),
+            );
+        }
         if speaker && !icon_only && !active {
             pill = pill.child(
                 t.icon(
@@ -307,56 +294,16 @@ pub(super) fn strip(m: &Model, t: Theme, width: f32, maximized: bool, files: boo
                 .help(tr("Sleep Tab. Unsaved page edits may be lost.")),
             )
         }
-        track = track.child(pill);
-    }
-    if list.len() > count {
-        track = track.child(
-            t.popup(
-                "tab-list",
-                tr("All Tabs"),
-                row()
-                    .size(26., 26.)
-                    .center()
-                    .radius(13.)
-                    .child(glyph("down", 14., t.ink)),
-                choose_tab,
-            ),
-        );
-    }
-    row_tabs = row_tabs.child(track).child(
-        t.toolbar_group()
-            .child(
-                t.popup(
-                    "new-tab",
-                    tr("New Tab"),
-                    row().size(32., 32.).radius(16.).center().child(glyph(
-                        "plus-medium",
-                        16.,
-                        t.ink,
-                    )),
-                    start::menu,
-                )
-                .help(tr("New Tab")),
-            )
-            .child(t.icon(
-                if maximized { "restore" } else { "arrows-hide" },
-                tr("Maximize Panel"),
-                Action::Maximize,
-            ))
-            .child(
-                t.icon(
-                    "sidebar-simple-right-wide",
-                    tr("Hide Inspector"),
-                    Action::Inspector,
-                )
-                .key("hide-pane"),
-            ),
-    );
-    row_tabs
+        pill
 }
 pub(super) fn page(s: &State, t: Theme, tab: &Tab, width: f32) -> El {
     if tab.chooser() {
-        return start::chooser(&s.model, t, width);
+        return col()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .child(row().w_full().h(44.).px(8.).center_y().child(tab_row(&s.model, t, Kind::Page, width - 16., None)))
+            .child(start::chooser(&s.model, t, width));
     }
     let field = text_input(&tab.address, TextStyle::new(13., 430.))
         .single_line()
@@ -385,87 +332,84 @@ pub(super) fn page(s: &State, t: Theme, tab: &Tab, width: f32) -> El {
         )
         .help(title)
     };
+    let nav = |icon: &str, title: &str, cmd, on: bool| {
+        button(icon, title, cmd)
+            .disabled(!on || tab.asleep)
+            .opacity(if on && !tab.asleep { 1. } else { 0.35 })
+    };
+    let can_sleep = tab.can_sleep(s.model.tabs().map_or(&[][..], |tabs| tabs.list.as_slice()));
+    let address = row()
+        .key(format!("tab-{}", tab.id))
+        .w(0.)
+        .grow(2.)
+        .min_w(0.)
+        .h(28.)
+        .pl(10.)
+        .pr(2.)
+        .radius(14.)
+        .fill(t.ink.alpha(0.07))
+        .center_y()
+        .child(field.h(26.).pt(5.))
+        .children((!tab.asleep && (tab.playing_audio || tab.muted)).then(|| {
+            let (icon, title) = if tab.muted {
+                ("volume-x", tr("Unmute this tab"))
+            } else {
+                ("volume-2", tr("Mute this tab"))
+            };
+            button(icon, title, B::Mute(tab.id)).key("mute-tab").size(24., 24.)
+        }))
+        .child(
+            button(
+                if tab.loading { "cross-small" } else { "refresh" },
+                if tab.loading { tr("Stop Loading") } else { tr("Reload Page") },
+                reload,
+            )
+            .key("web-reload")
+            .size(24., 24.)
+            .disabled(tab.url.is_empty()),
+        )
+        .child(
+            click(
+                row()
+                    .size(24., 24.)
+                    .radius(12.)
+                    .hover(t.hover)
+                    .center()
+                    .child(glyph("star", 14., if saved { t.ink } else { t.muted })),
+                if saved { tr("Remove Bookmark") } else { tr("Bookmark Page") },
+                Web(B::Bookmark),
+            )
+            .key("web-bookmark")
+            .help(if saved { tr("Remove Bookmark") } else { tr("Bookmark Page") })
+            .disabled(tab.url.is_empty()),
+        )
+        .children(can_sleep.then(|| {
+            click(
+                row().size(24., 24.).radius(12.).hover(t.hover).center().child(glyph("leaf", 14., t.muted)),
+                tr("Sleep Tab"),
+                Web(B::Sleep),
+            )
+            .key("web-sleep")
+            .help(tr("Sleep Tab. Unsaved page edits may be lost."))
+        }))
+        .child(
+            click(
+                row().size(24., 24.).radius(12.).hover(t.hover).center().child(glyph("cross-small", 12., t.muted)),
+                tr("Close Tab"),
+                Web(B::Close),
+            )
+            .key("web-close")
+            .help(tr("Close Tab")),
+        );
     let bar = row()
         .w_full()
-        .h(42.)
+        .h(44.)
         .px(8.)
         .center_y()
-        .gap(3.)
-        .child(
-            t.toolbar_group()
-                .h(32.)
-                .child(
-                    button("back", tr("Back"), B::Back)
-                        .disabled(!tab.back || tab.asleep)
-                        .opacity(if tab.back && !tab.asleep { 1. } else { 0.35 }),
-                )
-                .child(el().size(0.7, 14.).fill(t.rule))
-                .child(
-                    button("chevron-right", tr("Forward"), B::Forward)
-                        .disabled(!tab.forward || tab.asleep)
-                        .opacity(if tab.forward && !tab.asleep { 1. } else { 0.35 }),
-                ),
-        )
-        .child(
-            row()
-                .center_y()
-                .grow(1.)
-                .min_w(0.)
-                .h(32.)
-                .pl(10.)
-                .pr(2.)
-                .radius(16.)
-                .border(0.7, t.rule)
-                .child(field)
-                .children((!tab.asleep && (tab.playing_audio || tab.muted)).then(|| {
-                    let (icon, title) = if tab.muted {
-                        ("volume-x", tr("Unmute this tab"))
-                    } else {
-                        ("volume-2", tr("Mute this tab"))
-                    };
-                    button(icon, title, B::Mute(tab.id)).key("mute-tab")
-                }))
-                .child(
-                    button(
-                        if tab.loading {
-                            "cross-small"
-                        } else {
-                            "refresh"
-                        },
-                        if tab.loading {
-                            tr("Stop Loading")
-                        } else {
-                            tr("Reload Page")
-                        },
-                        reload,
-                    )
-                    .key("web-reload")
-                    .disabled(tab.url.is_empty()),
-                ),
-        )
-        .child(
-            t.toolbar_group()
-                .h(32.)
-                .child(
-                    button(
-                        "star",
-                        if saved {
-                            tr("Remove Bookmark")
-                        } else {
-                            tr("Bookmark Page")
-                        },
-                        B::Bookmark,
-                    )
-                    .key("web-bookmark")
-                    .disabled(tab.url.is_empty())
-                    .fill(if saved { t.selected } else { t.hover }),
-                )
-                .child(el().size(0.7, 14.).fill(t.rule))
-                .child(
-                    button("link", tr("Open in Default Browser"), B::External)
-                        .disabled(tab.url.is_empty()),
-                ),
-        );
+        .gap(4.)
+        .child(nav("back", tr("Back"), B::Back, tab.back))
+        .child(nav("chevron-right", tr("Forward"), B::Forward, tab.forward))
+        .child(tab_row(&s.model, t, Kind::Page, width - 84., Some(tab_events(address, &s.model, tab))));
     let mut pane = col()
         .w_full()
         .grow(1.)
@@ -764,7 +708,7 @@ fn web_dialog(d: &browser::dialogs::Pending, t: Theme) -> El {
                 .single_line()
                 .color(t.ink)
                 .fill(t.surface)
-                .border(1., t.rule)
+                .border(t.hairline(), t.rule)
                 .radius(7.)
                 .on_edit(|s: &mut State| &mut s.web_views.dialog.as_mut().unwrap().input)
                 .on_submit(move |s: &mut State, tx: &mut Tx| s.answer_web_dialog(id, true, tx)),
@@ -833,4 +777,129 @@ fn browser_suggestions_accept_keys_and_escape_abandons_the_edit() {
     rt.frame(0.01);
     assert!(rt.find("address-option-2").is_none());
     assert!(rt.state.model.web().unwrap().url.is_empty());
+}
+
+/// What a tab does under the pointer, the same for a pill and the page's address: dragged to
+/// reorder, and a right-click menu over the tabs of its own kind.
+fn tab_events(content: El, m: &Model, tab: &Tab) -> El {
+    let list = m.tabs().map_or(&[][..], |tabs| tabs.list.as_slice());
+    let kind = tab.kind();
+    let same: Vec<&Tab> = list.iter().filter(|t| t.kind() == kind).collect();
+    let id = tab.id;
+    let title = tab.label();
+    let can_sleep = tab.can_sleep(list);
+    let asleep = tab.asleep;
+    let speaker = !asleep && (tab.playing_audio || tab.muted);
+    let mute_title = if tab.muted { tr("Unmute this tab") } else { tr("Mute this tab") };
+    let page_tab = kind == Kind::Page && !tab.url.is_empty();
+    let position = same.iter().position(|t| t.id == id).unwrap_or(0);
+    let total = same.len();
+    content
+            .drag_payload(DragTab(id))
+            .drag_preview_label(&title)
+            .accepts_payload(move |s: &State, p| {
+                p.downcast_ref::<DragTab>().is_some_and(|from| {
+                    from.0 != id
+                        && s.model
+                            .tabs()
+                            .is_some_and(|tabs| tabs.list.iter().any(|t| t.id == from.0))
+                })
+            })
+            .on_payload_drop_as(move |s: &mut State, from: &DragTab, _, tx| {
+                s.act(Web(B::MoveTab(from.0, id)), tx)
+            })
+            .on_secondary_press(move |_: &mut State, p, tx| {
+                let mut menu = PopupMenu::new();
+                if can_sleep {
+                    menu = menu.item(PopupItem::new("sleep", tr("Sleep Tab")))
+                }
+                if asleep {
+                    menu = menu.item(PopupItem::new("resume", tr("Resume")))
+                }
+                if speaker {
+                    menu = menu.item(PopupItem::new("mute", mute_title));
+                }
+                if page_tab {
+                    menu = menu.item(PopupItem::new("external", tr("Open in Default Browser")))
+                }
+                menu = menu.item(PopupItem::new("close", tr("Close Tab")));
+                if total > 1 {
+                    menu = menu
+                        .item(PopupItem::new("others", tr("Close Other Tabs")))
+                        .item(
+                            PopupItem::new("left", tr("Close Tabs to the Left")).enabled(position > 0),
+                        )
+                        .item(
+                            PopupItem::new("right", tr("Close Tabs to the Right"))
+                                .enabled(position + 1 < total),
+                        );
+                }
+                tx.popup_menu(menu, p, move |s: &mut State, pick, tx| {
+                    if !s
+                        .model
+                        .tabs()
+                        .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.id == id))
+                    {
+                        return;
+                    }
+                    let command = match pick {
+                        Some("mute") => return s.act(Web(B::Mute(id)), tx),
+                        Some(side @ ("others" | "left" | "right")) => {
+                            let tabs = s.model.tabs().unwrap();
+                            let same: Vec<&Tab> = tabs.list.iter().filter(|t| t.kind() == kind).collect();
+                            let Some(at) = same.iter().position(|t| t.id == id) else {
+                                return;
+                            };
+                            let mut ids = vec![];
+                            let mut shells = 0;
+                            for (i, t) in same.into_iter().enumerate() {
+                                if i == at
+                                    || (side == "left" && i > at)
+                                    || (side == "right" && i < at)
+                                {
+                                    continue;
+                                }
+                                ids.push(t.id);
+                                if t.shell {
+                                    shells += 1;
+                                }
+                            }
+                            if shells == 0 {
+                                return close_group(s, id, &ids, tx);
+                            }
+                            tx.popup_menu(
+                                PopupMenu::new()
+                                    .item(PopupItem::new("cancel", tr("Cancel")))
+                                    .item(PopupItem::new(
+                                        "end",
+                                        if shells == 1 {
+                                            tr("Stop Shell and Close Tabs").to_owned()
+                                        } else {
+                                            trf("Stop %@ Shells and Close Tabs", &[&shells])
+                                        },
+                                    )),
+                                format!("tab-{id}"),
+                                move |s: &mut State, pick, tx| {
+                                    if pick == Some("end") {
+                                        close_group(s, id, &ids, tx)
+                                    }
+                                },
+                            );
+                            return;
+                        }
+                        Some("sleep") => B::Sleep,
+                        Some("resume") => B::Resume,
+                        Some("close") => B::Close,
+                        Some("external") => B::External,
+                        _ => return,
+                    };
+                    s.act(Web(B::Select(id)), tx);
+                    s.act(Web(command), tx)
+                })
+            })
+            .help(if tab.title.is_empty() {
+                &title
+            } else {
+                &tab.title
+            })
 }

@@ -14,9 +14,7 @@ fn workspace_material_and_pane_switching() {
     rt.click("toggle-file-tree");
     rt.frame(0.15);
     assert!(rt.find("changed-files").is_none());
-    rt.click("new-tab");
-    rt.frame(0.);
-    rt.resolve_popup(Some("files")).unwrap();
+    rt.click("files-title");
     rt.frame(0.2);
     assert_eq!(rt.state.model.active_panel(), Panel::Files);
     assert_eq!(rt.state.model.work.panel, Panel::Changes);
@@ -394,7 +392,7 @@ fn composer_matches_mac_metrics() {
                 .unwrap()
         };
         let composer = get("composer");
-        assert_eq!(composer.radius, 24.);
+        assert_eq!(composer.radius, 22.);
         assert_eq!(get("attach").radius, 16.);
         assert_eq!(get("send").radius, 16.);
         let [x, y, w, h] = composer.rect;
@@ -417,8 +415,8 @@ fn rounded_controls_and_dialogs_keep_their_shapes_without_glass() {
                 Sheet::Closed,
                 &[
                     ("new-project", 18.),
-                    ("dashboard-tabs", 18.),
-                    ("dashboard-totals", 10.),
+                    ("dashboard-tabs", 15.),
+                    ("dashboard-totals", 14.),
                 ][..],
             ),
             (
@@ -426,21 +424,21 @@ fn rounded_controls_and_dialogs_keep_their_shapes_without_glass() {
                 &[
                     ("sheet-Project", 20.),
                     ("project-folder-source", 12.),
-                    ("cancel", 14.),
-                    ("submit", 14.),
+                    ("cancel", 16.),
+                    ("submit", 16.),
                 ],
             ),
-            (Sheet::Search, &[("sheet-Search", 26.), ("scope-0", 12.)]),
+            (Sheet::Search, &[("sheet-Search", 20.), ("scope-0", 14.)]),
             (
                 Sheet::Settings,
                 &[("sheet-Settings", 20.), ("appearance", 6.)],
             ),
-            (Sheet::Tray, &[("sheet-Tray", 14.)]),
+            (Sheet::Tray, &[("sheet-Tray", 16.)]),
             (
                 Sheet::Task,
                 &[
                     ("new-task-mode", 20.),
-                    ("composer", 24.),
+                    ("composer", 22.),
                     ("start-attach", 16.),
                     ("start-submit", 16.),
                 ],
@@ -513,7 +511,7 @@ fn resizing_open_panels_keeps_controls_reachable() {
             ),
             (
                 Sheet::Search,
-                500.,
+                560.,
                 &["sheet-Search", "thread-search-field", "results"],
             ),
             (
@@ -663,13 +661,14 @@ fn reference_frames_at_default_size() {
                 )
             }
         };
-        check(rt.elements(), "dashboard-totals", [278., 120., 694., 167.]);
+        check(rt.elements(), "dashboard-totals", [278., 120., 694., 144.]);
         rt.click("sessions-board");
         rt.frame(0.);
         assert!(rt.state.model.session_board);
         rt.click("new-project");
         rt.frame(0.);
-        check(rt.elements(), "sheet-Project", [280., 38., 440., 604.]);
+        // Its fields are 30 points tall, as Mochis' are, where the Mac's are 24.
+        check(rt.elements(), "sheet-Project", [280., 28.125, 440., 623.75]);
         rt.click("cancel");
         rt.frame(0.);
         rt.click("new-task");
@@ -4703,7 +4702,7 @@ fn dashboard_uses_live_activity_before_review_and_preserves_project_navigation()
             .iter()
             .find(|e| e.path.ends_with(r#"/session-Task("s")"#))
             .unwrap();
-        assert_eq!(session.rect, [278., 575., width - 306., 46.]);
+        assert_eq!(session.rect, [278., 552., width - 306., 46.]);
         rt.click("session-edit-p");
         rt.frame(0.2);
         assert!(rt.find("project-settings-page").is_some());

@@ -29,12 +29,13 @@ fn crumbs(m: &Model, t: Theme, width: f32) -> (El, f32) {
         .key("file-breadcrumb")
         .label(tr("Path"))
         .w(width)
-        .h(40.)
-        .radius(20.)
+        .h(if t.classic { 40. } else { 34. })
+        .radius(if t.classic { 20. } else { shape::FIELD })
         .center_y()
-        .px(16.)
+        .px(if t.classic { 16. } else { 12. })
         .fill(t.control)
-        .clip_rounded(20.);
+        .border(if t.classic { 0. } else { 0.5 }, t.ink.alpha(0.12))
+        .clip_rounded(if t.classic { 20. } else { shape::FIELD });
     // The file keeps its width first. On narrow panes keep both endpoints accessible.
     let room = (width - 32.).max(0.);
     while parts.len() > 2 && room < parts.len() as f32 * 44. {
@@ -262,12 +263,13 @@ pub(in crate::ui::workspace) fn browser(m: &Model, t: Theme, width: f32) -> El {
     }
     let mut actions = row()
         .w(controls)
-        .h(40.)
+        .h(if t.classic { 40. } else { 34. })
         .px(4.)
         .gap(2.)
         .center_y()
-        .radius(20.)
-        .fill(t.control);
+        .radius(if t.classic { 20. } else { shape::FIELD })
+        .fill(t.control)
+        .border(if t.classic { 0. } else { 0.5 }, t.ink.alpha(0.12));
     if compact_revert {
         actions = actions.child(
             t.icon("history", tr("Revert to Saved"), Revert)

@@ -56,27 +56,6 @@ const CHOICES: &[Choice] = &[
     },
 ];
 
-pub(super) fn menu(m: &Model, tx: &mut Tx) {
-    let page = m.page.clone();
-    let active = m.web().map(|t| t.id);
-    let items = CHOICES
-        .iter()
-        .filter(|item| item.tool.available(m))
-        .map(|item| PopupItem::new(item.id, tr(item.title)));
-    tx.popup_menu(
-        PopupMenu::new().items(items),
-        "new-tab",
-        move |s: &mut State, pick, tx| {
-            if s.model.page == page
-                && s.model.web().map(|t| t.id) == active
-                && let Some(item) = CHOICES.iter().find(|item| Some(item.id) == pick)
-            {
-                s.act(Web(B::Tool(item.tool)), tx)
-            }
-        },
-    )
-}
-
 pub(super) fn chooser(m: &Model, t: Theme, width: f32) -> El {
     let choices: Vec<_> = CHOICES
         .iter()
@@ -94,7 +73,7 @@ pub(super) fn chooser(m: &Model, t: Theme, width: f32) -> El {
                 .padding(14.)
                 .radius(12.)
                 .continuous_corners()
-                .border(1., t.rule)
+                .border(t.hairline(), t.rule)
                 .hover(t.hover)
                 .press_scale(0.98)
                 .child(glyph(c.icon, 21., t.muted))
@@ -361,20 +340,55 @@ mod tests {
     }
 
     #[test]
-    fn menu_ignores_a_stale_selection_and_keeps_the_existing_page() {
+    fn a_new_tab_keeps_its_row_and_close_others_keeps_other_kinds() {
+        let mut rt = app().headless_runtime((1600., 900.), rune::Env::new(false, 1.));
+        rt.update(|s, _| preview::web_tabs(s));
+        rt.frame(0.);
+        rt.update(|s, tx| s.act(Web(B::New), tx));
+        rt.frame(0.2);
+        assert!(rt.state.model.web().unwrap().chooser());
+        assert!(rt.find("new-tab").is_some());
+        assert!(rt.find("tab-track").is_some());
+        rt.update(|s, tx| s.act(Web(B::Shell), tx));
+        rt.frame(0.2);
+        let shell = rt.state.model.web().unwrap().id;
+        rt.update(|s, tx| s.act(Web(B::Select(1)), tx));
+        rt.frame(0.);
+        rt.click("diff-tab");
+        rt.frame(0.2);
+        rt.click("kind-page");
+        rt.frame(0.2);
+        let shown = rt.state.model.web().unwrap().id;
+        let kept = rt.state.model.tabs().unwrap().list.iter()
+            .find(|t| t.kind() == crate::browser::Kind::Page && t.id != shown)
+            .unwrap()
+            .id;
+        let (x, y) = rt.find(&format!("tab-{kept}")).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        rt.resolve_popup(Some("others")).unwrap();
+        rt.frame(0.2);
+        let tabs = rt.state.model.tabs().unwrap();
+        assert!(tabs.list.iter().any(|t| t.id == shell), "a terminal is not a page");
+        assert_eq!(tabs.list.iter().filter(|t| t.kind() == crate::browser::Kind::Page).count(), 1);
+    }
+
+    #[test]
+    fn a_kind_goes_back_to_its_tab_and_plus_opens_another() {
         let mut rt = app().headless_runtime((1000., 680.), rune::Env::new(false, 1.));
         rt.update(|s, _| preview::web_tabs(s));
         rt.frame(0.);
-        rt.click("new-tab");
-        rt.frame(0.);
         rt.update(|s, tx| s.act(Web(B::Select(1)), tx));
-        rt.resolve_popup(Some("terminal")).unwrap();
+        rt.frame(0.);
+        rt.click("diff-tab");
+        rt.frame(0.2);
+        assert!(rt.state.model.web().is_none());
+        rt.click("kind-page");
         rt.frame(0.2);
         assert_eq!(rt.state.model.web().unwrap().url, "https://github.com/");
-        assert!(rt.state.web_views.shells.is_empty());
+        assert_eq!(rt.state.model.tabs().unwrap().list.len(), 3);
         rt.click("new-tab");
-        rt.frame(0.);
-        rt.resolve_popup(Some("page")).unwrap();
         rt.frame(0.2);
         let tabs = rt.state.model.tabs().unwrap();
         assert_eq!(tabs.list.len(), 4);

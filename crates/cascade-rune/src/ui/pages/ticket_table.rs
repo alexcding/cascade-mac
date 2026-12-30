@@ -142,7 +142,7 @@ fn refresh(m: &Model, t: Theme, board: bool) -> El {
             .size(28., 28.)
             .center()
             .radius(7.)
-            .border(1., t.rule)
+            .border(t.hairline(), t.rule)
             .hover(t.hover)
             .press_scale(0.94)
             .child(glyph("refresh", 16., t.ink)),
@@ -349,7 +349,7 @@ fn heading(m: &Model, t: Theme, c: table::Column, width: f32) -> El {
             .cursor(rune::Cursor::ResizeEw)
             .hit()
             .hover(t.hover)
-            .child(el().w(1.).h(14.).fill(t.rule))
+            .child(el().w(1.).h(14.).fill(if t.classic { t.rule } else { t.ink.alpha(0.) }))
             .on_drag(move |s: &mut State, d, tx| {
                 if d.phase == rune::Phase::Down {
                     d.data = width;
@@ -485,8 +485,8 @@ pub(super) fn tickets(m: &Model, t: Theme, width: f32) -> El {
         .w_full()
         .h(27.)
         .center_y()
-        .fill(t.ink.alpha(0.03))
-        .border_sides([0., 0., 0.6, 0.], t.rule);
+        .fill(t.ink.alpha(if t.classic { 0.03 } else { 0. }))
+        .border_sides([0., 0., 0.6, 0.], if t.classic { t.rule } else { t.ink.alpha(0.06) });
     for &(c, w) in &columns {
         header = header.child(heading(m, t, c, w));
     }
@@ -706,7 +706,7 @@ pub(super) fn board(m: &Model, t: Theme, dragging: bool) -> El {
                     .grow(1.)
                     .center()
                     .radius(8.)
-                    .border(1., t.rule)
+                    .border(t.hairline(), t.rule)
                     .hover(t.accent.alpha(0.13))
                     .child(label(&status, 12., 520., t.muted).truncate())
                     .accepts_payload(|_: &State, p| p.downcast_ref::<Row>().is_some())
@@ -856,7 +856,7 @@ fn board_card(t: Theme, m: &Model, v: &Value, id: &Row, links: &Links) -> El {
     let card = col()
         .w_full()
         .radius(8.)
-        .border(1., t.rule)
+        .border(t.hairline(), t.rule)
         .fill(t.surface)
         .px(12.)
         .py(11.)

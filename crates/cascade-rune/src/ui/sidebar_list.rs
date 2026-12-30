@@ -295,7 +295,7 @@ fn header(t: Theme, m: &Model, id: &str, name: &str, icon: Option<El>, expandabl
         .h(28.)
         .px(7.)
         .center_y()
-        .radius(shape::FIELD)
+        .radius(shape::ROW)
         .continuous_corners()
         .hover_group();
     if m.form.project_page() && m.form.project == id {
@@ -465,7 +465,7 @@ fn entry(
         .pl(if indent { 33. } else { 12. })
         .pr(12.)
         .gap(6.)
-        .radius(shape::FIELD)
+        .radius(shape::ROW)
         .continuous_corners()
         .fill(if selected {
             t.selected

@@ -377,7 +377,7 @@ pub(in crate::ui) fn view(m: &Model, t: Theme, height: f32) -> El {
                     .padding(6.)
                     .radius(shape::FIELD)
                     .fill(t.control)
-                    .border(1., t.rule)
+                    .border(t.hairline(), t.rule)
                     .focus_border(t.accent)
                     .color(t.ink)
                     .on_edit(move |s: &mut State| get(&mut s.model.form))
@@ -744,7 +744,7 @@ fn folders(m: &Model, t: Theme, project: &remote::projects::ProjectForm, height:
         .h((height - 238.).clamp(120., 286.))
         .radius(shape::FIELD)
         .clip_rounded(shape::FIELD)
-        .border(1., t.rule)
+        .border(t.hairline(), t.rule)
         .fill(t.control)
         .scroll(ScrollSpec::default());
     let content = if count == 0 {

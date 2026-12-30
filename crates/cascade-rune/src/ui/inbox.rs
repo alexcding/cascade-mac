@@ -121,7 +121,7 @@ fn controls(m: &Model, t: Theme, width: f32, counts: [usize; 3]) -> El {
         .gap(5.)
         .center_y()
         .radius(15.)
-        .border(1., t.rule)
+        .border(t.hairline(), t.rule)
         .fill(t.surface)
         .child(glyph("magnifying-glass", 14., t.muted))
         .child(

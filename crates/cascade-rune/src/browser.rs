@@ -15,6 +15,8 @@ pub enum Command {
     New,
     NewPage,
     Tool(Tool),
+    /// The pane's icon for a kind: back to its tab shown last, or the first one opened.
+    Kind(Kind),
     ToggleFavorites,
     RemoveBookmark(String),
     Link(String),
@@ -52,6 +54,16 @@ pub enum Command {
     EndShell(u64),
     RestartShell(u64),
 }
+/// What the pane shows, one icon each, as the native pane's strip has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Diff,
+    Files,
+    Terminal,
+    Page,
+    Chat,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
     Diff,
@@ -112,6 +124,17 @@ pub struct Tab {
     pub auto_sleep: bool,
 }
 impl Tab {
+    pub fn kind(&self) -> Kind {
+        if self.files.is_some() {
+            Kind::Files
+        } else if self.shell {
+            Kind::Terminal
+        } else if self.chat.is_some() {
+            Kind::Chat
+        } else {
+            Kind::Page
+        }
+    }
     fn replaceable(&self) -> bool {
         !self.shell
             && self.files.is_none()
@@ -156,6 +179,8 @@ pub struct Tabs {
     pub list: Vec<Tab>,
     pub selected: Option<u64>,
     pub(crate) visits: Vec<(String, String)>,
+    /// The tab each kind showed last, so its icon goes back to it.
+    pub(crate) shown: Vec<(Kind, u64)>,
 }
 impl Tabs {
     fn move_tab(&mut self, from: u64, to: u64) {
@@ -455,6 +480,46 @@ impl Model {
             self.work.compact_pane = self.compact();
         }
         match command {
+            Kind(kind) => {
+                use crate::browser::Kind as K;
+                if let Some(tabs) = self.browser.workspaces.get_mut(&self.page)
+                    && let Some(now) = tabs.selected.and_then(|id| tabs.list.iter().find(|t| t.id == id))
+                {
+                    let (was, id) = (now.kind(), now.id);
+                    tabs.shown.retain(|(k, _)| *k != was);
+                    tabs.shown.push((was, id));
+                }
+                if kind == K::Diff {
+                    if matches!(self.work.panel, Panel::Files | Panel::Editor) {
+                        self.work.panel = Panel::Changes;
+                    }
+                    return self.browse(Select(0));
+                }
+                if kind == K::Files
+                    && self.web().is_none()
+                    && matches!(self.work.panel, Panel::Files | Panel::Editor)
+                    && !self.tabs().is_some_and(|tabs| tabs.list.iter().any(|t| t.files.is_some()))
+                {
+                    return effects;
+                }
+                let last = self.tabs().and_then(|tabs| {
+                    let mine = |id: &u64| tabs.list.iter().any(|t| t.id == *id && t.kind() == kind);
+                    let before = tabs.shown.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id);
+                    tabs.selected
+                        .filter(mine)
+                        .or(before.filter(mine))
+                        .or_else(|| tabs.list.iter().rev().find(|t| t.kind() == kind).map(|t| t.id))
+                });
+                if let Some(id) = last {
+                    return self.browse(Select(id));
+                }
+                return self.browse(Tool(match kind {
+                    K::Files => crate::browser::Tool::Files,
+                    K::Terminal => crate::browser::Tool::Terminal,
+                    K::Chat => crate::browser::Tool::Chat,
+                    _ => crate::browser::Tool::Page,
+                }));
+            }
             Tool(tool) => {
                 if !tool.available(self) {
                     return effects;
@@ -1409,9 +1474,7 @@ mod tests {
             let mut rt = app().headless_runtime((1000., 680.), rune::Env::new(scale == 2., scale));
             rt.update(|s, _| preview::workspace(s));
             rt.frame(0.);
-            rt.click("new-tab");
-            rt.frame(0.);
-            rt.resolve_popup(Some("page")).unwrap();
+            rt.click("kind-page");
             rt.frame(0.);
             assert!(rt.find("web-address").is_some());
             assert!(rt.native_views().is_empty());

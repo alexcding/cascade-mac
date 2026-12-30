@@ -6,8 +6,8 @@ pub(in crate::ui) fn start(m: &Model, t: Theme) -> El {
     t.popup(
         "new-automation",
         tr("New Automation"),
-        t.toolbar_group()
-            .px(10.)
+        t.pill()
+            .px(12.)
             .gap(5.)
             .child(glyph("plus-medium", 17., t.ink))
             .child(label(tr("New Automation"), 13., 460., t.ink))
@@ -65,7 +65,7 @@ pub(in crate::ui) fn deletion(t: Theme, item: &Value, width: f32) -> El {
             .gap(12.)
             .radius(shape::SHEET)
             .continuous_corners()
-            .border(1., t.rule)
+            .border(t.hairline(), t.rule)
             .fill(t.surface)
             .key("automation-delete-confirm")
             .child(label(msg, 15., 620., t.ink).wrap_anywhere().max_lines(4))
@@ -120,8 +120,8 @@ fn templates(mut view: El, t: Theme, width: f32, groups: &[Group]) -> El {
                     .padding(12.)
                     .gap(6.)
                     .radius(10.)
-                    .border(1., t.rule)
-                    .fill(t.ink.alpha(0.015))
+                    .border(t.hairline(), t.rule)
+                    .fill(t.card_fill())
                     .hover(t.hover)
                     .press_scale(0.988)
                     .child(
@@ -398,11 +398,11 @@ pub(in crate::ui) fn library_view(m: &Model, t: Theme, width: f32) -> El {
     let head = line(t)
         .h(30.)
         .gap(8.)
-        .child(label(tr("Name"), 11.5, 540., t.muted).grow(1.).min_w(0.));
+        .child(label(tr("Name"), 12., if t.classic { 540. } else { 450. }, t.muted).grow(1.).min_w(0.));
     let header = cells(
         t, width, head, tr("Runs"), tr("Project"), tr("Next Run"), tr("Last Run"), true,
     )
-    .child(label(tr("Status"), 11.5, 540., t.muted).w(62.))
+    .child(label(tr("Status"), 12., if t.classic { 540. } else { 450. }, t.muted).w(62.))
     .child(el().w(28.));
     let mut grid = table(t).key("automation-list").child(header);
     if groups.is_empty() {
@@ -420,7 +420,7 @@ pub(in crate::ui) fn library_view(m: &Model, t: Theme, width: f32) -> El {
             line(t)
                 .h(30.)
                 .gap(6.)
-                .fill(t.ink.alpha(0.015))
+                .fill(t.card_fill())
                 .key(format!("automation-section-{}", group.name))
                 .child(label(tr(group.name), 12., 580., t.ink))
                 .child(label(group.items.len().to_string(), 12., 420., t.muted)),

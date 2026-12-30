@@ -85,14 +85,21 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
         }
     }
     items.sort_by_key(|x| (x.0, x.1));
-    let mut chips = row().w_full().gap(4.).px(8.).pt(8.).pb(2.);
+    // Mochis' Jump To: a white dialog over the dimmed window, quiet headings, round rows.
+    let quiet = !t.classic;
+    let faint = Color::srgb(if t.dark { 0x858585 } else { 0x808080 });
+    let mut chips = if quiet {
+        row().w_full().gap(4.).px(16.).pb(4.)
+    } else {
+        row().w_full().gap(4.).px(8.).pt(8.).pb(2.)
+    };
     for (i, title) in [tr("All"), tr("Sessions"), tr("Chats")].into_iter().enumerate() {
         chips = chips.child(
             click(
                 row()
-                    .px(8.)
-                    .h(24.)
-                    .radius(shape::capsule(24.))
+                    .px(if quiet { 12. } else { 8. })
+                    .h(if quiet { 28. } else { 24. })
+                    .radius(if quiet { 14. } else { shape::capsule(24.) })
                     .center()
                     .hover(t.hover)
                     .fill(if f.scope == i {
@@ -113,7 +120,11 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
             .a11y_selected(f.scope == i),
         )
     }
-    let mut list = col().w_full().padding(8.);
+    let mut list = if quiet {
+        col().w_full().px(8.).pb(8.).gap(2.)
+    } else {
+        col().w_full().padding(8.)
+    };
     let index = f
         .highlighted
         .as_ref()
@@ -121,7 +132,7 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
         .unwrap_or(0);
     let mut pages = Vec::new();
     let mut last = "";
-    let mut h = 16f32;
+    let mut h = if quiet { 8f32 } else { 16f32 };
     let today = Local::now().date_naive();
     for (i, (rank, date, page, title, project)) in items.into_iter().enumerate() {
         let day = date
@@ -130,14 +141,21 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
             .unwrap_or(tr("Older"));
         if q.is_empty() && day != last {
             last = day;
-            h += 26.;
-            list = list.child(
+            h += if quiet { 30. } else { 26. };
+            list = list.child(if quiet {
+                row()
+                    .h(28.)
+                    .px(8.)
+                    .pt(4.)
+                    .center_y()
+                    .child(label(day, 12., 450., faint))
+            } else {
                 row()
                     .h(26.)
                     .center_y()
                     .px(8.)
-                    .child(label(day, 12., 550., t.muted)),
-            )
+                    .child(label(day, 12., 550., t.muted))
+            })
         }
         let icon = if matches!(page, Page::Chat(_)) {
             "bubble-text"
@@ -145,7 +163,12 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
             "tool-terminal"
         };
         let snippet = f.hits.get(&page).map(|(_, text)| text);
-        let line_h = if snippet.is_some() { 52. } else { 36. };
+        let line_h = match (quiet, snippet.is_some()) {
+            (true, true) => 50.,
+            (true, false) => 48.,
+            (false, true) => 52.,
+            (false, false) => 36.,
+        };
         let mut name = col()
             .min_w(0.)
             .grow(1.)
@@ -168,22 +191,41 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
         pages.push((identity.clone(), action.clone()));
         list = list.child(
             click(
-                row()
-                    .w_full()
-                    .h(line_h)
-                    .radius(shape::CARD)
-                    .continuous_corners()
-                    .center_y()
-                    .gap(8.)
-                    .px(8.)
-                    .fill(if index == i {
-                        t.selected
-                    } else {
-                        t.ink.alpha(0.)
-                    })
-                    .child(glyph(icon, 18., t.muted))
-                    .child(name)
-                    .child(label(project, 12., 430., t.muted).max_w(150.).truncate()),
+                if quiet {
+                    row()
+                        .w_full()
+                        .h(line_h)
+                        .radius(12.)
+                        .center_y()
+                        .gap(10.)
+                        .px(8.)
+                        .hover(t.hover)
+                        .fill(if index == i {
+                            t.ink.alpha(0.08)
+                        } else {
+                            t.ink.alpha(0.)
+                        })
+                        .child(row().size(30., 30.).center().child(glyph(icon, 17., t.muted)))
+                        .child(name)
+                        .child(label(project, 13., 400., faint).max_w(150.).truncate())
+                } else {
+                    row()
+                        .w_full()
+                        .h(line_h)
+                        .radius(shape::CARD)
+                        .continuous_corners()
+                        .center_y()
+                        .gap(8.)
+                        .px(8.)
+                        .fill(if index == i {
+                            t.selected
+                        } else {
+                            t.ink.alpha(0.)
+                        })
+                        .child(glyph(icon, 18., t.muted))
+                        .child(name)
+                        .child(label(project, 12., 430., t.muted).max_w(150.).truncate())
+                },
                 &title,
                 action,
             )
@@ -194,7 +236,7 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
                 }
             }),
         );
-        h += line_h;
+        h += line_h + if quiet { 2. } else { 0. };
     }
     if !m.error.is_empty() {
         h += 34.;
@@ -220,28 +262,48 @@ pub(super) fn view(m: &Model, t: Theme, width: f32, height: f32) -> El {
             t.muted,
         )))
     }
-    let h = h.min(380.).min(height - 143.);
-    let field = text_input(&f.name, TextStyle::new(15., 400.))
+    let h = if quiet {
+        h.min(460.).min(height - 180.)
+    } else {
+        h.min(380.).min(height - 143.)
+    };
+    let field = text_input(&f.name, TextStyle::new(if quiet { 14. } else { 15. }, 400.))
         .single_line()
         .autofocus()
         .key("thread-search-field")
         .label(tr("Search Threads"))
         .placeholder(tr("Search sessions and chats…"), t.muted)
         .w_full()
-        .px(16.)
-        .h(40.)
-        .pt(10.)
+        .px(if quiet { 0. } else { 16. })
+        .h(if quiet { 20. } else { 40. })
+        .pt(if quiet { 0. } else { 10. })
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.model.form.name)
         .on_input_change(|s: &mut State, tx| {
             s.act(Action::QueryChanged, tx);
             tx.scroll_into_view("search-0")
         });
-    panel(t, Sheet::Search, tr("Search Threads"), 500., true)
-        .absolute((width - 500.) / 2., (height - h - 87.).clamp(56., 104.))
-        .child(field)
-        .child(rule(t))
-        .child(chips)
+    let card = if quiet {
+        // Centered by the dimmed layer it stands on.
+        panel(t, Sheet::Search, tr("Search Threads"), 560., true)
+            .fill(t.raised)
+            .child(
+                row()
+                    .w_full()
+                    .h(52.)
+                    .px(20.)
+                    .gap(8.)
+                    .center_y()
+                    .child(glyph("magnifying-glass", 18., t.muted))
+                    .child(field.grow(1.).min_w(0.)),
+            )
+    } else {
+        panel(t, Sheet::Search, tr("Search Threads"), 500., true)
+            .absolute((width - 500.) / 2., (height - h - 87.).clamp(56., 104.))
+            .child(field)
+            .child(rule(t))
+    };
+    card.child(chips)
         .child(scroll("results").min_h(h).max_h(h).child(list))
         .on_key_preview(move |s: &mut State, k, tx| {
             match k.key {

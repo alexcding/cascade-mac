@@ -4,11 +4,14 @@ fn section(t: Theme, name: &str) -> El {
     label(name, 15., 620., t.ink).pt(12.).role("heading")
 }
 fn table(t: Theme) -> El {
+    if !t.classic {
+        return col().w_full();
+    }
     col()
         .w_full()
         .radius(shape::CARD)
         .continuous_corners()
-        .border(1., t.rule)
+        .border(t.hairline(), t.rule)
         .fill(t.ink.alpha(0.018))
         .clip_rounded(shape::CARD)
 }
@@ -19,7 +22,7 @@ fn line(t: Theme) -> El {
         .px(14.)
         .center_y()
         .gap(10.)
-        .border_sides([0., 0., 0.6, 0.], t.rule)
+        .border_sides([0., 0., if t.classic { 0.6 } else { 0.5 }, 0.], if t.classic { t.rule } else { t.ink.alpha(0.06) })
 }
 fn title(t: Theme, name: &str) -> El {
     label(name, 13., 520., t.ink).grow(1.).min_w(0.).truncate()
@@ -43,7 +46,7 @@ fn search(m: &Model, t: Theme) -> El {
         .center_y()
         .gap(6.)
         .radius(8.)
-        .border(1., t.rule)
+        .border(t.hairline(), t.rule)
         .fill(t.ink.alpha(0.02))
         .child(glyph("magnifying-glass", 16., t.muted))
         .child(
@@ -93,7 +96,7 @@ pub fn view(m: &Model, t: Theme, width: f32, dragging: bool) -> El {
                                 .center()
                                 .radius(shape::CARD)
                                 .continuous_corners()
-                                .border(1., t.rule)
+                                .border(t.hairline(), t.rule)
                                 .child(glyph("folder-2", 22., t.muted)),
                         )
                         .child(label(tr("No projects yet"), 13., 620., t.muted).pt(9.))

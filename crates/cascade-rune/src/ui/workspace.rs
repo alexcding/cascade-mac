@@ -645,14 +645,10 @@ pub fn inspector(s: &State, cx: &mut Cx<State>, t: Theme, w: f32, maximized: boo
 fn files_view(m: &super::Model, t: Theme) -> El {
     let filter = m.file_filter();
     let model = filter.model_id();
-    let mut search = row()
-        .h(30.)
-        .w_full()
-        .px(9.)
-        .gap(5.)
-        .center_y()
-        .radius(shape::capsule(30.))
-        .fill(t.hover)
+    let mut search = t.field_box(
+        row().h(30.).w_full().px(9.).gap(5.).center_y(),
+        30.,
+    )
         .child(glyph("magnifying-glass", 16., t.muted))
         .child(
             text_input(filter, TextStyle::new(13., 420.))
@@ -742,9 +738,6 @@ fn files_view(m: &super::Model, t: Theme) -> El {
 fn file_tabs(m: &super::Model, t: Theme, width: f32) -> El {
     let work = &m.work;
     let mut bar = row().h(40.).w_full().center_y().px(8.).gap(4.);
-    if m.files_tab().is_none() {
-        bar = bar.child(t.button(tr("Diff"), Open(Panel::Changes)).key("diff-tab"));
-    }
     let count = ((width - 135.) / 130.).floor().max(1.) as usize;
     let current = work
         .open_files

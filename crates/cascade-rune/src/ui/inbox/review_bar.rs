@@ -385,7 +385,7 @@ fn editor(s: &State, t: Theme, id: Attempt, edit: &TextEdit) -> El {
                 .padding(6.)
                 .single_line()
                 .color(t.ink)
-                .border(1., t.rule)
+                .border(t.hairline(), t.rule)
                 .focus_border(t.accent)
                 .radius(6.)
                 .on_edit_opt(|s: &mut State| s.header.edit.as_mut())

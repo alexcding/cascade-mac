@@ -167,24 +167,29 @@ pub(super) fn totals(m: &Model, t: Theme, width: f32) -> El {
         cells.push((tr("Tickets assigned"), assigned, Page::Tickets))
     }
     let columns = if width - 56. >= 900. { cells.len() } else { 2 };
+    let quiet = !t.classic;
     let mut grid = col()
         .w_full()
         .key("dashboard-totals")
         .radius(shape::CARD)
         .continuous_corners()
-        .clip_rounded(shape::CARD)
-        .fill(t.ink.alpha(0.015))
-        .border(1., t.rule);
+        .clip_rounded(shape::CARD);
+    if !quiet {
+        grid = grid.fill(t.card_fill()).border(t.hairline(), t.rule);
+    }
     for (i, group) in cells.chunks(columns).enumerate() {
-        if i > 0 {
+        if i > 0 && !quiet {
             grid = grid.child(el().h(1.).w_full().fill(t.rule))
         }
-        let mut line = row().w_full().h(83.);
+        let mut line = row().w_full().h(if quiet { 72. } else { 83. }).gap(if quiet { 8. } else { 0. });
         for j in 0..columns {
-            if j != 0 {
+            if j != 0 && !quiet {
                 line = line.child(el().w(1.).h_full().fill(t.rule))
             }
-            let mut cell = col().w(0.).grow(1.).h_full().px(20.).pt(15.).gap(7.);
+            let mut cell = col().w(0.).grow(1.).h_full().px(if quiet { 12. } else { 20. }).pt(if quiet { 10. } else { 15. }).gap(if quiet { 4. } else { 7. });
+            if quiet {
+                cell = cell.radius(shape::ROW);
+            }
             if let Some((title, n, page)) = group.get(j) {
                 cell = click(
                     cell.hover(t.hover)
@@ -231,7 +236,7 @@ fn session_columns(t: Theme, wide: bool, chat: bool, cells: [El; 5]) -> El {
         .center_y()
         .px(14.)
         .gap(if wide { 14. } else { 8. })
-        .border_sides([0., 0., 0.5, 0.], t.rule);
+        .border_sides([0., 0., 0.5, 0.], if t.classic { t.rule } else { t.ink.alpha(0.06) });
     for (index, cell) in cells.into_iter().enumerate() {
         if (chat || !wide) && (index == 2 || index == 3) {
             continue;
@@ -302,13 +307,15 @@ pub(super) fn sessions(m: &Model, t: Theme, width: f32) -> El {
         if selected.is_some_and(|x| x.info.id != p.info.id) {
             continue;
         }
-        let mut rows = col()
-            .w_full()
-            .radius(shape::CARD)
-            .continuous_corners()
-            .border(1., t.rule)
-            .fill(t.ink.alpha(0.015))
-            .clip_rounded(shape::CARD);
+        let mut rows = col().w_full();
+        if t.classic {
+            rows = rows
+                .radius(shape::CARD)
+                .continuous_corners()
+                .border(t.hairline(), t.rule)
+                .fill(t.card_fill())
+                .clip_rounded(shape::CARD);
+        }
         let mut count = 0;
         let mut active = 0;
         let mut first_chat = true;
@@ -365,8 +372,9 @@ pub(super) fn sessions(m: &Model, t: Theme, width: f32) -> El {
                     .child(pair(t, &name, &p.info.name).grow(1.).min_w(0.))
             } else {
                 if !chat && count == 0 {
-                    let headings = [tr("Status"), tr("Session"), tr("Doing Now"), tr("Pull Request"), tr("Agent")].map(|s| tr(s).to_uppercase())
-                        .map(|s| label(s, 10.5, 600., t.muted).truncate());
+                    let headings = [tr("Status"), tr("Session"), tr("Doing Now"), tr("Pull Request"), tr("Agent")]
+                        .map(|s| if t.classic { tr(s).to_uppercase() } else { tr(s).to_owned() })
+                        .map(|s| if t.classic { label(s, 10.5, 600., t.muted) } else { label(s, 12., 450., t.muted) }.truncate());
                     rows = rows.child(
                         session_columns(t, wide, false, headings)
                             .h(37.)
@@ -380,17 +388,29 @@ pub(super) fn sessions(m: &Model, t: Theme, width: f32) -> El {
                             .h(32.)
                             .center_y()
                             .px(14.)
-                            .child(label(tr("CHATS"), 10.5, 600., t.muted)),
+                            .child(if t.classic {
+                                label(tr("CHATS"), 10.5, 600., t.muted)
+                            } else {
+                                label(tr("Chats"), 12., 450., t.muted)
+                            }),
                     );
                     first_chat = false;
                 }
-                let badge = row().child(
-                    label(title, 11., 530., ink)
-                        .px(8.)
-                        .py(3.)
-                        .radius(10.)
-                        .fill(ink.alpha(0.12)),
-                );
+                let badge = if t.classic {
+                    row().child(
+                        label(title, 11., 530., ink)
+                            .px(8.)
+                            .py(3.)
+                            .radius(10.)
+                            .fill(ink.alpha(0.12)),
+                    )
+                } else {
+                    row()
+                        .gap(6.)
+                        .center_y()
+                        .child(el().size(6., 6.).radius(3.).fill(ink))
+                        .child(label(title, 12., 450., if status == Status::Idle && review.is_none() { t.muted } else { t.ink }).truncate())
+                };
                 let message = activity.map_or("", |a| a.preview(!chat));
                 let age = activity.map_or_else(String::new, |a| sidebar::age(a.last, now));
                 let pull = review

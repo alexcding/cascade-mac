@@ -86,17 +86,16 @@ pub(super) fn view(s: &State, f: &Form, t: Theme, width: f32) -> El {
     let mut bar = row()
         .w_full()
         .h(52.)
-        .border_sides([0., 0., 0.5, 0.], t.rule)
         .window_drag()
         .center_y()
         .pl(if m.hide_sidebar { 86. } else { 20. })
         .gap(8.);
     if m.hide_sidebar {
-        bar = bar.child(t.toolbar_group().child(t.icon(
+        bar = bar.child(t.round(
             "sidebar-simple-left-wide",
             tr("Show Sidebar"),
             Action::Sidebar,
-        )))
+        ))
     }
     bar = bar.child(label(tr("New Task"), 15., 610., t.ink));
     let mut heading = row().w_full().center();

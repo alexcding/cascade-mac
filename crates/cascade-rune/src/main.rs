@@ -656,12 +656,15 @@ fn app() -> App<State> {
         } else {
             &[]
         },
+        // Inter, as Mochis has it. The system font and PingFang draw what Inter has no glyph for.
+        #[cfg(target_os = "macos")]
+        fonts: &[include_bytes!("../fonts/Inter.ttf")],
         #[cfg(target_os = "macos")]
         families: match han {
-            Some("PingFang SC") => ("system-ui, PingFang SC", "ui-monospace, PingFang SC"),
-            Some("PingFang TC") => ("system-ui, PingFang TC", "ui-monospace, PingFang TC"),
-            Some("PingFang HK") => ("system-ui, PingFang HK", "ui-monospace, PingFang HK"),
-            _ => ("system-ui", "ui-monospace"),
+            Some("PingFang SC") => ("Inter, system-ui, PingFang SC", "ui-monospace, PingFang SC"),
+            Some("PingFang TC") => ("Inter, system-ui, PingFang TC", "ui-monospace, PingFang TC"),
+            Some("PingFang HK") => ("Inter, system-ui, PingFang HK", "ui-monospace, PingFang HK"),
+            _ => ("Inter, system-ui", "ui-monospace"),
         },
         ..AppSpec::new("Cascade", size, State::new, ui::view)
     };

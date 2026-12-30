@@ -45,13 +45,13 @@ fn input(
         .label(title)
         .single_line()
         .w_full()
-        .h(24.)
-        .pt(4.)
+        .h(if t.classic { 24. } else { 30. })
+        .pt(if t.classic { 4. } else { 7. })
         .radius(shape::FIELD)
         .continuous_corners()
-        .px(6.)
-        .fill(if t.dark { t.hover } else { t.surface })
-        .border(1., t.rule)
+        .px(if t.classic { 6. } else { 10. })
+        .fill(if t.classic && t.dark { t.hover } else { t.raised })
+        .border(if t.classic { 1. } else { 0.5 }, if t.classic { t.rule } else { t.ink.alpha(0.15) })
         .focus_border(t.accent)
         .color(t.ink)
         .on_edit(move |s: &mut State| get(&mut s.model.form))
@@ -59,7 +59,8 @@ fn input(
 
 fn panel(t: Theme, sheet: Sheet, title: &str, width: f32, popover: bool) -> El {
     let radius = match sheet {
-        Sheet::Search => shape::SEARCH,
+        Sheet::Search if t.classic => shape::SEARCH,
+        Sheet::Search => shape::SHEET,
         _ if popover => shape::POPOVER,
         _ => shape::SHEET,
     };
@@ -71,8 +72,15 @@ fn panel(t: Theme, sheet: Sheet, title: &str, width: f32, popover: bool) -> El {
         .radius(radius)
         .continuous_corners()
         .clip_rounded(radius)
-        .border(0.8, t.rule)
-        .fill(if t.dark { t.control } else { t.surface })
+        .border(if t.classic { 0.8 } else { 0.5 }, if t.classic { t.rule } else { t.ink.alpha(0.08) })
+        .fill(match (t.classic, t.dark) {
+            (true, true) => t.control,
+            (true, false) => t.surface,
+            // Mochis' dialog: the page's own gray, and a little lighter in the dark.
+            (false, _) if t.settings => t.surface,
+            (false, dark) => Color::srgb(if dark { 0x202020 } else { 0xfcfcfc }),
+        })
+        .shadow(8., 36., Color::BLACK.alpha(if t.classic { 0. } else if t.dark { 0.35 } else { 0.14 }))
         .modal_tx(popover, cancel)
         .on_escape(cancel)
 }
@@ -94,12 +102,14 @@ fn footer(m: &Model, t: Theme, title: &str) -> El {
         .w_full()
         .gap(8.)
         .center_y()
-        .child(flex())
-        .child(
+        .children(t.classic.then(flex))
+        .child(spread(
+    t,
             t.push_button(tr("Cancel"), Action::Show(Sheet::Closed), false, busy)
                 .key("cancel"),
-        )
-        .child(
+        ))
+        .child(spread(
+    t,
             t.push_button(
                 if busy { tr("Saving…") } else { title },
                 Action::Submit,
@@ -111,7 +121,34 @@ fn footer(m: &Model, t: Theme, title: &str) -> El {
                         .any(|r| matches!(r, Read::Detect(..) | Read::Setup(..))),
             )
             .key("submit"),
-        )
+        ))
+}
+/// A dialog's title. Mochis centers it, with a close button at the end.
+fn head(t: Theme, title: &str, size: f32, weight: f32) -> El {
+    if t.classic {
+        return label(title, size, weight, t.ink)
+            .w_full()
+            .wrap_anywhere()
+            .max_lines(2);
+    }
+    let close = t
+        .icon("cross-small", tr("Close"), Action::Show(Sheet::Closed))
+        .key("close-sheet")
+        .pin(None, Some(0.), Some(0.), None);
+    row()
+        .w_full()
+        .min_h(32.)
+        .px(36.)
+        .center()
+        .child(label(title, 17., 450., t.ink).wrap_anywhere().max_lines(2).min_w(0.).shrink())
+        .child(close)
+}
+/// A button at the end of a dialog. Mochis' share the row as wide pills.
+fn spread(t: Theme, button: El) -> El {
+    if t.classic {
+        return button;
+    }
+    button.grow(1.).min_w(0.).h(32.).radius(shape::capsule(32.))
 }
 fn rule(t: Theme) -> El {
     el().h(1.).w_full().fill(t.rule)
@@ -130,7 +167,8 @@ fn alert(m: &Model, t: Theme) -> El {
 pub fn view(state: &State, t: Theme, width: f32, height: f32, available: f32, pane: f32) -> El {
     let m = &state.model;
     let centered = col().w_full().h_full().absolute(0., 0.).center();
-    let dim = centered.fill(Color::BLACK.alpha(if t.dark { 0.30 } else { 0.15 }));
+    // Mochis dims the window by 30% under every dialog, light or dark.
+    let dim = centered.fill(Color::BLACK.alpha(if !t.classic || t.dark { 0.30 } else { 0.15 }));
     match m.form.sheet {
         Sheet::Welcome => dim.child(preferences::welcome::view(m, t, width, height)),
         Sheet::Product => dim.child(product::view(state, t, height)),
@@ -139,7 +177,7 @@ pub fn view(state: &State, t: Theme, width: f32, height: f32, available: f32, pa
             panel(t, Sheet::Clear, tr("Clear Conversation"), 390., false)
                 .padding(20.)
                 .gap(12.)
-                .child(label(tr("Clear this conversation?"), 16., 610., t.ink))
+                .child(head(t, tr("Clear this conversation?"), 16., 610.))
                 .child(
                     label(
                         tr("The agent forgets everything said so far. The worktree is not touched."),
@@ -176,7 +214,7 @@ pub fn view(state: &State, t: Theme, width: f32, height: f32, available: f32, pa
             let mut body = panel(t, m.form.sheet, title, 360., false)
                 .padding(20.)
                 .gap(12.)
-                .child(label(title, 14., 600., t.ink));
+                .child(head(t, title, 14., 600.));
             if delete {
                 body = body.child(
                     label(
@@ -212,6 +250,13 @@ pub fn view(state: &State, t: Theme, width: f32, height: f32, available: f32, pa
             dim.child(body.child(footer(m, t, if delete { tr("Delete") } else { tr("Rename") })))
         }
         Sheet::Tray => dim.child(tray_panel::view(m, t, height)),
+        Sheet::Search if !t.classic => col()
+            .w_full()
+            .h_full()
+            .absolute(0., 0.)
+            .fill(Color::BLACK.alpha(0.30))
+            .pt((height * 0.14).max(40.))
+            .child(row().w_full().center().child(search::view(m, t, width, height))),
         Sheet::Search => search::view(m, t, width, height),
         Sheet::Commit => git::commit(m, t, width, height),
         Sheet::Discard => dim.child(git::discard(m, t)),
@@ -254,7 +299,7 @@ fn removal(m: &Model, t: Theme, height: f32) -> El {
     let mut card = panel(t, Sheet::RemoveTask, title, 430., false)
         .padding(20.)
         .gap(12.)
-        .child(label(title, 15., 600., t.ink));
+        .child(head(t, title, 15., 600.));
     let mut info = col()
         .w_full()
         .gap(10.)
@@ -318,16 +363,18 @@ fn removal(m: &Model, t: Theme, height: f32) -> El {
             .w_full()
             .gap(8.)
             .center_y()
-            .child(flex())
-            .child(
+            .children(t.classic.then(flex))
+            .child(spread(
+                t,
                 t.push_button(tr("Cancel"), Action::Show(Sheet::Closed), false, busy)
                     .key("cancel"),
-            )
-            .child(
+            ))
+            .child(spread(
+                t,
                 danger
                     .push_button(confirm, Action::Submit, true, busy || preview.is_none())
                     .key("submit"),
-            ),
+            )),
     )
 }
 
@@ -485,12 +532,7 @@ fn remove_project(m: &Model, t: Theme, height: f32) -> El {
     let mut card = panel(t, Sheet::RemoveProject, &title, 430., false)
         .padding(20.)
         .gap(12.)
-        .child(
-            label(title, 15., 600., t.ink)
-                .w_full()
-                .wrap_anywhere()
-                .max_lines(2),
-        );
+        .child(head(t, &title, 15., 600.));
     let tasks = m
         .library
         .tasks
@@ -539,14 +581,21 @@ fn remove_project(m: &Model, t: Theme, height: f32) -> El {
     }
     let mut danger = t;
     danger.accent = t.danger;
-    let mut buttons = row().w_full().center_y().gap(8.).child(flex()).child(
-        t.push_button(tr("Cancel"), Action::Show(Sheet::Closed), false, busy)
-            .key("cancel"),
-    );
+    let mut buttons = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .children(t.classic.then(flex))
+        .child(spread(
+            t,
+            t.push_button(tr("Cancel"), Action::Show(Sheet::Closed), false, busy)
+                .key("cancel"),
+        ));
     if waiting && !m.error.is_empty() {
-        buttons = buttons.child(t.button(tr("Retry"), Action::RemoveProject(id.clone())))
+        buttons = buttons.child(spread(t, t.button(tr("Retry"), Action::RemoveProject(id.clone()))))
     } else {
-        buttons = buttons.child(
+        buttons = buttons.child(spread(
+            t,
             danger
                 .push_button(
                     tr("Delete Project"),
@@ -555,7 +604,7 @@ fn remove_project(m: &Model, t: Theme, height: f32) -> El {
                     waiting || !empty || busy,
                 )
                 .key("submit"),
-        )
+        ))
     }
     card.child(buttons)
 }

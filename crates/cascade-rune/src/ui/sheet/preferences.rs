@@ -42,19 +42,28 @@ fn appearance(m: &Model, t: Theme) -> El {
     })
 }
 fn section(t: Theme, title: &str) -> El {
+    if !t.classic {
+        // A quiet name over each card.
+        return label(title, 13., 450., t.muted).px(10.).pt(19.);
+    }
     label(title, 13., 675., t.ink).px(10.).pt(19.)
 }
 fn hint(t: Theme, title: &str) -> El {
     label(title, 11.5, 420., t.muted).w_full().wrap_anywhere()
 }
 fn card(t: Theme) -> El {
-    col()
+    let card = col()
         .w_full()
         .padding(10.)
-        .radius(12.)
+        .radius(if t.classic { 12. } else { shape::CARD })
         .continuous_corners()
         .gap(10.)
-        .fill(t.control)
+        .fill(t.control);
+    if t.classic {
+        return card;
+    }
+    // Mochis' card: white with a hairline around it.
+    card.border(0.5, t.ink.alpha(0.07))
 }
 fn line(t: Theme, title: &str, note: &str, control: El) -> El {
     let mut text = col()
@@ -669,7 +678,12 @@ pub(super) fn view(s: &State, t: Theme, width: f32, height: f32) -> El {
         )
         .key("settings-toggle")
     };
-    let mut bar = row().w_full().h(34.).center_y().px(12.).gap(8.);
+    let mut bar = row()
+        .w_full()
+        .h(if t.classic { 34. } else { 58. })
+        .center_y()
+        .px(if t.classic { 12. } else { 22. })
+        .gap(8.);
     if m.settings.sidebar_hidden {
         bar = bar.child(toggle())
     } else {
@@ -690,10 +704,14 @@ pub(super) fn view(s: &State, t: Theme, width: f32, height: f32) -> El {
                     )
                     .child(side),
             )
-            .child(el().w(1.).h_full().fill(t.rule))
+            .child(el().w(if t.classic { 1. } else { 0.5 }).h_full().fill(t.rule))
     }
     bar = bar
-        .child(label(title, 14., 640., t.ink))
+        .child(if t.classic {
+            label(title, 14., 640., t.ink)
+        } else {
+            label(title, 20., 500., t.ink)
+        })
         .child(flex())
         .child(
             t.icon("cross-small", tr("Close Settings"), Action::Show(Sheet::Closed))
@@ -728,7 +746,7 @@ pub(super) fn view(s: &State, t: Theme, width: f32, height: f32) -> El {
         .grow(1.)
         .fill(t.surface)
         .child(bar)
-        .child(rule(t));
+        .children(t.classic.then(|| rule(t)));
     if !m.error.is_empty() {
         detail = detail.child(error(t, tr(&m.error)))
     }
