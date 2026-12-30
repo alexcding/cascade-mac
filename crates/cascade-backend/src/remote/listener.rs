@@ -337,6 +337,8 @@ struct Notified {
 /// `{wanted}`: whether this device is told that an agent finished or asks (`news`).
 async fn notifications(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(asked): Json<Notified>) -> Result<Json<Value>, ApiError> {
     store::set_notified(&state.db, &id, asked.wanted).await?;
+    // Settings → Notifications shows it.
+    state.publish(crate::Event::RemoteClients);
     Ok(Json(json!({ "ok": true })))
 }
 

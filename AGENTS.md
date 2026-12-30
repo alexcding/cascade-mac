@@ -320,7 +320,7 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   goes back to the terminal at once, unless the CLI shows its own beside the hook
   (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
-  Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → CLIs → Codex
+  Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → Agents → Codex
   permissions turns it off (`CodexDriver.yolo`): it asks nothing, so nothing reaches the bridge.
 - **What a terminal's agent asks is answered from the iPhone too** (`remote/listener.rs` `session_answer`, `ios/Scenes/AgentAskCard.swift`):
   the phone reads it with the conversation (`asks=true` → `asks`, each prompt whole, as the Mac's own card has it) and answers by the
@@ -463,7 +463,7 @@ the message box is the app's over its foot (`TerminalChatPage`). `TerminalChat` 
 
 Both, on the iPhone too, are read from their end (`ChatPart`, one for both apps): the last two of the person's messages with what came of them, further back until
 there are about two windows of text (`agents::first_ask`), so that a chat shows at once, and ten more each time
-the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. The room
+the reader comes within a window of the first (the view's `nearTop`); each read after starts at the message the part does. The room
 over the first message says when those take over 0.2 seconds, and offers another try when they could not be had (`Chat::top` in the view, `makeRoom` on the iPhone).
 It stays that size whatever it says, so nothing read moves. A chat
 switched to is where it was left, or at its end if it was left there, and one never opened starts at its end. To hold that and to
@@ -480,7 +480,7 @@ The box is one painted sheet (`ComposerSheet`; `RaisedSheet`, a little off the p
 conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). New Task's box has a grey tray on top
 with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows no permission
 mode, which the app does not know, but the session's own model and context.
-Over a session's chat, right under the toolbar's Chat button, is a thin strip of icons (`SessionQuickMenu`): the IDE and Run, its changes, its
+Over a session's chat, right under the toolbar's Chat button, its middle under the icon's wherever the toolbar puts it (`SessionQuickMenu.place`), is a thin strip of icons (`SessionQuickMenu`): the IDE and Run, its changes when there are some (the diff is read and watched behind the strip while it is up, `DiffViewModel.peeking`), its
 pull request if it was started from one, and an icon for each kind the pane has something open of (`openKinds`; never an empty tab). It stands beside the conversation and is not there where the margin has no room for it.
 
 ## The Simulator pane
@@ -574,15 +574,14 @@ its `parentThreadId`: lists leave it out (`ChatListStore.visible`), its row in t
 it shows read-only. To take Synara's newer code, port the mapped Rust
 files' upstream diffs by hand.
 
-Standalone Claude and Codex chats start through `ChatDriver` (`provider/driver.rs`). The default is a native
-ACP v1 session (`provider/acp/native.rs`) per running chat, backed by Claude stream-json or Codex app-server.
-Keep upstream mappings in `acp/ports/` and Cascade policy in `acp/extensions/`. Ask on Codex must enforce
-`untrusted`, reviewer `user` and a read-only sandbox even if an external adapter was selected. Never widen
-one approval to unrelated tools or persist a session grant. Settings → Integrations can opt into external
-helpers for each provider (`chat_acp_codex`, `chat_acp_claude`). A change takes effect at the next agent start.
-The app bundles `codex-acp`. Users can install `claude-agent-acp` separately. Only external sessions have
-the ten-minute idle retirement policy (`engine.rs` `ask_idle_agents`). See `docs/ACP-NATIVE.md` for current
-coverage and `docs/ACP-CHAT.md` for the external adapters and live CLI tests.
+Standalone Claude and Codex chats start through `ChatDriver` (`provider/driver.rs`): one native ACP v1
+session (`provider/acp/native.rs`) per running chat, backed by Claude stream-json or Codex app-server. It is
+one ACP, built into `cascade-chat`, with no external adapter behind it and no switch for one. `acp/ports/`
+follows the official adapters (claude-agent-acp, codex-acp) file for file (`ACP-PORT.tsv`), and what they
+lack is Cascade's own, in `acp/extensions/`, as an extension file is. Ask on Codex must enforce `untrusted`,
+reviewer `user` and a read-only sandbox. Never widen one approval to unrelated tools or persist a session
+grant. The `codex-acp` the app bundles is for scheduled automations alone (`docs/ACP-WORKERS.md`). See
+`docs/ACP-NATIVE.md` for current coverage.
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
 own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own that works in the
@@ -940,7 +939,7 @@ user collapses from the divider is told back to the workspace.
   the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
   (`AddressRow`); Files, Terminal and Chat have the row once something is open in one. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
   kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' grey track) share it equally, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Diff's tab goes through the app, which loads the changes first, and over it
-  the pane's next row is its review controls (`ReviewBar`: Changes and History on the Dashboard's switch, Commit and Push, the
+  the pane's next row is its review controls (`ReviewBar`: Changes and History on the Pull Requests page's switch, Commit and Push, the
   changed files' toggle); over a web page it is Back and Forward, then the pages' tabs (`AddressRow`),
   the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing under that switch is glass: the pane's other shapes are painted (`BarCapsule`, `RaisedThumb`, `RaisedSheet`). A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load

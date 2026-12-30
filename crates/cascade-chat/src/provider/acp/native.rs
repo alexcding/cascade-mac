@@ -373,7 +373,7 @@ impl Session {
                 self.cancel(acp::CancelNotification::new(id), turn_id, provider_thread_id, reply)
             }
             SessionCommand::Stop { reply } => self.close(acp::CloseSessionRequest::new(id), reply),
-            SessionCommand::StartReview { .. } | SessionCommand::IsIdle { .. } => {
+            SessionCommand::StartReview { .. } => {
                 self.cli.dispatch(command);
             }
         }

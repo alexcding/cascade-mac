@@ -76,7 +76,7 @@ extension SettingsSection {
     var symbol: String {
         switch self {
         case .general: "gearshape"
-        case .browser: "globe"
+        case .notifications: "bell.badge"
         case .terminal: "terminal"
         case .editor: "doc.plaintext"
         case .worktrees: "arrow.triangle.branch"

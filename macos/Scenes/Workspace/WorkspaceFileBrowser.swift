@@ -19,7 +19,7 @@ import AppKit
     }
     private lazy var toggle = FileTreeToggle { [weak self] in self?.files.treeShown.toggle() }
     private lazy var actions = BarCluster([save, toggle], inset: 4)
-    private let rule = PaintedView(.separatorColor)
+    private let rule = PaintedView(Theme.palette.border.nsColor)
     private let main = NSView()
     private var body: NSViewController?
     private var split: Bool?

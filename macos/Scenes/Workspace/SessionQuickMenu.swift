@@ -7,14 +7,39 @@ final class SessionQuickMenu: NSView {
     static let width: CGFloat = 40
     /// Its Run and Stop, which only a person or their spoken phrase may press (`AppControl.runsBuild`).
     static let buildIdentifiers: Set<String> = ["session-quick-run", "session-quick-stop"]
-    /// Right under the toolbar's Chat button, its middle under the icon's, and as far below the button as it is from the edge: the button ends
-    /// `under` over the page. Clear of the conversation, and of its scroll bar's thumb.
-    static let trailing: CGFloat = 13, under: CGFloat = 8, top = trailing - under, gap: CGFloat = 8
+    /// Right under the toolbar's Chat button, its middle under the icon's, and `below` under the button, as far as it stood from the
+    /// edge (`place`). Where the button cannot be found, `trailing` from the edge and `top` from the page's top, as the button ends `under` over
+    /// the page with the pane open (measured, macOS 27.3). Clear of the conversation, and of its scroll bar's thumb.
+    static let trailing: CGFloat = 13, below: CGFloat = 13, under: CGFloat = 8, top = below - under, gap: CGFloat = 8
     private static let inset: CGFloat = 4, ruled: CGFloat = 9
 
-    /// Whether a chat this wide has room for the strip beside the conversation, which stands in its middle.
-    static func fits(_ chat: CGFloat) -> Bool {
-        (chat - ComposerMetrics.width) / 2 >= width + trailing + gap
+    /// Whether a chat this wide has room for the strip beside the conversation, which stands in its middle: `right` is how far the strip's
+    /// leading edge is from the chat's trailing one.
+    static func fits(_ chat: CGFloat, right: CGFloat = width + trailing) -> Bool {
+        (chat - ComposerMetrics.width) / 2 >= right + gap
+    }
+
+    /// Its frame over a chat page `page` of this size, in that page's coordinates: under the toolbar's Chat button where the window shows it.
+    static func place(_ size: NSSize, in page: NSView) -> NSRect { place(size, in: page, at: anchor(in: page)) }
+
+    /// Where the Chat button is over a page, kept as its middle's distance from the page's right edge and its foot: the button
+    /// stands that far from the column's trailing edge whatever the window's width, so a page being resized places the strip
+    /// from what was measured, in the same pass. Measured then, it would be a frame late, as the toolbar lays out after the page.
+    struct Anchor: Equatable { var fromRight: CGFloat, foot: CGFloat }
+    static func anchor(in page: NSView) -> Anchor? {
+        guard page.isFlipped, let window = page.window,
+              let item = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "agent-mode" })?.view, item.window === window,
+              let button = switchIn(item)?.frameInWindow(of: AgentView.chat.id) else { return nil }
+        let under = page.convert(button, from: nil)
+        return Anchor(fromRight: page.bounds.width - under.midX, foot: under.maxY)
+    }
+    static func place(_ size: NSSize, in page: NSView, at anchor: Anchor?) -> NSRect {
+        guard let anchor else { return NSRect(x: page.bounds.width - trailing - size.width, y: top, width: size.width, height: size.height) }
+        let x = min((page.bounds.width - anchor.fromRight - size.width / 2).rounded(), page.bounds.width - size.width)
+        return NSRect(x: x, y: anchor.foot + below, width: size.width, height: size.height)
+    }
+    private static func switchIn(_ view: NSView) -> IconSwitch? {
+        view as? IconSwitch ?? view.subviews.lazy.compactMap(switchIn).first
     }
 
     private(set) var model: SessionWorkspaceViewModel
@@ -41,16 +66,22 @@ final class SessionQuickMenu: NSView {
     func show(_ next: SessionWorkspaceViewModel) {
         guard next !== model else { return }
         observing?.end()
+        model.watchChanges(false)
         model = next
+        watch()
         observing = Observing { [weak self] in self?.update() }
     }
+    /// The model reads the changes only while the strip is in the window. Hidden for want of room it goes on, so a column that slides
+    /// past the width does not read them again at each step.
+    private func watch() { model.watchChanges(window != nil) }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); watch() }
     override var isFlipped: Bool { true }
 
     private func update() {
         let model = model, build = model.build
         var launch: [QuickRow.Look] = [], work: [QuickRow.Look] = []
         if let title = model.editorLabel {
-            launch.append(.init(id: "editor", title: title, symbol: "arrow.up.forward.app", enabled: model.canOpenExternal))
+            launch.append(.init(id: "editor", title: title, symbol: "arrow.up.forward.app", enabled: model.canOpenExternal, editor: model.editorID ?? ""))
         }
         if model.showsBuildActions {
             launch.append(build?.running == true
@@ -58,7 +89,9 @@ final class SessionQuickMenu: NSView {
                 : .init(id: "run", title: String(localized: "Run \(model.runScheme)"), symbol: "play.fill",
                         enabled: model.canRun && build?.starting != true && build?.preparing != true))
         }
-        work.append(.init(id: "changes", title: String(localized: "Changes"), symbol: WorkspaceTool.changes.symbol, enabled: model.canShowChanges))
+        if model.hasChanges {
+            work.append(.init(id: "changes", title: String(localized: "Changes"), symbol: WorkspaceTool.changes.symbol, enabled: model.canShowChanges))
+        }
         if let number = model.pullRequestNumber {
             work.append(.init(id: "pull-request", title: String(localized: "Pull Request"), symbol: "arrow.triangle.pull", detail: number))
         }
@@ -86,8 +119,10 @@ final class SessionQuickMenu: NSView {
         }
     }
 
+    /// Nothing to offer, no strip: it stays in the window, at no size, so it goes on asking whether there are changes.
     override var intrinsicContentSize: NSSize {
-        NSSize(width: Self.width, height: Self.inset * 2 + CGFloat(rows.count) * QuickRow.height + (launches > 0 ? Self.ruled : 0))
+        if rows.isEmpty { return .zero }
+        return NSSize(width: Self.width, height: Self.inset * 2 + CGFloat(rows.count) * QuickRow.height + (launches > 0 ? Self.ruled : 0))
     }
     override func layout() {
         super.layout()
@@ -105,7 +140,8 @@ final class SessionQuickMenu: NSView {
 
 /// One button of the strip: a symbol, on a soft round fill under the pointer. Its name is its tooltip and what VoiceOver says.
 private final class QuickRow: HoverTile {
-    struct Look: Equatable { var id: String, title: String, symbol: String, detail: String? = nil, enabled = true }
+    /// `editor`: the row opens the worktree in that editor, and shows the editor's own icon, as the toolbar's title does (`EditorIcon`).
+    struct Look: Equatable { var id: String, title: String, symbol: String, detail: String? = nil, enabled = true, editor: String? = nil }
     static let height: CGFloat = 32
     var look: Look { didSet { if look != oldValue { show() } } }
     private let act: () -> Void
@@ -126,7 +162,8 @@ private final class QuickRow: HoverTile {
     override func mouseEntered(with event: NSEvent) { if isEnabled { super.mouseEntered(with: event) } }
 
     private func show() {
-        icon.image = NSImage(systemSymbolName: look.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        icon.image = look.editor.map { EditorIcon.image($0.isEmpty ? nil : $0, side: 16) }
+            ?? NSImage(systemSymbolName: look.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
         isEnabled = look.enabled
         icon.alphaValue = look.enabled ? 1 : 0.5
         if !look.enabled, hovering { hover(false) }

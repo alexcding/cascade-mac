@@ -15,6 +15,8 @@ import Observation
     /// Whether the main window is in front, key, where Activity needs no banner: the person is
     /// already in the app, and Settings → Activity keeps the line.
     @ObservationIgnored public var isMainWindowInFront: () -> Bool = { false }
+    /// The main window is in front showing this session: its agent's notice would tell what is on screen.
+    @ObservationIgnored var isShowingSession: (String) -> Bool = { _ in false }
     @ObservationIgnored private var delivery: (any NotificationDelivery)?
     @ObservationIgnored private var reviewTracker = ReviewAnnouncementTracker()
     @ObservationIgnored private var activityKeys: [Data] = []
@@ -72,10 +74,11 @@ import Observation
         catch { self.error = error.localizedDescription }
     }
 
-    func receiveReviews(_ prs: [TrayPR], sound: String) {
+    /// Review requests are consumed when turned off too, so turning them on again tells only new ones.
+    func receiveReviews(_ prs: [TrayPR], sound: String, enabled: Bool = true) {
         guard !retired else { return }
         let fresh = reviewTracker.consume(prs)
-        guard !fresh.isEmpty else { return }
+        guard enabled, !fresh.isEmpty else { return }
         let notices = fresh.map {
             NativeNotice(kind: .review, title: String(localized: "Review requested"), body: String(localized: "PR #\($0.number) \($0.title)"),
                          url: $0.webURL?.absoluteString, repo: $0.repo, number: $0.number)
@@ -100,6 +103,12 @@ import Observation
         // A quiet line is history, one of several caught up on at once: the line that counts
         // them is the notice.
         guard enabled, event.payload?.quiet != true, !isMainWindowInFront() else { return }
+        deliver([notice])
+    }
+
+    /// An agent finished or asks, in a session not on screen.
+    func receiveAgent(_ notice: NativeNotice) {
+        guard !retired, let task = notice.task, !isShowingSession(task) else { return }
         deliver([notice])
     }
 
@@ -130,7 +139,12 @@ import Observation
 
     // Rechecked when the system asks, since the window may have come to the front since.
     func shouldPresentBanner(for notice: NativeNotice) -> Bool {
-        !retired && !(notice.kind == .activity && isMainWindowInFront())
+        guard !retired else { return false }
+        switch notice.kind {
+        case .activity: return !isMainWindowInFront()
+        case .agent: return !(notice.task.map(isShowingSession) ?? false)
+        case .review: return true
+        }
     }
 
     func openDelivered(_ notice: NativeNotice) { if !retired { onAction(.openDelivered(notice)) } }
@@ -159,7 +173,7 @@ import Observation
     }
 
     func retire() {
-        retired = true; onAction = { _ in }; isMainWindowInFront = { false }
+        retired = true; onAction = { _ in }; isMainWindowInFront = { false }; isShowingSession = { _ in false }
         _ = cancelOperations(); delivery = nil
     }
 

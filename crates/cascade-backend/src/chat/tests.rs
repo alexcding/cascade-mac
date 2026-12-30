@@ -29,7 +29,6 @@ async fn app_with_engine(dir: &Path, spawner: &ScriptedSpawner) -> AppState {
         data_dir: dir.join("chat"),
         spawner: Arc::new(spawner.clone()),
         adapters: None,
-        external_acp: Default::default(),
         publish: publisher(app.events.clone()),
         git: None,
         text_generation: None,
@@ -1132,8 +1131,7 @@ async fn the_first_message_is_titled_by_a_headless_claude_on_sonnet() {
             data_dir: dir.path().join("chat"),
             spawner: Arc::new(spawner.clone()),
             adapters: None,
-            external_acp: Default::default(),
-            publish: publisher(app.events.clone()),
+                publish: publisher(app.events.clone()),
             git: None,
             text_generation: Some(Arc::new(titles::CliTitles::new())),
             agent_gateway: None,
@@ -1370,18 +1368,18 @@ async fn a_panes_chats_go_with_the_last_session_on_its_worktree() {
     app.chat.shutdown().await;
 }
 
-/// Both agents use their native ports until explicitly switched to an external adapter.
+/// Both agents always run their native port: a `chat_acp_*` choice an older version stored changes nothing.
 #[tokio::test]
-async fn chats_use_external_adapters_only_when_explicitly_enabled() {
-    for (setting, model, direct, external_acp) in [
-        ("chat_acp_codex", json!({ "provider": "codex", "model": "gpt-6-astra" }), "codex", "codex-acp"),
-        ("chat_acp_claude", json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" }), "claude", "claude-agent-acp"),
+async fn chats_run_the_native_port_whatever_an_old_setting_says() {
+    for (setting, model, direct) in [
+        ("chat_acp_codex", json!({ "provider": "codex", "model": "gpt-6-astra" }), "codex"),
+        ("chat_acp_claude", json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" }), "claude"),
     ] {
-        goes_over_acp(setting, model, direct, external_acp).await;
+        runs_natively(setting, model, direct).await;
     }
 }
 
-async fn goes_over_acp(setting: &str, model: Value, direct: &str, external_acp: &str) {
+async fn runs_natively(setting: &str, model: Value, direct: &str) {
     let dir = tempfile::tempdir().unwrap();
     let spawner = ScriptedSpawner::new();
     let model = &model;
@@ -1402,20 +1400,14 @@ async fn goes_over_acp(setting: &str, model: Value, direct: &str, external_acp: 
     };
     let app = app_with_engine(dir.path(), &spawner).await;
     let router = build_app(app.clone());
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-off").await, direct);
     assert_eq!(post(&router, "/api/config", json!({ setting: "true" })).await.0, StatusCode::OK);
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-on").await, external_acp);
-    // A save of something else leaves it as it is.
-    post(&router, "/api/config", json!({ "poll_interval": "90" })).await;
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-still-on").await, external_acp);
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-set").await, direct);
     app.chat.shutdown().await;
     drop((app, router));
 
     let app = app_with_engine(dir.path(), &spawner).await;
     let router = build_app(app.clone());
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, external_acp);
-    post(&router, "/api/config", json!({ setting: "false" })).await;
-    assert_eq!(started(router, spawner, "chat-off-again").await, direct);
+    assert_eq!(started(router, spawner, "chat-after").await, direct);
     app.chat.shutdown().await;
 }
 

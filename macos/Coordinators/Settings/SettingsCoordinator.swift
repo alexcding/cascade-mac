@@ -55,7 +55,7 @@ import Observation
             guard model.active, model.section == .clis, canPresent() else { return }
             if action == .showWelcome { runtime?.presentWelcome() }
         case .clearBrowsingData(let scope):
-            guard model.active, model.section == .browser, canPresent() else { model.browsingDataClearCancelled(scope); return }
+            guard model.active, model.section == .general, canPresent() else { model.browsingDataClearCancelled(scope); return }
             let previous = completion
             completion = Task { [weak self] in
                 await previous?.value

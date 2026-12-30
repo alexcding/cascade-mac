@@ -444,7 +444,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         viewport = viewport.live_offset(&s.bounce);
     } else {
         let ink = s.ink();
-        viewport = viewport.scroll_bar_styled(
+        viewport = viewport.scroll_bar_styled(crate::sheet::overlay(
             ScrollBarStyle::native(ink.dim, ink.muted)
                 .track_inset(BAR_INSET)
                 .min_thumb(MIN_THUMB)
@@ -452,7 +452,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
                 .width(7.)
                 .hover_width(11.)
                 .inside(),
-        );
+        ));
     }
     let mut page = col()
         .w_full()

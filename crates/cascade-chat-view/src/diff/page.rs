@@ -186,7 +186,7 @@ impl DiffPage {
                     .w_full()
                     .min_h(height)
                     .fill(tint.alpha(if line.mark() == " " { 0. } else { 0.11 }))
-                    .border_sides([3., 0., 0., 0.], tint)
+                    .border_sides([0., 0., 0., 3.], tint) // a bar on the left: Rune takes top, right, bottom, left
                     .on_hover(move |s: &mut Self| {
                         if s.over != over {
                             s.over = over;

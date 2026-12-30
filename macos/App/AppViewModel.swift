@@ -42,6 +42,17 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
+    /// What of the sessions' agents was told last (`noteAgentNews`), and the Dock badge shown.
+    @ObservationIgnored var agentNews = AgentNewsTracker()
+    @ObservationIgnored var dockBadge = 0
+    /// Each session's latest news waiting out `agentNewsSettle`: an older wait that finds the same kind of news is not its own.
+    @ObservationIgnored var agentNewsSettling: [String: UUID] = [:]
+    /// A session a notice was clicked for before the sessions were listed: shown once they are.
+    @ObservationIgnored var pendingNotificationSession: String?
+    /// Settings → Notifications' kinds, followed for the badge and told to the backend, which pushes to devices by them.
+    @ObservationIgnored var notifyKindsWatch: Observing?
+    @ObservationIgnored var notifyConfig: (any SettingsService)?
+    @ObservationIgnored var toldNotifyConfig: [String: String]?
     /// The tabs of the sessions that have one to show a paired device, told with the states.
     @ObservationIgnored var sharedTabs: [String: [RemoteBrowserFrame.Tab]] = [:]
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
@@ -321,7 +332,8 @@ public final class AppViewModel {
     private func loadSidebar() async {
         guard sidebarNeedsLoad else { return }
         sidebarNeedsLoad = false
-        acknowledgeShownSession()
+        // Seen only while the window is in front: a turn that ends behind another app is news (`attend` sees it on return).
+        if shell.notifications.isMainWindowInFront() { acknowledgeShownSession() }
         let entries = withObservationTracking {
             makeSidebarEntries()
         } onChange: { [weak self] in
@@ -460,6 +472,7 @@ public final class AppViewModel {
                 runID: terminal?.termID, since: state.since?.timeIntervalSince1970)
         }
         sidebarStates = states
+        noteAgentNews()
         let order = order ?? sidebarOrder, talks = chats.visible(excludingWorktrees: sessionChatWorktrees)
         // Read only where the list goes by it: what an agent says as it works need not list the sidebar again.
         var activity: [String: Date] = [:]
@@ -1165,7 +1178,8 @@ public final class AppViewModel {
         acknowledgeShownSession()
     }
     /// The session on screen has been seen: its finished turn is no news, now or once it is left.
-    /// Called on every navigation and before each sidebar load, so the rows never read the selection.
+    /// Called on every navigation, before each sidebar load the window is in front for, and when the person comes back
+    /// (`attend`), so the rows never read the selection.
     private func acknowledgeShownSession() {
         guard case .session(let id) = selection else { return }
         terminals["task:\(id)"]?.agentTurns.acknowledge()
@@ -2499,10 +2513,9 @@ public final class AppViewModel {
             if let api { for model in diffModels.values { model.connect(baseURL: api.baseURL, service: backendFactory.diff(api: api)); model.actions?.connect(backendFactory.changes(api: api)) } }
             if let api {
                 settings?.connect(backendFactory.settings(api: api))
+                connectNotifyConfig(backendFactory.settings(api: api))
                 settings?.clis.connect(backendFactory.cliSettings(api: api))
                 settings?.webhooks.connect(backendFactory.automation(api: api))
-                settings?.claudeChat.connect(backendFactory.settings(api: api))
-                settings?.codexChat.connect(backendFactory.settings(api: api))
                 settings?.worktrees.connect(self)
                 settings?.diagnostics.connect(backendFactory.diagnostics(api: api))
                 settings?.resources.connect(platformFactory.resources(api: api))
@@ -2535,6 +2548,7 @@ public final class AppViewModel {
             // A CLI may have been installed or signed in to while the app was away.
             coordinator.chatCoordinator?.model.live.refreshProviders()
         case .session:
+            acknowledgeShownSession()
             viewer.active?.workspaceViewModel?.refreshPaneChatProviders()
         default: break
         }
@@ -2608,6 +2622,7 @@ public final class AppViewModel {
                     let removing = if case .session(let id) = selection { isRemoving(id) } else { false }
                     if !removing, !Self.inventoryLists(selection, projects: projects, sessions: sessions) { select(.overview) }
                     lastUpdate = Date()
+                    showPendingNotificationSession()
                     // The pass is clean; what is left to say is the page tabs' store's notice, told
                     // once, after the pass so nothing here clears it: it has no screen of its own.
                     error = viewer.takeRecoveryNotice() ?? viewer.lastError

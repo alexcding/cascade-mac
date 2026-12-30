@@ -84,7 +84,11 @@ When an agent finishes or needs an answer, and the phone is not listening to the
 agent needs your answer."; never put a task's name or an agent's words in one. Which task it is about is encrypted in
 the record, and read when the notification is tapped. A state must stand five seconds to be told.
 
-- It is off until turned on in the phone's Settings, which tells each Mac (`POST /api/notifications`).
+- It is off until turned on in the phone's Settings, which tells each Mac (`POST /api/notifications`). The Mac's Settings →
+  Notifications has the same switch for each paired device (`POST /api/remote/clients/{id}/notifications`): either turns it on or
+  off, and the last one said stands. The phone's own switch still has to be on for iOS to show anything.
+- What is told follows the Mac's kinds there, Agent finished and Agent needs input (`notify_agent_done`, `notify_agent_asks` in
+  the config, on unless turned off), which its own banners follow too.
 - A subscription belongs to the Apple Account, not to the device: another iPhone or iPad of the same account with Cascade
   may show the notification too, and so may another Mac with Connect from anywhere on (not yet tried on two Macs).
 - A Mac forgotten on the phone while it is away is told to stop once it can be reached (`MacRoads.silenceForgotten`);

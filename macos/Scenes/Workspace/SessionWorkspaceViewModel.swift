@@ -153,6 +153,8 @@ extension WorkspaceServing {
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
     @ObservationIgnored private var previousReviewInputs: ReviewInputs?
     @ObservationIgnored private weak var presentedDiff: DiffViewModel?
+    /// The chat's quick menu is on screen, and asks whether there are changes to offer.
+    @ObservationIgnored private var quickMenuUp = false
     @ObservationIgnored private weak var presentedHistory: GitHistoryViewModel?
     private(set) var active = false {
         didSet { if oldValue != active { reviewStateChanged(force: true) } }
@@ -374,12 +376,13 @@ extension WorkspaceServing {
         let streamed = context?.remotePanel?.tab
         let visible = active && context != nil
         let reviewing = ((visible && showsChanges) || streamed == WorkspaceTool.changes.id) && state.connected
-        if presentedDiff !== state.diff { presentedDiff?.presentation.active = false; presentedDiff?.reviewing = false }
+        if presentedDiff !== state.diff { presentedDiff?.presentation.active = false; presentedDiff?.reviewing = false; presentedDiff?.peeking = false }
         if presentedHistory !== state.history { presentedHistory?.presentation.active = false }
         presentedDiff = state.diff; presentedHistory = state.history
         state.diff?.presentation = .init(active: reviewing && context?.reviewSection == .changes,
                                          appearance: state.appearance, font: state.documentFont)
         state.diff?.reviewing = reviewing
+        state.diff?.peeking = quickMenuUp && visible && state.connected
         state.history?.presentation = .init(active: reviewing && context?.reviewSection == .history,
                                             appearance: state.appearance, font: state.documentFont)
         // On any pane: the panel itself says whether it is shown, and a hidden session streams
@@ -522,6 +525,16 @@ extension WorkspaceServing {
 
     // MARK: The chat's quick menu (`SessionQuickMenu`)
 
+    /// The quick menu came on screen or left it. While it is up the worktree's changes are read and watched behind it, so it
+    /// offers Changes only when there are some.
+    func watchChanges(_ on: Bool) {
+        guard on != quickMenuUp else { return }
+        quickMenuUp = on
+        if on, state.diff == nil, canShowChanges, listsWorktree { perform(.prepareChanges) }
+        documentStateChanged()
+    }
+    /// The worktree has changes, as last read.
+    var hasChanges: Bool { diff?.hasChanges == true }
     /// Changes in the pane, which it brings in. Asked for again, the app would put them away.
     func openChanges() { if canOpenTab, listsWorktree, !showsChanges { toggleChanges() } }
     /// The kinds the pane has something open of, by its strip's order: an empty tab is nothing to go to, and Changes has its own icon.

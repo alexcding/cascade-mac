@@ -127,6 +127,8 @@ pub struct Hub {
     pub done: Color,
     pub primary: Color,
     pub primary_over: Color,
+    pub primary_line: Color,
+    pub danger_over: Color,
     pub control: Color,
     pub control_over: Color,
     pub panel: Color,
@@ -159,6 +161,8 @@ impl Hub {
                 done: hex(0xab7df8ff),
                 primary: hex(0x238636ff),
                 primary_over: hex(0x29903bff),
+                primary_line: hex(0xffffff1a),
+                danger_over: hex(0xb62324ff),
                 control: hex(0x212830ff),
                 control_over: hex(0x262c36ff),
                 panel: hex(0x010409ff),
@@ -188,6 +192,8 @@ impl Hub {
                 done: hex(0x8250dfff),
                 primary: hex(0x1f883dff),
                 primary_over: hex(0x1c8139ff),
+                primary_line: hex(0x1f232826),
+                danger_over: hex(0xa40e26ff),
                 control: hex(0xf6f8faff),
                 control_over: hex(0xeff2f5ff),
                 panel: hex(0xffffffff),
@@ -208,14 +214,16 @@ pub enum Kind {
     Quiet,
     Danger,
 }
-/// A button of GitHub's; `small` is 28 points high, else 32. One that is off is drawn faint, and hears nothing.
+/// A button of GitHub's (Primer's `Button`); `small` is 28 points high, else 32. One that is off is drawn faint, and hears nothing.
+/// A danger button turns red under the pointer, as GitHub's does.
 pub fn button(h: &Hub, id: impl Name, label: impl Into<Card>, kind: Kind, small: bool, off: bool) -> Card {
     let (bg, over, fg, line) = match kind {
         Kind::Plain => (h.control, h.control_over, h.fg, h.line),
-        Kind::Danger => (h.control, h.control_over, h.bad, h.line),
-        Kind::Primary => (h.primary, h.primary_over, white(), h.primary_over),
-        Kind::Quiet => (transparent_black(), h.hover, h.muted, transparent_black()),
+        Kind::Danger => (h.control, h.danger_over, h.bad, h.line),
+        Kind::Primary => (h.primary, h.primary_over, white(), h.primary_line),
+        Kind::Quiet => (transparent_black(), h.hover, h.fg, transparent_black()),
     };
+    let danger = kind == Kind::Danger;
     div()
         .called(id)
         .horizontal()
@@ -233,7 +241,13 @@ pub fn button(h: &Hub, id: impl Name, label: impl Into<Card>, kind: Kind, small:
         .font_weight(500.)
         .whitespace_nowrap()
         .child(label)
-        .map(|d| if off { d.opacity(0.5).cursor_not_allowed() } else { d.cursor_pointer().hover(move |s| s.bg(over)) })
+        .map(|d| {
+            if off {
+                d.opacity(0.5).cursor_not_allowed()
+            } else {
+                d.cursor_pointer().hover(move |s| if danger { s.bg(over).text_color(white()) } else { s.bg(over) })
+            }
+        })
 }
 pub fn icon_button(h: &Hub, id: impl Name, name: &str, size: f32) -> Card {
     let over = h.hover;

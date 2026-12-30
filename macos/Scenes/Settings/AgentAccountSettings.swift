@@ -1,15 +1,16 @@
 import AppKit
 
-/// Terminal account selection is independent of the ACP switches for standalone chats.
+/// Settings → Agents: the terminal sessions' accounts, then the agents' workflow hooks and Codex's permissions.
 @MainActor enum AgentAccountSettings {
-    static func sections(_ model: CLISettingsViewModel) -> [FormSection] {
+    static func sections(_ settings: SettingsViewModel) -> [FormSection] {
+        let model = settings.clis
         let retry = PressButton(String(localized: "Refresh")) { [weak model] in model?.refresh(includeHooks: false) }
         let problem = FormSection.problem({ model.probeError ?? model.actionError }, then: [NSStackView.bar([retry])])
         let sharing = FormSection(String(localized: "What sessions share"), rows: [
             NSTextField.caption(String(localized: "New project tasks start in separate worktrees by default. Sessions in the same folder can edit the same files. Separate worktrees still share the Git repository.")),
             NSTextField.caption(String(localized: "Logins are separate. Claude Code shares local history and settings by default. Cascade also shares local history across managed Codex accounts. Resuming or forking a conversation can send earlier messages through a different account."))
         ])
-        return [problem] + AccountProvider.allCases.map { swap(model, $0) } + [sharing]
+        return [problem] + AccountProvider.allCases.map { swap(model, $0) } + [sharing, CLISettings.hooks(model), CLISettings.codexPermissions()]
     }
 
     static func swap(_ model: CLISettingsViewModel, _ provider: AccountProvider) -> FormSection {

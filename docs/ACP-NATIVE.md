@@ -3,8 +3,8 @@
 **Implementation status · 2026-12-30.** Both standalone chat providers now default to
 [ChatDriver](../crates/cascade-chat/src/provider/driver.rs) and a per-chat
 [native session](../crates/cascade-chat/src/provider/acp/native.rs). Install and sign in to the
-provider CLI. No external ACP adapter is required for built-in chats. Existing explicit external
-preferences still apply at the next start. The switches are in Settings → Integrations.
+provider CLI. Chats have no external ACP path: the stdio client for `claude-agent-acp` and `codex-acp`,
+and its Settings switches, were removed on 2026-12-30. Upstream behaviour is ported into `acp/ports/`.
 
 The native interface uses the [ACP v1 schema](https://agentclientprotocol.com/protocol/v1/overview)
 in process. Provider I/O and history still use the existing Rust transports. Coverage is limited to
@@ -24,7 +24,7 @@ The two former provider drivers each selected between two implementations of
 | Codex | Rust → codex app-server | Rust ACP client → codex-acp → app-server | ACP by default with bundled helper, direct for Ask |
 
 The adapters are third-party implementations of ACP. The protocol defines messages. It does not define
-how to draw chat rows or which actions a CLI must ask about. See [current behavior and measured limits](ACP-CHAT.md).
+how to draw chat rows or which actions a CLI must ask about.
 
 ## Current implementation
 
@@ -48,8 +48,7 @@ ChatEngine ↔ ProviderSessionHandle ↔ ChatDriver ↔ native::Session
 The engine sends a typed ACP prompt and receives a stream of updates followed by a prompt result.
 The native session also handles permission requests, form elicitation, mode changes, cancellation
 and close. CLI startup, resume, fork, attachments, model options, steer and review keep the existing
-local data types. There is no JSON-RPC handshake inside the app. The optional external path uses
-the stdio client in `acp/adapter.rs` and requires the selected helper.
+local data types. There is no JSON-RPC handshake inside the app.
 
 Keep **one adapter instance and CLI connection per running chat**. Reuse them for that chat's turns.
 A new chat gets a new instance even for the same provider and login. No process pool. Each instance owns
@@ -84,7 +83,7 @@ an action. A UI cannot enforce Ask by pausing the rendering of a command that ha
 
 The transports parse CLI JSON once. [Native updates](../crates/cascade-chat/src/provider/acp/ports/updates.rs)
 move text and tool data into ACP messages. `Frame::into_runtime` combines them with local correlation,
-usage, checkpoint and history data. External sessions use [AcpEvents](../crates/cascade-chat/src/provider/acp/events.rs).
+usage, checkpoint and history data.
 ChatEngine stores the result. [ChatRowsBridge](../macos/Services/Chat/ChatRowsBridge.swift)
 passes snapshots to [Rust](../crates/cascade-chat-view/src/output.rs), which builds the rows for Rune. No CLI-specific JSON parsing in the UI.
 
@@ -136,7 +135,7 @@ dialog in Cascade regardless of which provider sends the request.
 
 The built-in mode list advertises `com.alexcding.cascade/strictAsk` on Codex. The implementation uses
 `session/set_mode` and the existing permission request. Optional text suggestions use namespaced field
-metadata. Neither extension is required of external adapters. If a future extension crosses the wire,
+metadata. If a future extension crosses the wire,
 negotiate it using [ACP extensibility](https://agentclientprotocol.com/protocol/v1/extensibility).
 Never substitute a weaker mode for a required policy.
 
@@ -175,10 +174,8 @@ remain separate from permission to run commands.
 python3 crates/cascade-chat/tools/acp_port_map.py "$CLAUDE_ACP_SRC" "$CODEX_ACP_SRC" > /tmp/acp-port.tsv
 diff -u crates/cascade-chat/ACP-PORT.tsv /tmp/acp-port.tsv
 cargo test --locked --manifest-path crates/cascade-chat/Cargo.toml
-crates/cascade-chat/tests/fixtures/acp_live.sh
 ```
 
-The live fixture starts the installed CLIs and pinned helpers in temporary homes against a local model.
 The [native session tests](../crates/cascade-chat/src/provider/acp/native/tests.rs) cover streamed
 messages and tools, overlapping approval IDs, cancellation, withheld permanent rules and form answers.
 Real account isolation and paired-device behavior require separate validation.

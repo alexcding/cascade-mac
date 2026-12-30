@@ -137,7 +137,10 @@ actor CLIFixture: CLISettingsService {
         sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         try await settle { model.section == .accounts && button("cswap-install")?.isHidden == false }
         #expect(button("xswap-install")?.isHidden == false)
-        #expect(model.clis.hooks.isEmpty)
+        // The agents' hooks and Codex's permissions are on this page too, not Integrations. Chats have no switch of their own.
+        try await settle { button("hook-toggle-claude") != nil }
+        let yolo = fixture.window.contentView?.first(NSSwitch.self) { $0.accessibilityIdentifier() == "settings-codex-yolo" }
+        #expect(yolo != nil)
         #expect(await service.accountReads == 0)
         try #require(button("cswap-install")).press()
         try await settle { button("cswap-load")?.isHidden == false }
@@ -156,6 +159,7 @@ actor CLIFixture: CLISettingsService {
         model.section = .clis
         try await settle { button("cli-show-welcome") != nil }
         #expect(button("cswap-load") == nil && button("xswap-load") == nil)
+        #expect(button("hook-toggle-claude") == nil && fixture.window.contentView?.first(NSSwitch.self) { $0.accessibilityIdentifier() == "settings-codex-yolo" } == nil)
     }
 
     @Test func codexInstallAndQuotasAreIndependentOfClaude() async throws {
@@ -398,28 +402,4 @@ actor CLIFixture: CLISettingsService {
     #expect(CLIAvailability(present: true, authed: true).label(for: .acli) == "Signed in")
     #expect(CLIAvailability(present: true).label(for: .claude) == "Installed")
     #expect(CLIAvailability(present: true).label(for: .acli) == "Installed; sign-in status unavailable")
-}
-
-@MainActor @Test(.timeLimit(.minutes(1)), arguments: [(ChatACPSettingsViewModel.Agent.claude, "chat_acp_claude"), (.codex, "chat_acp_codex")])
-func chatsUseExternalACPOnlyWhenTurnedOnAndSaveAtOnce(agent: ChatACPSettingsViewModel.Agent, key: String) async throws {
-    let service = SettingsFixture()
-    let model = ChatACPSettingsViewModel(agent)
-    #expect(model.usesExternalACP == nil)
-    model.connect(service); model.refresh()
-    while model.usesExternalACP == nil { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(model.usesExternalACP == false)
-    await model.setUsesExternalACP(true)
-    #expect(model.usesExternalACP == true && !model.saving)
-    #expect(await service.writes == [[key: "true"]])
-    // A failed save leaves the switch where it was, and says why.
-    await service.fail(true)
-    await model.setUsesExternalACP(false)
-    #expect(model.usesExternalACP == true && model.error == "Save failed" && !model.saving)
-    await service.fail(false)
-    // Retired, it changes nothing.
-    model.retire()
-    await model.setUsesExternalACP(false)
-    #expect(await service.writes.count == 1)
-    #expect(ManagedCLI.webhooks == [.ghWebhook] && !ManagedCLI.required.contains(model.program))
-    #expect(CLIAvailability(present: false).label(for: model.program) == "Not installed")
 }

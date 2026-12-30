@@ -1097,7 +1097,7 @@ final class SidebarFixedClipView: NSClipView {
 
 /// A medium source list's own measures, and the few the cell adds inside it.
 enum SidebarMetrics {
-    static let rowHeight: CGFloat = 34       // a menu row's
+    static let rowHeight: CGFloat = 32       // a menu row's: Finder's Recents and Shared, a medium source list's own
     static let listHeight: CGFloat = 32      // a folder's, and a session's or chat's of one line: a source list's own
     static let twoLineHeight: CGFloat = 50   // the same row with what it is at added under its name: `lineGap` and a line more
     static let lineOpacity: CGFloat = 0.45, askingOpacity: CGFloat = 0.85 // the second line's

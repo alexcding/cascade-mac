@@ -35,8 +35,6 @@ final class TranscriptChatOverlay: PaintedView {
     private var state: () -> State
     private var page: TerminalChatPage?
     private var quick: SessionQuickMenu?
-    /// Wide enough for the quick menu beside the conversation.
-    private var roomy: Bool { SessionQuickMenu.fits(bounds.width) }
     private var observing: [Observing] = []
     private var gone = false
 
@@ -107,12 +105,31 @@ final class TranscriptChatOverlay: PaintedView {
         if let quick { addSubview(quick) }
         needsLayout = true
     }
+    /// Where the toolbar's Chat button was last seen over this page (`SessionQuickMenu.Anchor`), with the page against the
+    /// window's trailing edge (the pane hidden) and with the pane beside it: the button stands at another distance from the edge in each.
+    private var anchors: [Bool: SessionQuickMenu.Anchor] = [:]
+
     override func layout() {
         super.layout()
         guard let quick else { return }
-        quick.isHidden = !roomy
-        let size = quick.intrinsicContentSize
-        quick.frame = NSRect(x: bounds.width - SessionQuickMenu.trailing - size.width, y: SessionQuickMenu.top, width: size.width, height: size.height)
+        // The toolbar lays out after this page, so what it says during a window's resize, a divider's drag or the pane's slide is a
+        // frame old. The button keeps its distance from the column's edge, so the strip goes by the distance kept, in this same
+        // pass, and the button is measured again once the toolbar has laid out.
+        let key = atWindowEdge
+        if anchors[key] == nil { anchors[key] = SessionQuickMenu.anchor(in: self) }
+        let frame = SessionQuickMenu.place(quick.intrinsicContentSize, in: self, at: anchors[key])
+        quick.frame = frame
+        quick.isHidden = !SessionQuickMenu.fits(bounds.width, right: bounds.width - frame.minX)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.quick != nil, self.atWindowEdge == key, let now = SessionQuickMenu.anchor(in: self), now != self.anchors[key] else { return }
+            anchors[key] = now
+            needsLayout = true
+        }
+    }
+    /// Whether this page reaches the window's trailing edge, the pane hidden.
+    private var atWindowEdge: Bool {
+        guard let window else { return true }
+        return convert(bounds, to: nil).maxX >= window.frame.width - 1
     }
 
     /// Takes the keyboard from the terminal when it appears, and again when a session switched to by

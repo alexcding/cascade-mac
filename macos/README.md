@@ -308,11 +308,12 @@ your existing font and theme choices. Debug has its own saved preferences.
   files, and cleanup of unused worktrees in Cascade’s folder.
 - **Terminal** and **Text Editor** configure their own fonts and themes. Terminal
   settings come from Cascade.
-- **Integrations** probes CLI installation and sign-in state, installs/removes
-  agent hooks, and configures polling and Jira. Hook changes preserve unrelated
-  configuration. The first-launch guide can be reopened here.
-- **Agent Accounts** manages Claude Code and Codex logins for terminal
-  sessions, per-task selection in the model picker, and usage by account.
+- **Agents** manages Claude Code and Codex logins for terminal
+  sessions, per-task selection in the model picker, and usage by account. It
+  also installs/removes the agents' workflow hooks (changes preserve unrelated
+  configuration) and sets Codex permissions.
+- **Integrations** probes CLI installation and sign-in state, and configures
+  polling and Jira. The first-launch guide can be reopened here.
 - **Voice** configures live calls, phrase-by-phrase listening, screen sharing,
   and optional control of other apps. The sidebar waveform starts a call by
   default. For draft entry, see [Dictation](#dictation).
@@ -325,16 +326,10 @@ your existing font and theme choices. Debug has its own saved preferences.
 
 ### Standalone chat adapters
 
-Claude and Codex chats use Cascade’s built-in [ACP adapter](../docs/ACP-NATIVE.md)
-by default. Install and sign in to the CLI for the provider you use. Each
-running chat has its own CLI process, and later turns in that chat keep it.
-
-For compatibility testing, open **Settings → Integrations** and enable
-**Use external ACP for Claude chats** or **Use external ACP for Codex chats**.
-Cascade remembers explicit choices and applies changes the next time the
-agent starts. Codex Ask always uses the built-in adapter to keep its approval
-policy and read-only sandbox. The switches leave terminal sessions and
-project automation unchanged.
+Claude and Codex chats use Cascade’s built-in [ACP adapter](../docs/ACP-NATIVE.md).
+Install and sign in to the CLI for the provider you use. Each running chat has
+its own CLI process, and later turns in that chat keep it. No separate adapter
+program is needed.
 
 ### What sessions share
 
@@ -362,7 +357,7 @@ agent uses a managed login or Cascade cannot verify how it started.
 
 ### Use another Claude Code account
 
-Under **Settings → Agent Accounts → Claude Code accounts**, choose the default
+Under **Settings → Agents → Claude Code accounts**, choose the default
 login for new and resumed Claude terminal sessions.
 Its Chat view uses the same process. Running sessions, standalone chats, voice,
 automations, and the menu bar’s usage probe keep their existing behavior.
@@ -409,7 +404,7 @@ and forks. A resumed conversation can include messages from the previous account
 
 ### Use another Codex account
 
-1. In **Settings → Agent Accounts → Codex accounts**, click **Install**.
+1. In **Settings → Agents → Codex accounts**, click **Install**.
    Cascade builds [maddada/codex-swap](https://github.com/maddada/codex-swap)
    0.3.9 with Cargo. The executable is `xswap`. If your terminal cannot find
    it, use `~/.cargo/bin/xswap` or add that directory to your PATH.

@@ -8,6 +8,8 @@ import Testing
     var pageInApp = true
     var activations = 0
     func acknowledgeNotificationReview(repo: String, number: Int) { acknowledged.append("\(repo)#\(number)") }
+    var sessionsOpened: [String] = []
+    func openNotificationSession(_ task: String) -> Bool { sessionsOpened.append(task); return task != "gone" }
     func openNotificationPage(_ request: OpenPageRequest) async throws -> Bool {
         pages.append(request)
         if !pageSucceeds { throw BackendError.operation("offline") }
@@ -215,13 +217,15 @@ func notificationLatePermissionReadCannotOverwriteNewDeliveryState() async {
     model.configure(delivery); await model.waitForDelivery()
     model.previewSound("system")
     #expect(delivery.sounds.isEmpty)
+    // The sound is previewed where it is chosen: Settings → Notifications.
+    settings.section = .notifications
     root.setSettingsPresented(true)
     model.previewSound("system")
     #expect(delivery.sounds.count == 1)
     settings.section = .system
     model.previewSound("system")
     #expect(delivery.sounds.count == 1)
-    settings.section = .general
+    settings.section = .notifications
     root.presentNewProject(service: ProjectPageService()) { _ in }
     model.previewSound("system")
     #expect(delivery.sounds.count == 1)
@@ -241,4 +245,15 @@ func notificationLatePermissionReadCannotOverwriteNewDeliveryState() async {
     #expect(model.shouldPresentBanner(for: activity))
     model.retire()
     #expect(!model.shouldPresentBanner(for: activity))
+}
+
+@MainActor @Test func anAgentsNoticeOpensItsSession() {
+    let runtime = NotificationRuntime(), model = NotificationStore()
+    let child = NotificationCoordinator(model: model, runtime: runtime)
+    var windows = 0; child.showWindow = { windows += 1 }
+    model.openDelivered(NativeNotice(kind: .agent, title: "Fix the build", body: "Claude finished", task: "s1"))
+    #expect(runtime.sessionsOpened == ["s1"] && windows == 1 && model.actionError == nil)
+    model.openDelivered(NativeNotice(kind: .agent, title: "Gone", body: "", task: "gone"))
+    #expect(model.actionError != nil, "a session removed since says so")
+    child.retire()
 }

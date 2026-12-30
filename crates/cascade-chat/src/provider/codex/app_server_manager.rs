@@ -1205,7 +1205,7 @@ impl CodexAppServerManager {
     pub async fn send_turn(&mut self, input: CodexAppServerSendTurnInput) -> Result<ProviderTurnStartResult> {
         self.require_session()?;
 
-        if input.input.as_deref() == Some(crate::provider::acp::adapter::COMPACT)
+        if input.input.as_deref() == Some(super::COMPACT)
             && input.attachments.as_ref().is_none_or(Vec::is_empty)
             && input.skills.as_ref().is_none_or(Vec::is_empty)
             && input.mentions.as_ref().is_none_or(Vec::is_empty)

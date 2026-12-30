@@ -7,7 +7,7 @@ final class RemoteSessionPane: NSViewController {
     private let model: RemoteTerminalModel
     private let strip = IconSwitch(label: String(localized: "Panel"), identifier: "remote-pane-kind")
     private let row: RemoteTabRow
-    private let rule = PaintedView(.separatorColor)
+    private let rule = PaintedView(Theme.palette.border.nsColor)
     /// What is under the row: the picture, or word of why there is none.
     private enum Body: Equatable { case picture, simulator, newPage, empty(PaneKind), nothing }
     private var shown: Body?

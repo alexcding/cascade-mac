@@ -6,7 +6,7 @@ import AppKit
     static func form(_ section: SettingsSection, model: SettingsViewModel, shell: ShellStore, voice: VoiceControl) -> GroupedForm {
         let sections = switch section {
         case .general: general(model, shell: shell)
-        case .browser: [browser(model)]
+        case .notifications: NotificationSettings.sections(model, shell: shell)
         case .terminal: TerminalSettings.sections(fonts: model.fonts, shell: shell)
         case .editor: EditorSettings.sections(fonts: model.fonts, icons: model.fileIcons, shell: shell)
         case .worktrees: WorktreeSettings.sections(model)
@@ -14,7 +14,7 @@ import AppKit
         case .shortcuts: ShortcutsSettings.sections(model)
         case .remote: RemoteSettings.sections(model.remote)
         case .clis: CLISettings.sections(model)
-        case .accounts: AgentAccountSettings.sections(model.clis)
+        case .accounts: AgentAccountSettings.sections(model)
         case .system: [ResourceUsageSettings.section(model.resources), DiagnosticsSettings.section(model.diagnostics)]
         case .activity: [FormSection]() // Not a form; `SettingsDetailController` shows it.
         }
@@ -45,7 +45,7 @@ import AppKit
         let agents = FormSection(String(localized: "Default agent"), rows: [FormRow(String(localized: "New session agent"), [agent])])
         agents.follow { agent.show(SessionAgent.allCases.map { ($0, $0.label) }, selection: shell.defaultAgent) }
         return [appearance, LoginItemSettings.section(model.loginItem), MicrophoneSettings.section(model.microphone), agents,
-                NotificationSettings.section(model, shell: shell), gitClient(shell),
+                gitClient(shell), browsingData(model),
                 // Appearance, the agent and the git client all save through the shell store.
                 .problem({ shell.settingsError })]
     }
@@ -72,11 +72,11 @@ import AppKit
         return section
     }
 
-    // MARK: - Browser
+    // MARK: - Browsing data
 
     /// One row per scope; each button asks first because both clears are immediate and cannot be undone. The notice below reports
     /// the last clear that landed.
-    private static func browser(_ model: SettingsViewModel) -> FormSection {
+    private static func browsingData(_ model: SettingsViewModel) -> FormSection {
         let clears = BrowsingDataScope.allCases.map { scope in
             let clear = PressButton(scope.buttonTitle, press: {}).named("settings-clear-\(scope.rawValue)")
             clear.press = { [weak model, weak clear] in if let window = clear?.window { ask(scope, over: window) { model?.clearBrowsingData(scope) } } }

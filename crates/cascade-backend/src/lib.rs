@@ -261,6 +261,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/remote/invitations/{id}", post(remote::routes::answer_invitation).delete(remote::routes::cancel_invitation))
         .route("/api/remote/clients", get(remote::routes::clients))
         .route("/api/remote/clients/{id}", delete(remote::routes::revoke))
+        .route("/api/remote/clients/{id}/notifications", post(remote::routes::notify_client))
         .route(
             "/api/remote/pairing",
             get(remote::routes::pairing_state)

@@ -40,8 +40,12 @@ import UserNotifications
         info["url"] = notice.url
         info["repo"] = notice.repo
         info["number"] = notice.number.map(String.init)
+        info["task"] = notice.task
+        // A session's newer notice takes the place of its older one: the same identifier replaces it.
+        let agentKey = notice.kind == .agent ? notice.task.map { "agent-\($0)" } : nil
+        if let agentKey { content.threadIdentifier = agentKey }
         content.userInfo = info
-        try await center.add(UNNotificationRequest(identifier: notice.id, content: content, trigger: nil))
+        try await center.add(UNNotificationRequest(identifier: agentKey ?? notice.id, content: content, trigger: nil))
     }
 
     func playReviewSound(_ path: String) throws {
@@ -67,7 +71,8 @@ import UserNotifications
                             title: content.title, body: content.body,
                             url: (info["url"] as? String).flatMap(safeWebURL)?.absoluteString,
                             repo: info["repo"] as? String,
-                            number: (info["number"] as? String).flatMap(Int.init))
+                            number: (info["number"] as? String).flatMap(Int.init),
+                            task: info["task"] as? String)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

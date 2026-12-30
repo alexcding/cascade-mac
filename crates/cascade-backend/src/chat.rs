@@ -20,10 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{
-        atomic::Ordering,
-        Arc, OnceLock,
-    },
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -44,7 +41,6 @@ use cascade_chat::{
             ThreadTurnDiff, PROVIDER_SEND_TURN_MAX_FILE_BYTES, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
         },
     },
-    provider::acp::{AcpAgent, ExternalAcp},
     provider::attachment_projection::is_attachment_id,
     provider::process::{ChildProcess, ProcessSpawner, SpawnSpec, Spawner},
     ChatEngine, ChatEngineConfig, ChatEngineEvent, ChatError,
@@ -71,13 +67,11 @@ pub struct Chat {
     /// The engine's attachments root, `<data>/chat/attachments`, under which the agent gateway
     /// keeps inline visuals (`gateway/visuals/store.rs`).
     attachments: OnceLock<PathBuf>,
-    /// `EXTERNAL_ACP`, as the engine reads it.
-    external_acp: ExternalAcp,
 }
 
 impl Default for Chat {
     fn default() -> Self {
-        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), external_acp: ExternalAcp::default() }
+        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new() }
     }
 }
 
@@ -96,10 +90,6 @@ const STATUS_TTL: Duration = Duration::from_secs(120);
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Opt-in external transports. The built-in ACP ports need only the provider CLI.
-/// Keep the existing keys so explicit choices still apply on the next launch.
-pub(crate) const EXTERNAL_ACP: [(&str, AcpAgent); 2] = [("chat_acp_codex", AcpAgent::Codex), ("chat_acp_claude", AcpAgent::Claude)];
-
 impl Chat {
     pub fn engine(&self) -> Option<&ChatEngine> {
         self.engine.get()
@@ -108,11 +98,6 @@ impl Chat {
     /// The engine's attachments root, once the engine has started.
     pub fn attachments_dir(&self) -> Option<PathBuf> {
         self.attachments.get().cloned()
-    }
-
-    /// Heard by the next session to start: a chat at work keeps the driver it has.
-    pub(crate) fn set_external_acp(&self, agent: AcpAgent, on: bool) {
-        self.external_acp.of(agent).store(on, Ordering::Relaxed);
     }
 
     /// Stops every chat's CLI and saves what is unsaved. The engine refuses calls afterwards.
@@ -130,7 +115,6 @@ pub async fn start(state: &AppState, data_dir: &Path) {
         data_dir: data_dir.join("chat"),
         spawner: Arc::new(CliSpawner),
         adapters: None,
-        external_acp: Default::default(),
         publish: publisher(state.events.clone()),
         git: Some(Arc::new(CliGit)),
         text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -146,11 +130,6 @@ pub(crate) async fn start_with(state: &AppState, mut config: ChatEngineConfig) -
     let scratch = config.data_dir.join(SCRATCH_FOLDER);
     let attachments = config.data_dir.join("attachments");
     config.publish = crate::device::service::releasing_devices(state, removing_visuals(attachments.clone(), config.publish));
-    for (setting, agent) in EXTERNAL_ACP {
-        let on = state.db.config_value(setting).await?;
-        state.chat.set_external_acp(agent, on.as_deref() == Some("true"));
-    }
-    config.external_acp = state.chat.external_acp.clone();
     let engine = ChatEngine::start(config).await?;
     if let Err(engine) = state.chat.engine.set(engine) {
         engine.shutdown().await;

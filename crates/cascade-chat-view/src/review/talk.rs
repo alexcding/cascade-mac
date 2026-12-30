@@ -590,7 +590,8 @@ impl Review {
             .horizontal()
             .child(div().called("talk").flex_1().min_w_0().h_full().overflow_y_scroll().child(Card::raw(rows)))
             .when(!self.narrow, |d| {
-                d.child(
+                // Room between the conversation's scroll bar and the sidebar's line, so the bar does not hug it.
+                d.gap(16.).child(
                     div()
                         .id("side")
                         .w(296.)

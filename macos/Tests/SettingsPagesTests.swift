@@ -14,7 +14,7 @@ import Testing
 private struct PageSettings: SettingsService {
     func config() async throws -> [String: String] {
         ["poll_interval": "60", "jira_poll_interval": "120", "jira_base_url": "https://jira.test", "jira_api_token": "secret",
-         "forward_webhooks": "true", "chat_acp_claude": "true", "chat_acp_codex": "false", "worktree_include": ".env\nconfig/*.local"]
+         "forward_webhooks": "true", "worktree_include": ".env\nconfig/*.local"]
     }
     func save(_ patch: [String: String]) async throws {}
     func sounds() async throws -> [ReviewSound] { [ReviewSound(name: "Ping", path: "/System/Library/Sounds/Ping.aiff")] }
@@ -67,7 +67,6 @@ private struct PageLogs: LogService {
         worktrees.sizes = ["/w/app-1/feat": 2_000_000, "/w/gone-2/fix": 500_000]
         model.connect(PageSettings()); model.clis.connect(CLIFixture()); model.diagnostics.connect(PageDiagnostics())
         model.resources.connect(PageResources()); model.worktrees.connect(worktrees); model.remote.connect(remote)
-        model.claudeChat.connect(PageSettings()); model.codexChat.connect(PageSettings())
         remote.set(peers: [RemotePeer(id: "m", name: "Mac mini", addresses: [], reach: .online)])
         remote.set(invitations: [], clients: [RemoteClient(id: "c", label: "MacBook", createdAt: "2026-09-12T12:00:00Z")])
         app.shell.setGitClient("custom")

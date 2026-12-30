@@ -7,7 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cascade_chat::provider::acp::AcpAgent;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -451,17 +450,15 @@ pub async fn cli_tools() -> ApiResult<Value> {
             .is_ok_and(|list| lists_gh_webhook(&list))
     };
     let agents = futures_util::future::join_all(Agent::ALL.map(|agent| probe(agent.profile().command, None)));
-    let (agents, gh, acli, codex_acp, claude_acp, cswap, xswap, gh_webhook) = tokio::join!(
+    let (agents, gh, acli, cswap, xswap, gh_webhook) = tokio::join!(
         agents,
         probe("gh", Some(vec!["auth", "status"])),
         probe("acli", Some(vec!["jira", "auth", "status"])),
-        probe(AcpAgent::Codex.program(), None),
-        probe(AcpAgent::Claude.program(), None),
         probe("cswap", None),
         probe("xswap", None),
         gh_webhook
     );
-    let mut found = json!({"gh":gh,"acli":acli,"codexAcp":codex_acp,"claudeAcp":claude_acp,"ghWebhook":{"present":gh_webhook}});
+    let mut found = json!({"gh":gh,"acli":acli,"ghWebhook":{"present":gh_webhook}});
     found["cswap"] = cswap;
     found["xswap"] = xswap;
     // Each agent's CLI under its own name.

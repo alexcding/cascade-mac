@@ -53,7 +53,7 @@ import AppKit
     private var icon: PageTitle.Icon? {
         if model.session != nil {
             guard let help = model.editorLabel else { return nil }
-            return .init(image: EditorIcon.image(model.editorID, side: 18), help: help, enabled: model.canOpenExternal) { [model] in model.openEditor() }
+            return .init(image: EditorIcon.image(model.editorID, side: 16), symbol: true, help: help, enabled: model.canOpenExternal) { [model] in model.openEditor() }
         }
         guard let url = model.activePageURL else { return nil }
         let image = FaviconStore.shared.image(forURL: url)

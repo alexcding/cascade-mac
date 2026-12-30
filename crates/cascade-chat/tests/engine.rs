@@ -47,7 +47,6 @@ async fn start(data_dir: &Path, spawner: &ScriptedSpawner) -> (ChatEngine, Publi
             Arc::new(ClaudeAdapter::new(attachments.clone()).with_config_dir(claude_home(data_dir))),
             Arc::new(CodexAdapter::with_attachments_dir(attachments)),
         ]),
-        external_acp: Default::default(),
         publish: Arc::new(move |event| sink.lock().unwrap().push(event)),
         git: None,
         text_generation: None,
@@ -635,7 +634,6 @@ impl cascade_chat::provider::adapter::ProviderAdapter for DeafToInterrupts {
                     SessionCommand::RespondToUserInput { request_id, answers, reply } => {
                         tokio::spawn(async move { let _ = reply.send(inner.respond_to_user_input(request_id, answers).await); });
                     }
-                    SessionCommand::IsIdle { reply } => _ = reply.send(Ok(false)),
                     SessionCommand::SetRuntimeMode { mode, reply } => {
                         tokio::spawn(async move { let _ = reply.send(inner.set_runtime_mode(mode).await); });
                     }
@@ -661,7 +659,6 @@ async fn a_claude_stop_that_retires_the_session_reports_no_interrupt_failure() {
         adapters: Some(vec![Arc::new(DeafToInterrupts(cascade_chat::provider::claude::ClaudeAdapter::new(
             data.path().join("attachments"),
         )))]),
-        external_acp: Default::default(),
         publish: Arc::new(move |event| sink.lock().unwrap().push(event)),
         git: None,
         text_generation: None,
@@ -2740,7 +2737,6 @@ async fn live_knowledge_of_a_claude_conversation() {
         data_dir: data.path().to_path_buf(),
         spawner: Arc::new(cascade_chat::provider::process::ProcessSpawner),
         adapters: None,
-        external_acp: Default::default(),
         publish: Arc::new(|_| {}),
         git: None,
         text_generation: None,
@@ -2790,7 +2786,6 @@ async fn live_revert_takes_back_only_the_chats_turn() {
         data_dir: data.path().to_path_buf(),
         spawner: Arc::new(cascade_chat::provider::process::ProcessSpawner),
         adapters: None,
-        external_acp: Default::default(),
         publish: Arc::new(|_| {}),
         git: None,
         text_generation: None,
@@ -2875,7 +2870,6 @@ async fn start_with_titles(data_dir: &Path, spawner: &ScriptedSpawner, titles: &
         data_dir: data_dir.to_path_buf(),
         spawner: Arc::new(spawner.clone()),
         adapters: None,
-        external_acp: Default::default(),
         publish: Arc::new(|_| {}),
         git: None,
         text_generation: Some(Arc::new(titles.clone())),
@@ -2997,7 +2991,6 @@ async fn a_message_sent_while_the_first_turn_is_still_starting_waits_for_it() {
         data_dir: data.path().to_path_buf(),
         spawner: Arc::new(spawner.clone()),
         adapters: None,
-        external_acp: Default::default(),
         publish: Arc::new(move |event| sink.lock().unwrap().push(event)),
         git: Some(Arc::new(git.clone())),
         text_generation: None,

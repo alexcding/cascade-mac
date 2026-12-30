@@ -11,6 +11,8 @@ import Observation
     /// Opens a notice's link in a Cascade tab (or the session that already owns its address), or in
     /// the browser when Cascade cannot open pages yet. True when it opened inside Cascade.
     func openNotificationPage(_ request: OpenPageRequest) async throws -> Bool
+    /// Shows the session an agent's notice is of, as its sidebar row does. False when it is gone.
+    func openNotificationSession(_ task: String) -> Bool
 }
 
 @MainActor @Observable final class NotificationCoordinator {
@@ -45,6 +47,12 @@ import Observation
     /// Cascade; a later click replaces one still opening. A notice with no link shows Activity.
     /// The window comes up either way, for a failed open so its error is seen.
     private func open(_ notice: NativeNotice, runtime: any NotificationCoordinating) {
+        if notice.kind == .agent, let task = notice.task {
+            opening?.cancel(); opening = nil
+            showWindow()
+            model.didOpen(notice, success: runtime.openNotificationSession(task))
+            return
+        }
         guard let address = notice.url else {
             showWindow(); openActivity(); model.didOpen(notice, success: true); return
         }
@@ -93,7 +101,7 @@ extension AppCoordinator {
         child.canUsePreferences = { [weak self] in
             guard let self, canPresent, canOpenExternalRoute() else { return false }
             return trayCoordinator?.model.active == true ||
-                (settingsCoordinator?.model.active == true && settingsCoordinator?.model.section == .general)
+                (settingsCoordinator?.model.active == true && settingsCoordinator?.model.section == .notifications)
         }
         child.openActivity = { [weak self] in self?.presentActivity() }
         notificationCoordinator = child

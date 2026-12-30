@@ -268,8 +268,10 @@ impl Surface {
                 (rt.state.tell)(9, "");
             }
             // A prepend changes the first key. Ask again if the newly loaded
-            // page is still within two viewports of the reader.
-            let first = rt.state.keys.first().filter(|_| offset(rt) < 2. * size.1);
+            // page is still within a viewport of the reader: two read ahead
+            // so far that a long history loaded page after page, and the
+            // scroll bar's thumb shrank as fast as the reader scrolled.
+            let first = rt.state.keys.first().filter(|_| offset(rt) < size.1);
             if first != self.near_top.as_ref() {
                 self.near_top = first.cloned();
                 if first.is_some() {

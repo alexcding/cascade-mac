@@ -57,6 +57,10 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
     func cancel(invitation id: String) async throws { log("cancel \(id)"); lock.withLock { _invitations.removeAll { $0.id == id } } }
     func clients() async throws -> [RemoteClient] { lock.withLock { _clients } }
     func revoke(client id: String) async throws { log("revoke \(id)") }
+    func notify(client id: String, wanted: Bool) async throws {
+        log("notify \(id) \(wanted)")
+        lock.withLock { if let index = _clients.firstIndex(where: { $0.id == id }) { _clients[index].notified = wanted } }
+    }
     func openPairing(name: String?) async throws -> RemotePairingCode { log("open"); return RemotePairingCode(code: "123456", seconds: lock.withLock { _pairingSeconds }, link: "cascade-pair://mac?token=scan") }
     func pairingWindow() async throws -> RemotePairingWindow { RemotePairingWindow(open: false, attemptsLeft: 3, seconds: 0) }
     func closePairing() async throws { log("close") }

@@ -16,6 +16,8 @@ struct RemoteClient: Decodable, Equatable, Identifiable, Sendable {
     var lastSeenAt: String?
     /// What its place in iCloud is named for: the invitation it was let in by, else its own id.
     var place: String?
+    /// It is told when an agent finishes or asks, as it or Settings → Notifications last said. Absent from an older backend.
+    var notified: Bool?
 }
 
 /// A Mac this one paired with, whose sessions it shows (client side).
@@ -91,6 +93,8 @@ protocol RemoteServing: Sendable {
     func cancel(invitation id: String) async throws
     func clients() async throws -> [RemoteClient]
     func revoke(client id: String) async throws
+    /// Whether a paired device is told when an agent finishes or asks: the same that its own switch sets.
+    func notify(client id: String, wanted: Bool) async throws
     func openPairing(name: String?) async throws -> RemotePairingCode
     func pairingWindow() async throws -> RemotePairingWindow
     func closePairing() async throws
@@ -176,6 +180,9 @@ struct APIRemoteService: RemoteServing {
     func clients() async throws -> [RemoteClient] { try await api.get(Routes.REMOTE_CLIENTS) }
     func revoke(client id: String) async throws {
         let _: OK = try await api.request(Routes.remoteClient(id), method: "DELETE", body: Empty())
+    }
+    func notify(client id: String, wanted: Bool) async throws {
+        let _: OK = try await api.request(Routes.remoteClientNotifications(id), method: "POST", body: ["wanted": wanted])
     }
     func openPairing(name: String?) async throws -> RemotePairingCode {
         try await api.request(Routes.REMOTE_PAIRING, method: "POST", body: name.map { ["name": $0] } ?? [:])

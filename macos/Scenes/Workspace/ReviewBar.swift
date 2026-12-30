@@ -1,13 +1,13 @@
 import AppKit
 
 /// The review's controls, in a row under the pane's tab strip while Diff's tab is shown
-/// (`SessionWorkspacePane`): Changes and History on the Dashboard's switch (`PillBar`), with less of its track round the chosen one,
+/// (`SessionWorkspacePane`): Changes and History on the Pull Requests page's switch, the same `PillBar` at the same size,
 /// then Commit and the changed files' toggle. The same buttons over History, so switching moves nothing: Commit still commits the working changes, and
 /// the changed files' toggle waits.
 final class ReviewBar: NSView, NSPopoverDelegate {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
-    private let sections = PillBar(label: String(localized: "Diff"), identifier: "review-section", height: CompactTabMetrics.pillHeight, inset: 1)
+    private let sections = PillBar(label: String(localized: "Diff"), identifier: "review-section")
     private let spinner = NSProgressIndicator.small()
     private lazy var commit = BarWords(String(localized: "Commit…"), symbol: "checkmark.circle", identifier: "commit-changes") { [model] in model.diff?.requestActions() }
     private lazy var files = FileTreeToggle { [model] in model.diff?.filesShown.toggle() }
@@ -80,7 +80,8 @@ final class ReviewBar: NSView, NSPopoverDelegate {
         let taken = buttons.isHidden ? 0 : buttons.intrinsicContentSize.width
         buttons.frame = NSRect(x: bounds.width - side - taken, y: y, width: taken, height: height)
         let room = bounds.width - 2 * side - (taken > 0 ? taken + gap : 0)
-        sections.frame = NSRect(x: side, y: y, width: max(0, min(sections.intrinsicContentSize.width, room)), height: height)
+        let tall = Theme.Size.toolbarControl
+        sections.frame = NSRect(x: side, y: ((bounds.height - tall) / 2).rounded(), width: max(0, min(sections.intrinsicContentSize.width, room)), height: tall)
         // After the sections, or over their end where there is no room for it.
         spinner.frame = NSRect(x: min(sections.frame.maxX + gap, side + room - 16), y: bounds.midY - 8, width: 16, height: 16)
     }

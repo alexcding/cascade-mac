@@ -105,7 +105,7 @@ final class AddressSuggestionList: NSView {
             refusesFirstResponder = true
             plate.radius = 10
             tile.radius = 7
-            name.font = .systemFont(ofSize: 15)
+            name.font = .systemFont(ofSize: 13)
             name.lineBreakMode = .byTruncatingTail
             detail.font = .systemFont(ofSize: 12)
             detail.textColor = Theme.palette.textTertiary.nsColor

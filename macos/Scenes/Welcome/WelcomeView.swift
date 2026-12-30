@@ -234,7 +234,7 @@ private class WelcomePage: NSView {
         let hero = NSStackView(views: [terminal([AgentDrivers.primary.cli, "turn finished"]), symbol("arrow.right", 20, .medium), app])
         hero.spacing = 18
         let sections = ManagedCLI.allCases.filter(\.supportsHooks).map { cli in
-            let missing = NSTextField.caption(String(localized: "Install \(cli.title) first. You can add its hooks later in Settings → Integrations."))
+            let missing = NSTextField.caption(String(localized: "Install \(cli.title) first. You can add its hooks later in Settings → Agents."))
             let section = FormSection(cli.title, rows: [missing])
             section.add(CLISettings.hookRow(cli, model.clis, title: String(localized: "Turn hooks"), names: "welcome-", canChange: { model.canChangeHook(cli) }, in: section))
             if cli.agent?.takesStatusLine == true {
