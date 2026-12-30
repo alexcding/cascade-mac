@@ -85,25 +85,30 @@ pub enum SessionCommand {
 pub struct ProviderSessionHandle {
     pub thread_id: ThreadId,
     commands: mpsc::UnboundedSender<SessionCommand>,
-    over_acp: bool,
+    external_acp: bool,
 }
 
 impl ProviderSessionHandle {
     pub fn new(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
-        Self { thread_id, commands, over_acp: false }
+        Self { thread_id, commands, external_acp: false }
     }
 
-    /// One driven over ACP, which takes commands the CLI's own protocol does not.
-    pub fn new_over_acp(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
-        Self { over_acp: true, ..Self::new(thread_id, commands) }
+    /// An external helper has its own lifecycle, capabilities and restart requirements.
+    pub fn new_external_acp(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
+        Self { external_acp: true, ..Self::new(thread_id, commands) }
     }
 
-    pub fn is_over_acp(&self) -> bool {
-        self.over_acp
+    pub fn uses_external_acp(&self) -> bool {
+        self.external_acp
     }
 
     pub fn is_alive(&self) -> bool {
         !self.commands.is_closed()
+    }
+
+    /// Hand an in-process port's already correlated reply channel to the CLI task.
+    pub(crate) fn dispatch(&self, command: SessionCommand) -> bool {
+        self.commands.send(command).is_ok()
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> SessionCommand) -> Result<T> {

@@ -1,32 +1,33 @@
 import AppKit
 
-/// The agents the user has a plan with, each with its quota windows and usage, for the Overview's
-/// usage card. An agent with no plan is left out. Built from the usage the shell store already
-/// watches for the menu bar (`ShellStore.watchUsage`): the card fetches nothing of its own.
+/// Show saved accounts even if the default login has no plan of its own.
 @MainActor enum DashboardUsage {
     struct Plan: Identifiable, Equatable {
         let key: String, title: String
         let limits: UsageSnapshot.Limits
         let agent: UsageSnapshot.Agent?
+        let accounts: AgentAccountUsage.Snapshot?
         var id: String { key }
     }
 
-    static func plans(_ usage: UsageSnapshot?) -> [Plan] {
+    static func plans(_ shell: ShellStore) -> [Plan] {
         AgentDrivers.choices.compactMap { agent in
-            guard let limits = usage?.limits(of: agent.key),
-                  limits.session != nil || limits.weekly != nil || !(limits.scoped ?? []).isEmpty else { return nil }
-            return Plan(key: agent.key, title: AgentDrivers.driver(for: agent.key).name, limits: limits, agent: usage?.usage(of: agent.key))
+            let limits = shell.usage?.limits(of: agent.key) ?? .init(session: nil, weekly: nil, scoped: nil)
+            let accounts = shell.accountUsage(for: agent.key)?.snapshot
+            guard accounts != nil || limits.session != nil || limits.weekly != nil || !(limits.scoped ?? []).isEmpty else { return nil }
+            return Plan(key: agent.key, title: AgentDrivers.driver(for: agent.key).name, limits: limits,
+                        agent: shell.usage?.usage(of: agent.key), accounts: accounts)
         }
     }
 
     /// The backend answers its first request at once with an empty snapshot (no `asOf`) while it
     /// gathers the figures, so that still counts as loading.
     static func loading(_ shell: ShellStore) -> Bool {
-        plans(shell.usage).isEmpty && shell.usage?.asOf == nil && shell.usageError == nil
+        plans(shell).isEmpty && shell.usage?.asOf == nil && shell.usageError == nil
     }
 }
 
-/// The Overview's AI usage: one card, a row per agent, its session's and week's share left as percentages, and the day's and the month's cost. Nothing shows while no agent reports a plan.
+/// A single spend total per agent, plus the quota windows for its accounts.
 final class DashboardUsageSection: ColumnStack {
     private let box = RuledBox()
     private var shown: (plans: [DashboardUsage.Plan], loading: Bool)?
@@ -40,11 +41,11 @@ final class DashboardUsageSection: ColumnStack {
         setAccessibilityIdentifier("dashboard-usage")
         add(NSTextField.line(String(localized: "AI usage"), font: .systemFont(ofSize: 14, weight: .medium)))
         add(box)
-        observing = Observing { [weak self] in self?.show(DashboardUsage.plans(shell.usage), loading: DashboardUsage.loading(shell)) }
+        observing = Observing { [weak self] in self?.show(DashboardUsage.plans(shell), loading: DashboardUsage.loading(shell), shell: shell) }
     }
     isolated deinit { observing?.end() }
 
-    private func show(_ plans: [DashboardUsage.Plan], loading: Bool) {
+    private func show(_ plans: [DashboardUsage.Plan], loading: Bool, shell: ShellStore) {
         isHidden = plans.isEmpty && !loading
         guard shown?.plans != plans || shown?.loading != loading else { return }
         shown = (plans, loading)
@@ -56,7 +57,12 @@ final class DashboardUsageSection: ColumnStack {
             row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
             box.add(row).heightAnchor.constraint(equalToConstant: 44).isActive = true
         } else {
-            plans.forEach { box.add(row($0)) }
+            for plan in plans {
+                box.add(row(plan))
+                if let usage = shell.accountUsage(for: plan.key) {
+                    box.add(AccountUsageTable(usage, defaultLimits: plan.limits))
+                }
+            }
         }
     }
 
@@ -67,8 +73,10 @@ final class DashboardUsageSection: ColumnStack {
         name.show(.agentMark(plan.key, size: 16), plan.title, tint: AgentDrivers.driver(for: plan.key).sidebarTint)
         name.widthAnchor.constraint(equalToConstant: 150).isActive = true
         var leading: [NSView] = [name]
-        if let session = plan.limits.session { leading.append(percentage(String(localized: "Session"), session.remaining)) }
-        if let weekly = plan.limits.weekly { leading.append(percentage(String(localized: "Week"), weekly.remaining)) }
+        if plan.accounts != nil {
+            if plan.agent != nil { leading.append(NSTextField.line(String(localized: "All accounts"), font: .systemFont(ofSize: 12), color: .secondaryLabelColor)) }
+        } else if let session = plan.limits.session { leading.append(percentage(String(localized: "Session"), session.remaining)) }
+        if plan.accounts == nil, let weekly = plan.limits.weekly { leading.append(percentage(String(localized: "Week"), weekly.remaining)) }
         let row = NSStackView.bar(leading, plan.agent.map { [spend($0)] } ?? [], spacing: 24)
         row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         row.heightAnchor.constraint(equalToConstant: 38).isActive = true

@@ -469,8 +469,8 @@ impl Actor {
             let provider_changed = live.provider != desired_provider;
             let workspace_changed = live.cwd != cwd;
             let options_changed = live.provider_options != provider_options;
-            let over_acp = live.handle.is_over_acp();
-            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection, over_acp);
+            let external_acp = live.handle.uses_external_acp();
+            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection, external_acp);
             if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed) {
                 // Both providers switch models in session: the next turn carries the model.
                 let live = self.sessions.get_mut(&thread_id).expect("checked live");
@@ -557,7 +557,7 @@ impl Actor {
         // Synara `bindSessionToThread`: a session that is connecting shows as starting. One over ACP connects with
         // its first message.
         let current = thread.session.as_ref().map(|s| s.status);
-        let connects = !(options.at_rest && handle.is_over_acp());
+        let connects = !(options.at_rest && handle.uses_external_acp());
         if connects && current != Some(OrchestrationSessionStatus::Starting) {
             let now = now_iso();
             if let Some(session) = self.session_with(&thread_id, |session| {
@@ -674,7 +674,7 @@ impl Actor {
             });
         let Some(before) = self.live_session(&ctx.thread_id).filter(|_| idle).map(|live| live.generation.clone()) else { return };
         match self.ensure_session(ctx, EnsureOptions { at_rest: true, ..options }) {
-            Ok(ensured) if ensured.generation != before && ensured.handle.is_over_acp() => {
+            Ok(ensured) if ensured.generation != before && ensured.handle.uses_external_acp() => {
                 // Nothing runs yet, and the next message starts one with the settings of then.
                 self.sessions.remove(&ctx.thread_id);
             }
@@ -863,10 +863,9 @@ impl Actor {
             let lacks_history = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.lacks_history.is_some());
             // A native command must reach Claude bare, and so must the one Codex's adapter has: the turn
             // after it carries the recap.
-            let over_acp = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.handle.is_over_acp());
             let command = match provider {
                 ProviderKind::ClaudeAgent => is_claude_native_slash_command(Some(&message.text), None),
-                ProviderKind::Codex => over_acp && message.text == COMPACT,
+                ProviderKind::Codex => message.text == COMPACT,
                 _ => false,
             };
             if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
@@ -2275,7 +2274,7 @@ async fn take_back_ranges(
 
 /// Synara `claudeSelectionRequiresRestart` (shared/model.ts:931): a Claude session is spawned
 /// with its maximum effort and its auto-compact window, so a change to either restarts it.
-fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection, over_acp: bool) -> bool {
+fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection, external_acp: bool) -> bool {
     let ModelSelection::ClaudeAgent(next) = next else { return false };
     let ModelSelection::ClaudeAgent(previous) = previous else { return true };
     let profile = |selection: &ClaudeModelSelection| {
@@ -2284,7 +2283,7 @@ fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSele
             options.and_then(|o| o.effort) == Some(crate::contracts::model::ClaudeCodeEffort::Max),
             options.and_then(|o| o.auto_compact_window.clone().or_else(|| o.context_window.clone())),
             // ACP has no option for it: it is said as the session starts.
-            options.and_then(|o| o.thinking).filter(|_| over_acp),
+            options.and_then(|o| o.thinking).filter(|_| external_acp),
         )
     };
     profile(previous) != profile(next)

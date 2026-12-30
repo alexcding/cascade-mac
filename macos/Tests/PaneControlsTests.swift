@@ -13,7 +13,7 @@ import XCTest
         let controller = MainToolbarController {
             let toggle = button("pane-visibility", "sidebar.right")
             return WindowToolbar(leading: [.title("Session")], pane: [.paneControls(shown.open
-                ? [button("pane-new-tab", "plus"), button("pane-maximize", "arrow.up.left.and.arrow.down.right"), toggle] : [toggle])])
+                ? [button("pane-maximize", "arrow.up.left.and.arrow.down.right"), toggle] : [toggle])])
         }
         let split = NSSplitViewController()
         for item in [NSSplitViewItem(sidebarWithViewController: Self.column(200)), NSSplitViewItem(viewController: Self.column(500)),
@@ -41,7 +41,7 @@ import XCTest
             XCTAssertTrue(seen.count <= 2, "\(open): \(seen)")
             XCTAssertTrue(window.toolbar?.items.last === item)
             XCTAssertEqual(view.arrangedSubviews.filter { !$0.isHidden }.map { $0.accessibilityIdentifier() },
-                           open ? ["pane-new-tab", "pane-maximize", "pane-visibility"] : ["pane-visibility"])
+                           open ? ["pane-maximize", "pane-visibility"] : ["pane-visibility"])
         }
     }
 
@@ -52,8 +52,7 @@ import XCTest
         let controller = MainToolbarController {
             let toggle = button("pane-visibility", "sidebar.right", PaneControls.toggleWidth)
             return WindowToolbar(leading: [.title(String(repeating: "A long session title ", count: 8))], trailing: [.agentMode(showsChat: false, of: 1) { _ in }],
-                                 pane: [.paneControls(shown.open ? [button("pane-new-tab", "plus", PaneControls.newTabWidth),
-                                                                    button("pane-maximize", "arrow.up.left.and.arrow.down.right", PaneControls.maximizeWidth), toggle] : [toggle])])
+                                 pane: [.paneControls(shown.open ? [button("pane-maximize", "arrow.up.left.and.arrow.down.right", PaneControls.maximizeWidth), toggle] : [toggle])])
         }
         let split = NSSplitViewController(), metrics = MainWindowMetrics.self
         let sidebar = NSSplitViewItem(sidebarWithViewController: Self.column(metrics.sidebarMin)), pane = NSSplitViewItem(inspectorWithViewController: Self.column(metrics.paneMin))
@@ -77,12 +76,14 @@ import XCTest
         }
     }
 
-    /// The Terminal / Chat switch: its icons stand still as the glass goes from one to the other, and it is there at once for another session.
+    /// The switch before macOS 27: its icons stand still as the glass goes from one to the other, and it is there at once for another session.
     func testTheSwitchSlidesUnderItsIconsAndOnlyForAPick() async throws {
-        func show(_ chat: Bool, of session: Int, in view: NSView) { WindowToolbarItem.agentMode(showsChat: chat, of: session) { _ in }.content?.update(view) }
-        let view = try XCTUnwrap(WindowToolbarItem.agentMode(showsChat: false, of: 1) { _ in }.content).make()
+        func show(_ chat: Bool, of session: Int, in view: PillBar) {
+            view.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: (chat ? AgentView.chat : .terminal).id, of: session)
+        }
+        let view = PillBar(label: "Terminal / Chat", identifier: "agent-mode", glass: true)
         show(false, of: 1, in: view)
-        let window = NSWindow.aside(view, width: 93.5, height: 36)
+        let window = NSWindow.aside(view, width: 90, height: 36)
         defer { window.close() }
         try await wait(50)
         let glass = try XCTUnwrap(view.first(NSGlassEffectView.self)), terminal = try XCTUnwrap(view.button("agent-mode-terminal")), chat = try XCTUnwrap(view.button("agent-mode-chat"))

@@ -91,8 +91,8 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   fi
 fi
 
-# 4a. The program Codex's chats go through, beside the PTY helper. Without the network a build goes on:
-#     those chats then take the driver they had before (crates/cascade-backend/src/chat.rs `over_acp_unasked`).
+# 4a. Optional Codex ACP helper for external sessions and automation.
+#     Built-in chat sessions launch the user's CLI directly.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   # One left by an earlier build may be another version than the app was written for.
   "$MACOS/scripts/build-codex-acp.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" \

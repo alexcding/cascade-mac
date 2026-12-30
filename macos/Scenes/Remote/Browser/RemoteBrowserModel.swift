@@ -21,8 +21,22 @@ import Network
     private(set) var cursor: String?
     private var document: String?
     var acceptsInput: Bool { interactive && presentedCursor != nil && presentedCursor == cursor }
-    var viewOnly: Bool { ready && !interactive }
+    var viewOnly: Bool { ready && !interactive && !canType }
     var missedTap: String?
+    /// Set by a view that has a keyboard to type with.
+    var hasKeyboard = false
+    /// The tab takes what is typed, as its pictures say.
+    private var types = false
+    var canType: Bool { hasKeyboard && ready && types && line == nil }
+    /// Not sent yet, in order, and how much of it was typed before the tap that is `pending`.
+    private var typed = [RemoteStroke]()
+    private var typedBefore = 0
+    /// The last tap did not land: what is typed was meant for where it was, and goes nowhere until one does.
+    private var lostTap = false
+    /// Another each time what was typed may not have arrived: it is never typed again by itself.
+    private(set) var lostTyping = 0
+    /// Where the page is, for a tab that is one.
+    private(set) var page: RemoteBrowserFrame.Page?
     private var rendered = CGSize.zero
     private var pending: (cursor: String, input: RemoteBrowserRequest.Input)?
     /// The last two, the newest first: a tap can be of the one before, when another came meanwhile.
@@ -55,6 +69,7 @@ import Network
         if error != nil { retry += 1 }
         pause?.cancel()
         reset()
+        leave()
         tab = id
         sayView()
     }
@@ -62,7 +77,71 @@ import Network
     /// The Mac picks the tab again: the one picked here is closed there.
     func forgetTab() {
         reset()
+        leave()
         tab = nil
+    }
+
+    /// What was for the tab before is not for the next.
+    private func leave() {
+        typed = []
+        typedBefore = 0
+        lostTap = false
+        page = nil
+    }
+
+    /// Goes with the next picture asked for. A tap made before it goes first, as a field is clicked and then typed in.
+    func type(_ strokes: [RemoteStroke]) {
+        guard canType, !strokes.isEmpty else { return }
+        guard !lostTap else { lostTyping += 1; return }
+        for stroke in strokes {
+            // Words typed one after another are one stroke, unless a tap was made between them.
+            if let last = typed.last?.text, let next = stroke.text, pending == nil || typed.count > typedBefore,
+               last.utf8.count + next.utf8.count <= RemoteStroke.mostWords {
+                typed[typed.count - 1] = .words(last + next)
+            } else { typed.append(stroke) }
+        }
+        pause?.cancel()
+    }
+
+    private func loseTyped() {
+        guard !typed.isEmpty else { return }
+        typed = []
+        typedBefore = 0
+        lostTyping += 1
+    }
+
+    /// The tap that waits is not to be made: nor is what was typed after it typed where another was.
+    private func dropTap() {
+        guard pending != nil else { return }
+        if typed.count > typedBefore {
+            typed.removeLast(typed.count - typedBefore)
+            lostTyping += 1
+        }
+        (pending, typedBefore, lostTap) = (nil, 0, true)
+    }
+
+    /// The tap last sent was not made there. Another may wait already, with what was typed after that.
+    private func sentTapMissed() {
+        let since = pending == nil ? typed.count : typedBefore
+        if since > 0 {
+            typed.removeFirst(since)
+            lostTyping += 1
+        }
+        typedBefore = 0
+        if pending == nil { lostTap = true }
+    }
+
+    /// As much of what was typed as a request takes, up to the tap that waits.
+    private func nextTyped() -> [RemoteStroke] {
+        let ready = pending == nil ? typed.count : typedBefore
+        var count = 0, words = 0
+        for stroke in typed.prefix(min(ready, RemoteStroke.most)) {
+            words += stroke.text?.utf8.count ?? 0
+            guard words <= RemoteStroke.mostWords else { break }
+            count += 1
+        }
+        defer { typed.removeFirst(count); typedBefore = max(0, typedBefore - count) }
+        return Array(typed.prefix(count))
     }
 
     func touch(_ down: Bool) {
@@ -74,15 +153,26 @@ import Network
 
     /// `seen` is the picture the finger went down on.
     func tap(at point: CGPoint, seen: String) {
-        guard ready, interactive, pending == nil else { return }
+        guard ready, interactive else {
+            // A page that is loading takes none; a terminal needs none.
+            if page != nil { lostTap = true }
+            return
+        }
+        if let pending {
+            // The second of a double click is where the first was. One elsewhere is not made, and has no typing of its own.
+            if canType, hypot(pending.input.x * size.width - point.x, pending.input.y * size.height - point.y) > 6 { (missedTap, lostTap) = (cursor, true) }
+            return
+        }
         if let line {
             // The Mac has the pictures the finger may have seen, and looks for itself whether that is still there.
             if let input = input(at: point) { line.say(.init(input: input, seen: seen)) }
             return
         }
         guard let cursor, let input = input(at: point) else { return }
-        guard looksTheSame(in: seen, at: input) else { missedTap = cursor; return }
+        guard looksTheSame(in: seen, at: input) else { (missedTap, lostTap) = (cursor, true); return }
         pending = (cursor, input)
+        lostTap = false
+        typedBefore = typed.count
         pause?.cancel()
     }
 
@@ -140,6 +230,7 @@ import Network
     }
 
     private func nextInput() -> RemoteBrowserRequest.Input? {
+        if cursor != nil, types, case let typed = nextTyped(), !typed.isEmpty { return .init(x: 0.5, y: 0.5, typed: typed) }
         defer { pending = nil }
         if let pending, pending.cursor == cursor { return pending.input }
         guard cursor != nil, interactive, let next = moved else { return nil }
@@ -152,7 +243,7 @@ import Network
     }
 
     private func reset() {
-        pending = nil
+        dropTap()
         pictures = []
         moved = nil
         zooms = false
@@ -160,6 +251,7 @@ import Network
         cursor = nil
         document = nil
         interactive = false
+        types = false
         presentation = UUID()
         (drawn, shown) = (0, 0)
         presentedCursor = nil
@@ -306,6 +398,7 @@ import Network
         var still = 0
         var openingFailures = 0
         reset()
+        leave()
         do {
             while !Task.isCancelled, started == generation {
                 let viewport = RemoteBrowserRequest.viewport(size)
@@ -315,7 +408,7 @@ import Network
                 }
                 if size != rendered { reset() }
                 let asked = size
-                if touched, pending == nil, moved == nil, ready, presentedCursor == cursor {
+                if touched, pending == nil, moved == nil, typed.isEmpty, ready, presentedCursor == cursor {
                     await rest(.milliseconds(100))
                     continue
                 }
@@ -328,10 +421,18 @@ import Network
                 do {
                     frame = try await read(request)
                     openingFailures = 0
+                } catch where request.tab != tab && openingFailures < 6 && started == generation && !Task.isCancelled {
+                    // Another was picked meanwhile, as when this one was closed.
+                    openingFailures += 1
+                    reset()
+                    continue
                 } catch where input != nil && openingFailures < 6 && started == generation && !Task.isCancelled {
                     // The page was on its way to another. What was asked is not asked again: the stream
                     // begins afresh and shows what came of it.
                     openingFailures += 1
+                    // What followed was typed after words that may be missing: a line is not run without its beginning.
+                    // So is what followed a tap that may not have been made.
+                    if input?.typed != nil { (typed, typedBefore) = ([], 0); lostTyping += 1 } else if input?.isTap == true { loseTyped() }
                     reset()
                     continue
                 } catch {
@@ -362,25 +463,32 @@ import Network
                     still = 0
                     pictures = [(frame.cursor, image)] + pictures.prefix(1)
                 }
-                if frame.missedTap == true { missedTap = frame.cursor }
+                if frame.missedTap == true { missedTap = frame.cursor; sentTapMissed() }
                 else if input != nil { missedTap = nil }
                 if tabs != frame.tabs { tabs = frame.tabs }
                 if tab != frame.tab { tab = frame.tab }
-                if document != frame.document { pictures = Array(pictures.prefix(1)) }
+                if document != frame.document {
+                    pictures = Array(pictures.prefix(1))
+                    // What is left was for the page before, and so was a tap that missed.
+                    lostTap = false
+                    if document != nil { loseTyped() }
+                }
                 if document != frame.document || !frame.acceptsInput { moved = nil; coasting?.cancel() }
                 document = frame.document
                 interactive = frame.acceptsInput
+                types = frame.types == true
+                if !types { loseTyped() }
+                if page != frame.page { page = frame.page }
                 zooms = frame.zooms == true
                 cursor = frame.cursor
                 rendered = asked
                 // A tap made during the read is of the picture before.
                 if let tap = pending, tap.cursor != frame.cursor {
                     let still = interactive && looksTheSame(in: tap.cursor, at: tap.input)
-                    pending = still ? (frame.cursor, tap.input) : nil
-                    if !still { missedTap = frame.cursor }
+                    if still { pending = (frame.cursor, tap.input) } else { dropTap(); missedTap = frame.cursor }
                 }
                 ready = true
-                if pending == nil, moved == nil {
+                if pending == nil, moved == nil, typed.isEmpty {
                     // Up to 60 pictures a second while the page changes, or 6 to save data, the trip itself counted.
                     // One that stands still costs next to nothing to ask about, so a change is soon seen.
                     let delay = .milliseconds(min(250, (lowData ? 165 : 16) << still)) - asking.duration(to: .now)

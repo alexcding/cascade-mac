@@ -44,6 +44,37 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored weak var captureViewport: BrowserViewport?
     let chatInput = SessionInput()
     let lineInput = SessionInput()
+    /// Keeps the agent's own prompt and `chatInput` the same, once it is told to begin (`mirrorPrompt`).
+    @ObservationIgnored private(set) lazy var promptMirror = PromptMirror(input: chatInput, prompt: .init(
+        read: { [weak self] in await self?.promptField(written: $0) },
+        type: { [weak self] keys in
+            guard let self else { throw PtyError.closed }
+            let target = try await draftDestination(atPrompt: true)
+            // With the agent gone, its shell would take them.
+            guard !target.process.atShell else { throw PtyError.closed }
+            try await writeDraft(keys, part: nil, to: target, atPrompt: true)
+        },
+        keysToEnd: { [weak self] text in AgentDrivers.of(self?.promptAgent)?.keysToEnd(of: text) }))
+    /// What its agent asks in the terminal alone, told to every screen (`mirrorPrompt`).
+    @ObservationIgnored private(set) lazy var screenAsks = ScreenAsks(
+        read: { [weak self] in
+            guard let self, ready, let driver = AgentDrivers.of(promptAgent) else { return nil }
+            return await liveGridText().flatMap { driver.screenPrompt($0.components(separatedBy: "\n")) }
+        },
+        type: { [weak self] in try await self?.answerPrompt($0) },
+        rested: { [weak self] in self?.pipe.outputRested() ?? true })
+
+    /// A key of the person's answer, for the agent alone.
+    private func answerPrompt(_ keys: String) async throws {
+        guard ready, let client, let termID else { throw PtyError.closed }
+        let process = try await foregroundProcess()
+        guard !process.atShell, let group = process.pgid, launchedAgentForeground == nil || launchedAgentForeground?.pgid == group,
+              self.client === client, self.termID == termID else { throw PtyError.closed }
+        let _: Bool? = try await client.request(.init(op: "write", term: termID, data: keys, foregroundPgid: group))
+    }
+    /// Whose prompt it shows: the agent this app launched, or the session's, running since before the app was.
+    private var promptAgent: String? { launchedAgent ?? sessionAgent }
+    @ObservationIgnored private var sessionAgent: String?
     @ObservationIgnored private(set) lazy var dictation = TerminalDictation(session: self)
     /// Everything there is to tell over the terminal, together. `dismissNotice` hides it without clearing `error`/`styleError`
     /// themselves; a new error or style issue (a changed value, not just a re-set) shows it again.
@@ -94,7 +125,7 @@ final class TerminalSession: Identifiable {
     /// empty terminal. One per `surfaceGeneration`, mirroring how `BrowserPage` keeps its
     /// `WKWebView`.
     @ObservationIgnored private var platformView: WorkspaceTerminalView?
-    @ObservationIgnored private var client: PtydClient?
+    @ObservationIgnored private(set) var client: PtydClient?
     @ObservationIgnored private var host: PtydHost?
     @ObservationIgnored private var hello: PtyHello?
     @ObservationIgnored private(set) var started = false
@@ -124,12 +155,26 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored var startupCommandStarted: (() async -> Void)?
     /// The CLI this app launched in it, by its driver's id.
     @ObservationIgnored var launchedAgent: String?
+    /// Snapshot of this process's launch. A reattached process can have an unknown login.
+    @ObservationIgnored var launchedAccount: SessionAccount?
     @ObservationIgnored var launchedAgentForeground: ForegroundProcess?
     /// Another Mac's session terminal, reached through a socket the backend relays to that Mac's
     /// daemon (`RemoteServing.openTerminal`), asked for again on each connect: this session only
     /// attaches to the terminal there and types into it. It never creates one, and never changes
-    /// its size or colours, which stay that Mac's.
+    /// its colours, which stay that Mac's, or its size by itself: that is asked of that Mac's app (`wantsFit`).
     @ObservationIgnored var remote: RemoteTerminalSource?
+    /// Another Mac's terminal is attached, used or measured anew here, and may not be the size this view has room for.
+    @ObservationIgnored var wantsFit: () -> Void = {}
+    /// The grid this view has room for, while it is in a window, and the one the terminal has.
+    var roomFor: PtyGrid? {
+        guard let view = surface.attachedPlatformView, view.window != nil else { return nil }
+        return view.grid.map { PtyGrid(cols: $0.cols, rows: $0.rows) }
+    }
+    var sharedGrid: PtyGrid? { pipe.sharedGrid }
+
+    /// Makes this Mac's terminal as large as the paired Mac using it has room for, until someone here opens it,
+    /// clicks or types in it: a terminal is the size of whoever uses it.
+    func fit(_ grid: PtyGrid) { surface.fitted = (grid.cols, grid.rows) }
 
     init(pairKey: String = "native-terminal-spike", cwd: String = FileManager.default.homeDirectoryForCurrentUser.path, paired: Bool = false,
          configuration: PtydConfiguration? = nil, shellPath: String? = nil,
@@ -145,7 +190,7 @@ final class TerminalSession: Identifiable {
     }
 
     private func makeSurface() {
-        let wasVisible = surface.isSurfaceVisible
+        let wasVisible = surface.isSurfaceVisible, fitted = surface.fitted
         surfaceGeneration = UUID()
         let generation = surfaceGeneration
         platformView = nil
@@ -153,6 +198,8 @@ final class TerminalSession: Identifiable {
         surface.style = style
         styleError = style.issues.isEmpty ? nil : style.issues.joined(separator: " ")
         surface.isSurfaceVisible = wasVisible
+        surface.fitted = fitted
+        surface.onUse = { [weak self] in if let self, remote != nil, ready { wantsFit() } }
         inputNotice = nil
         pipe = TerminalPipe(onBusy: { [weak self] in
             Task { @MainActor in
@@ -171,6 +218,7 @@ final class TerminalSession: Identifiable {
                 self.agentTurns.invalidate()
             }
         })
+        if followsPrompt { followPipe() }
         surface.pipe = pipe
         surface.makePlatformView = { [weak self] in
             if let view = self?.platformView { return view }
@@ -302,6 +350,10 @@ final class TerminalSession: Identifiable {
                 self.connectionState = .connected
                 self.ready = true
                 self.presentation.becameReady()
+                self.promptMirror.renew()
+                // One that was up before this app was prints nothing more.
+                self.screenAsks.outputCame()
+                if self.remote != nil { self.wantsFit() }
                 if !created, let onReattached = self.onReattached {
                     Task { await onReattached(self) }
                 }
@@ -379,6 +431,7 @@ final class TerminalSession: Identifiable {
         // callback must not reactivate it after its owner removes the pane.
         stopped = true
         agentTurns.invalidate()
+        screenAsks.close()
         reconnectTask?.cancel()
         started = false
         pipe.close()
@@ -428,6 +481,9 @@ final class TerminalSession: Identifiable {
     /// opened. The mirror image of `submit`: it refuses at the shell, where a slash command
     /// would run as a path.
     func submitToAgent(_ inputs: [AgentInput]) async throws {
+        // Typed after a draft, a command would be sent with it as a message.
+        await promptMirror.hold()
+        defer { promptMirror.release() }
         guard ready, let client, let termID else { throw PtyError.closed }
         let texts = inputs.map { input in switch input { case .line(let text), .key(let text): text } }
         guard texts.allSatisfy({ !$0.contains("\n") && !$0.contains("\r") && !$0.contains("\0") }) else {
@@ -473,6 +529,8 @@ final class TerminalSession: Identifiable {
         defer { commandWrites -= 1 }
         do {
             let _: Bool? = try await client.request(.init(op: "write", term: termID, data: data, agentPgid: agentPgid))
+            // What voice control writes in the prompt is there as the person's own words are; a message holds the mirror meanwhile.
+            promptMirror.typedThere()
         } catch let error as CancellationError where agentPgid != nil && data != "\r" {
             // PtydClient checks cancellation after the daemon acknowledges the paste.
             await releaseAgentReservation(run: termID)
@@ -528,6 +586,30 @@ final class TerminalSession: Identifiable {
         return text
     }
 
+    /// What is written in the agent's own prompt; nil while it shows none, or its daemon is from before it could tell.
+    func promptField(written: String = "") async -> String? {
+        guard ready, let client, let termID, let driver = AgentDrivers.of(promptAgent) else { return nil }
+        let screen: TerminalScreen? = try? await client.request(.init(op: "activeScreen", term: termID))
+        guard self.client === client, self.termID == termID, ready else { return nil }
+        return screen.flatMap { driver.promptField($0, written: written) }
+    }
+
+    /// For a session of this Mac, whose agent `cli` runs here.
+    func mirrorPrompt(of cli: String?) {
+        sessionAgent = AgentDrivers.of(cli)?.cli
+        followsPrompt = true
+        followPipe()
+        promptMirror.begin { [weak self] in self?.agentTurns.busy == true }
+        screenAsks.told = { [weak self] in self?.agentTurns.isAsking(besides: $0) == true }
+    }
+
+    @ObservationIgnored private var followsPrompt = false
+    /// Each connection has a pipe of its own.
+    private func followPipe() {
+        pipe.followTyping { [weak self] in Task { @MainActor in self?.promptMirror.typedThere() } }
+        pipe.followOutput { [weak self] in Task { @MainActor in self?.screenAsks.outputCame() } }
+    }
+
     /// Only the daemon can atomically check for host input and shell ownership.
     func retireFailedLaunch() async {
         guard remote == nil, ready, let client, let termID, agentStartedAt != nil,
@@ -574,35 +656,39 @@ extension TerminalSession {
         let process: ForegroundProcess
         let agent: String?
 
-        func validate(_ current: ForegroundProcess, launched: ForegroundProcess?, asking: Bool, rows: [String]?) throws {
+        func validate(_ current: ForegroundProcess, launched: ForegroundProcess?, asking: Bool, rows: [String]?, atPrompt: Bool = false) throws {
             guard let group = process.pgid, group > 0, current == process else {
                 throw DictationFailure("The foreground process changed. Check the terminal before sending.")
             }
             if process.atShell { return }
-            guard launched?.pgid == group, let driver = AgentDrivers.of(agent),
+            guard launched?.pgid == group || atPrompt && launched == nil, let driver = AgentDrivers.of(agent),
                   !asking, let rows, driver.menuReader?(rows) == nil, TerminalText.menu(in: rows) == nil else {
                 throw DictationFailure("Return to the agent prompt before inserting text.")
             }
         }
     }
 
-    func draftDestination() async throws -> DraftDestination {
+    /// `atPrompt`: hooks may still tell of a question long answered, or missed while the app was away. The agent's own prompt on the
+    /// screen says there is none.
+    func draftDestination(atPrompt: Bool = false) async throws -> DraftDestination {
         guard ready, let run = termID else { throw PtyError.closed }
         let generation = surfaceGeneration
         let process = try await foregroundProcess()
-        let target = DraftDestination(run: run, surface: generation, process: process, agent: launchedAgent)
-        try await checkDestination(target)
+        let target = DraftDestination(run: run, surface: generation, process: process, agent: atPrompt ? promptAgent : launchedAgent)
+        try await checkDestination(target, atPrompt: atPrompt)
         return target
     }
 
-    private func checkDestination(_ target: DraftDestination) async throws {
+    private func checkDestination(_ target: DraftDestination, atPrompt: Bool = false) async throws {
         // A scrolled viewport can hide an active menu or question.
         let rows = target.process.atShell ? nil : await liveGridText()?.components(separatedBy: "\n")
         let current = try await foregroundProcess()
+        var asking = agentTurns.mayBeAsking
+        if asking, atPrompt { asking = await promptField() == nil }
         try Task.checkCancellation()
         guard ready, termID == target.run, surfaceGeneration == target.surface,
-              launchedAgent == target.agent else { throw PtyError.closed }
-        try target.validate(current, launched: launchedAgentForeground, asking: agentTurns.mayBeAsking, rows: rows)
+              (atPrompt ? promptAgent : launchedAgent) == target.agent else { throw PtyError.closed }
+        try target.validate(current, launched: launchedAgentForeground, asking: asking, rows: rows, atPrompt: atPrompt)
     }
 
     /// Types at the prompt for dictation, unless the person has typed there since. `reserving` keeps the
@@ -631,15 +717,18 @@ extension TerminalSession {
         _ = try? await client.request(.init(op: "write", term: run, data: "\r", agentPgid: 1)) as Bool?
     }
 
-    private func writeDraft(_ data: String, part: PtyRequest.LinePart?, to target: DraftDestination) async throws {
+    private func writeDraft(_ data: String, part: PtyRequest.LinePart?, to target: DraftDestination, atPrompt: Bool = false) async throws {
         guard let client, commandWrites == 0 else { throw PtyError.inputBusy }
         commandWrites += 1
         defer { commandWrites -= 1 }
-        try await checkDestination(target)
+        try await checkDestination(target, atPrompt: atPrompt)
         guard !pipe.personTyped else { throw CancellationError() }
         let shell = target.process.atShell
         let _: Bool? = try await client.request(.init(op: "write", term: target.run, data: data,
-            agentPgid: part != nil && !shell ? target.process.pgid : nil, linePart: shell ? part : nil))
+            agentPgid: part != nil && !shell ? target.process.pgid : nil,
+            foregroundPgid: atPrompt ? target.process.pgid : nil, linePart: shell ? part : nil))
+        // Dictated words are written there as the person's own keys are.
+        if !atPrompt { promptMirror.typedThere() }
     }
 
     /// Calls `typed` once when the person types here themselves; nil stops watching.
@@ -654,6 +743,9 @@ extension TerminalSession {
               !line.unicodeScalars.contains(where: CharacterSet.controlCharacters.union(.newlines).contains) else {
             throw DictationFailure("Enter one line without control characters.")
         }
+        // Sent, it goes by itself, not after a draft that is there.
+        if send { await promptMirror.hold(for: line) }
+        defer { if send { promptMirror.release() } else { promptMirror.typedThere() } }
         guard let client, commandWrites == 0 else { throw PtyError.inputBusy }
         commandWrites += 1
         defer { commandWrites -= 1 }

@@ -47,6 +47,10 @@ public final class AppViewModel {
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
     @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
+    /// What the backend was told is in each session's message box (`reportDrafts`).
+    @ObservationIgnored var toldDrafts: [String: SharedDraft] = [:]
+    @ObservationIgnored var tellingDraft: Task<Void, Never>?
+    @ObservationIgnored var draftReports: Observing?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
     /// Keeps this Mac from sleeping while other Macs may connect, when Settings → Remote says so.
@@ -103,6 +107,7 @@ public final class AppViewModel {
             // A session removed before its agent launched takes what it was to launch with.
             for id in Set(oldValue.map(\.id)).subtracting(sessions.map(\.id)) {
                 launchPrompts[id] = nil; launchChoices[id] = nil
+                AccountProvider.inherit(from: nil, to: id)
             }
             updateWorkspaceReviewState()
             let byProject = Dictionary(grouping: sessions, by: \.projectId)
@@ -129,6 +134,7 @@ public final class AppViewModel {
     /// have moved, and one made meanwhile would start the agent that is leaving.
     @ObservationIgnored private var continuingSessions: Set<String> = []
     /// Pane Terminal tabs' shells being ended, by key.
+    private var survivingShells: Set<String> = []
     @ObservationIgnored private var closingShells: [String: Task<Void, Never>] = [:]
     /// First prompts for sessions the project composer created, by session id, until their agent launches.
     @ObservationIgnored private var launchPrompts: [String: String] = [:]
@@ -270,13 +276,18 @@ public final class AppViewModel {
         }), copy: copy)
         dashboard?.snapshotChanged = { [weak self] in self?.cachedResolverPullRequests = nil; self?.updateWorkspaceReviewState() }
         _ = coordinator.makeSettings(factory: settingsFactory ?? NativeSettingsFeatureFactory(desktop: desktop, copy: copy), shell: shell, runtime: self)
+        viewer.shellRuns = { [weak self] in self?.survivingShells.contains(Self.shellKey($1, contextID: $0)) == true }
+        shell.accounts = settings?.clis.accountUsage ?? [:]
         viewer.prepareContext = { [weak self] context in
             guard let self else { return }
             context.configureWorkspace(factory: workspaceFactory, service: self)
             context.toolClosed = { [weak self, weak context] tab in
                 if let context, tab.tool == .terminal { self?.closeWorkspaceShell(tab, in: context) }
             }
-            if let model = context.workspaceViewModel { coordinator.bindWorkspace(model, context: context, runtime: self) }
+            if let model = context.workspaceViewModel {
+                model.accountUsage = shell.accounts
+                coordinator.bindWorkspace(model, context: context, runtime: self)
+            }
         }
         coordinator.chatRuntime = self
         chats.onLoad = { [weak self] in self?.chatsLoaded() }
@@ -505,14 +516,16 @@ public final class AppViewModel {
         return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query))
     }
 
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
-        var params = ["cli": query.cli, "worktree": query.worktree, "format": "thread",
-                      "threadId": query.threadID, "projectId": query.projectID].merging(part.query) { $1 }
-        if let since { params["since"] = since }
-        if let conversation = query.conversation { params["session"] = conversation }
-        if let run = query.runID { params["runId"] = run }
-        return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, params))
+        var params = ["task": session, "older": older ? "true" : "false"]
+        params["since"] = since
+        return try await api.get(APIClient.query(Routes.SESSION_CHAT, params))
+    }
+
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue {
+        guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
+        return try await api.get(APIClient.query(Routes.SESSION_STEP, ["task": session, "step": step]))
     }
 
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] {
@@ -1054,8 +1067,10 @@ public final class AppViewModel {
     /// front. A session panel showing something else switches to Browser first.
     func newBrowserTab() {
         guard coordinator.canPresent, let context = viewer.active else { return }
+        // Over the pane's own blank page it is one more, as "+" is; with the pane shut that page is the new tab.
+        if context.emptyPage == nil, context.workspaceViewModel?.showsPage == true, context.activeID == context.fillerPageID { context.fillerPageID = nil }
         // Selecting the new page shows the pages: asking for them first would open a blank tab too.
-        context.openBlankPage()
+        context.openBlankPage().controls.setEditingAddress(true)
     }
 
     /// Reorders the Projects list: `id` lands before `before`, or last when nil. The order is
@@ -1079,7 +1094,7 @@ public final class AppViewModel {
         var order = sidebarOrder
         order.togglePin(key)
         // Pinned opens for what is put in it, or the row would only vanish.
-        if order.pinned.contains(key), !key.hasPrefix("remote-") { order.hiddenSections.remove(SidebarEntry.pinnedID) }
+        if order.pinned.contains(key) { order.hiddenSections.remove(SidebarEntry.pinnedID) }
         sidebarOrder = order
     }
     func movePinned(_ key: String, before: String?) { sidebarOrder.movePinned(key, before: before) }
@@ -1194,6 +1209,7 @@ public final class AppViewModel {
         if model.composer.catalogSource == nil {
             model.composer.catalogSource = { [weak self] cli in await self?.agentCatalog(cli: cli) }
         }
+        for (provider, picker) in model.composer.accountPickers { picker.usage = shell.accounts[provider] }
         model.composer.completion.source = .init(backendFactory.chat(api: api))
         return model
     }
@@ -1269,7 +1285,7 @@ public final class AppViewModel {
         if let existing = buildModels[context.id] { if let project { existing.adopt(project) }; return existing }
         guard let api, let project, project.ide == "xcode" else { return nil }
         // The build drives its shell with no view; the session under the same pair key is only
-        // the log popover's viewer, and adopts that shell when it is opened.
+        // the Output tab's viewer, and adopts that shell when it is opened.
         var shell: DetachedShell?
         let model = workspaceFactory.build(api: api, project: project, session: record, terminalFactory: { [weak self] in
             guard let self else { throw BackendError.operation(String(localized: "The workspace closed before the build could start.")) }
@@ -1305,9 +1321,7 @@ public final class AppViewModel {
             switch event {
             case .openLink(let url): NSWorkspace.shared.open(url)
             case .closePanel:
-                guard let context else { return }
-                if context.activeTool == .simulator { context.showPages() }
-                context.close(.tool(.simulator))
+                context?.closeByHand(.tool(.simulator))
             }
         }
         simulatorModels[context.id] = model
@@ -1377,6 +1391,15 @@ public final class AppViewModel {
 
     /// What a session's pane Terminal tabs are keyed by, in `terminals` and in ptyd: the context and
     /// the tab's number, so a relaunch after a crash reattaches each tab to its own shell.
+    func shellRuns(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> Bool { survivingShells.contains(Self.shellKey(tab, contextID: context.id)) }
+    /// The pane shells still running from before this launch, a crash's or a relaunch's: their tabs come back to them.
+    private func findSurvivingShells() {
+        Task { [weak self, terminalControl] in
+            guard let running = try? await terminalControl.pairedShells() else { return }
+            let shells = Set(running.keys.filter { $0.hasPrefix("shell:") })
+            if !shells.isEmpty { self?.survivingShells = shells }
+        }
+    }
     static func shellPrefix(contextID: String) -> String { "shell:\(contextID):" }
     static func shellKey(_ tab: WorkspaceToolTab, contextID: String) -> String { shellPrefix(contextID: contextID) + "\(tab.number)" }
 
@@ -1410,6 +1433,7 @@ public final class AppViewModel {
     func closeWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) {
         let key = Self.shellKey(tab, contextID: context.id)
         let terminal = terminals.removeValue(forKey: key)
+        survivingShells.remove(key)
         let previous = closingShells[key]
         let closing = Task { [terminalControl] in
             await previous?.value
@@ -1423,9 +1447,15 @@ public final class AppViewModel {
         }
     }
 
-    private func makeTerminal(_ record: WorkspaceSession, fresh: Bool = false, afresh: Bool = false) -> TerminalSession {
+    private func makeTerminal(_ record: WorkspaceSession, fresh: Bool = false, afresh: Bool = false, origin: AgentLaunchOrigin = .interactive) -> TerminalSession {
         let terminal = platformFactory.terminal(.init(key: record.id, directory: record.worktree, paired: true))
         terminal.agentTurns.setStreamAvailable(connection == "Connected")
+        terminal.chatInput.keep(under: "workspace.chatDraft.transcript-\(record.id)")
+        terminal.mirrorPrompt(of: record.cli)
+        terminal.screenAsks.bridge = .init(offer: { [weak self, weak terminal] id, prompt in
+            guard let api = self?.api, let run = terminal?.termID, let cli = record.cli else { throw PtyError.closed }
+            try await api.offerPermission(id: id, runID: run, cli: cli, prompt: prompt)
+        }, withdraw: { [weak self] id in try? await self?.api?.answerPermission(id: id, decision: "gone") })
         wireLinks(terminal, contextID: "task:\(record.id)")
         // Worked out before the shell exists, so the shell starts the agent itself once its
         // startup files have loaded.
@@ -1433,7 +1463,7 @@ public final class AppViewModel {
         terminal.startupCommand = { [weak self] in
             prepared.launch = nil
             guard let self else { return nil }
-            prepared.launch = try await agentLaunch(record: record, fresh: fresh, afresh: afresh)
+            prepared.launch = try await agentLaunch(record: record, fresh: fresh, afresh: afresh, origin: origin)
             return prepared.launch?.command
         }
         // The agent runs from the moment its shell exists, so its new conversation id is kept then,
@@ -1448,30 +1478,30 @@ public final class AppViewModel {
         terminal.onReattached = { [weak self] terminal in await self?.replayLastHook(terminal) }
         terminal.onCreated = { [weak self] terminal in
             guard let self, let launch = prepared.launch else { return }
-            try await noteAgent(terminal, cli: launch.agent.rawValue, started: true)
-            watchLaunch(terminal, agent: launch.agent, resuming: launch.resuming, record: record)
+            try await noteAgent(terminal, cli: launch.agent.rawValue, account: launch.account, started: true)
+            watchLaunch(terminal, agent: launch.agent, resuming: launch.resuming, record: record, origin: origin)
         }
         return terminal
     }
 
     /// `reservedID` is a new conversation id the command starts, not yet on the session record.
     /// `prompted` is a launch carrying the composer's prompt, which is spent once the agent starts.
-    private struct AgentLaunch { let command: String; let agent: SessionAgent; let resuming: Bool; var reservedID: String?; var prompted = false }
+    private struct AgentLaunch { let command: String; let agent: SessionAgent; let account: SessionAccount; let resuming: Bool; var reservedID: String?; var prompted = false }
     @MainActor private final class PreparedLaunch { var launch: AgentLaunch? }
 
     /// Enters the agent's launch at an existing shell, one whose agent was quit.
     /// `afresh` starts a new conversation under a new id, whatever the session had.
-    private func launchAgent(_ terminal: TerminalSession, record: WorkspaceSession, fresh: Bool, afresh: Bool = false) async throws {
-        guard let launch = try await agentLaunch(record: record, fresh: fresh, afresh: afresh) else { return }
+    private func launchAgent(_ terminal: TerminalSession, record: WorkspaceSession, fresh: Bool, afresh: Bool = false, origin: AgentLaunchOrigin = .interactive) async throws {
+        guard let launch = try await agentLaunch(record: record, fresh: fresh, afresh: afresh, origin: origin) else { return }
         try await keepReservedID(launch, record: record)
         await settleFork(launch, record: record)
-        try await enterAgent(terminal, command: launch.command, cli: launch.agent.rawValue)
+        try await enterAgent(terminal, command: launch.command, cli: launch.agent.rawValue, account: launch.account)
         if launch.prompted { launchPrompts[record.id] = nil }
         launchChoices[record.id] = nil
-        watchLaunch(terminal, agent: launch.agent, resuming: launch.resuming, record: record)
+        watchLaunch(terminal, agent: launch.agent, resuming: launch.resuming, record: record, origin: origin)
     }
 
-    private func agentLaunch(record: WorkspaceSession, fresh: Bool, afresh: Bool = false) async throws -> AgentLaunch? {
+    private func agentLaunch(record: WorkspaceSession, fresh: Bool, afresh: Bool = false, origin: AgentLaunchOrigin) async throws -> AgentLaunch? {
         let latest = self.sessions.first { $0.id == record.id } ?? record
         let agent = latest.agent
         var id = latest.sessionId
@@ -1517,9 +1547,13 @@ public final class AppViewModel {
         // What happened while another agent had the session, until this one has heard it. A new
         // conversation asked for by name starts without it.
         let handoff = afresh ? nil : try await sessionOperations?.pendingHandoff(latest)
+        let account = shell.launchAccount(for: agent, task: latest.id, origin: origin)
+        guard account != .unavailable else {
+            throw BackendError.operation(String(localized: "The selected account is missing. Choose another account before starting a session."))
+        }
         return agent.command(sessionID: id, fresh: firstLaunch, statusLine: statusLine, prompt: prompt, forking: forking,
-                             launch: choice, gatewayProxy: gatewayProxy, handoff: handoff).map {
-            AgentLaunch(command: $0, agent: agent, resuming: resuming, reservedID: reservedID, prompted: prompt != nil)
+                             launch: choice, gatewayProxy: gatewayProxy, handoff: handoff, account: account).map {
+            AgentLaunch(command: $0, agent: agent, account: account, resuming: resuming, reservedID: reservedID, prompted: prompt != nil)
         }
     }
 
@@ -1562,7 +1596,7 @@ public final class AppViewModel {
     /// not find: the session starts a new conversation under a new id instead, and follows that one.
     /// Only then, since quitting at once reads the same at the shell; and only once, since a new
     /// conversation that fails too is reported.
-    private func watchLaunch(_ terminal: TerminalSession, agent: SessionAgent, resuming: Bool, record: WorkspaceSession) {
+    private func watchLaunch(_ terminal: TerminalSession, agent: SessionAgent, resuming: Bool, record: WorkspaceSession, origin: AgentLaunchOrigin) {
         var seen = terminal.launchedAgentForeground != nil
         Task { [weak self, weak terminal] in
             for _ in 0..<15 {
@@ -1574,7 +1608,7 @@ public final class AppViewModel {
             let current = sessions.first { $0.id == record.id }?.sessionId
             if resuming, agent.driver?.namesConversationAtLaunch == true, let current, let operations = sessionOperations,
                (try? await operations.conversationExists(cli: agent.rawValue, id: current)) == false {
-                do { try await launchAgent(terminal, record: record, fresh: true, afresh: true) }
+                do { try await launchAgent(terminal, record: record, fresh: true, afresh: true, origin: origin) }
                 catch { self.error = String(localized: "\(agent.label) could not resume its conversation, and starting a new one failed: \(error.localizedDescription)") }
                 return
             }
@@ -1587,16 +1621,17 @@ public final class AppViewModel {
 
     /// Runs an agent's launch line at the shell and notes what came to the foreground, so the agent
     /// it launched can later be told apart from one the user started.
-    private func enterAgent(_ terminal: TerminalSession, command: String, cli: String) async throws {
+    private func enterAgent(_ terminal: TerminalSession, command: String, cli: String, account: SessionAccount) async throws {
         try await terminal.submit(command)
-        try await noteAgent(terminal, cli: cli, started: false)
+        try await noteAgent(terminal, cli: cli, account: account, started: false)
     }
 
-    private func noteAgent(_ terminal: TerminalSession, cli: String, started: Bool) async throws {
+    private func noteAgent(_ terminal: TerminalSession, cli: String, account: SessionAccount, started: Bool) async throws {
+        terminal.launchedAccount = account
         terminal.launchedAgent = AgentDrivers.of(cli)?.cli
         terminal.launchedAgentForeground = nil
         reportSessionStates()
-        defer { reportSessionStates() }
+        defer { reportSessionStates(); terminal.promptMirror.renew() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
         var held = 0
@@ -1662,7 +1697,7 @@ public final class AppViewModel {
     /// attached. The prompt is never left waiting for some later launch to send unasked. The
     /// backend is told once whether the agent started; a terminal that never comes up says nothing,
     /// and the backend gives up on it by itself.
-    func automationLaunch(_ launch: AutomationLaunch) {
+    func automationLaunch(_ launch: AutomationLaunch, origin: AgentLaunchOrigin = .automation) {
         guard let api else { return }
         let (taskID, prompt, fresh, automation) = (launch.taskID, launch.prompt, launch.fresh, launch.automation)
         Task {
@@ -1684,12 +1719,12 @@ public final class AppViewModel {
             let key = "task:\(taskID)"
             do {
                 if let terminal = terminals[key], terminal.ready, terminal.isLive {
-                    try await deliverAutomationPrompt(prompt, to: terminal, record: record, fresh: fresh, automation: automation)
+                    try await deliverAutomationPrompt(prompt, to: terminal, record: record, fresh: fresh, origin: origin)
                     reportLaunch(launch, error: nil)
                 } else {
                     await terminals[key]?.stopConnecting()
                     launchPrompts[taskID] = prompt
-                    let terminal = makeTerminal(record, fresh: fresh, afresh: fresh)
+                    let terminal = makeTerminal(record, fresh: fresh, afresh: fresh, origin: origin)
                     // A shell the daemon kept is attached to, not started, so its startup command
                     // and the prompt in it never run: the prompt goes to that shell instead. Only
                     // at this first connect: either way it ends, the terminal gets its own callbacks
@@ -1717,7 +1752,7 @@ public final class AppViewModel {
                         guard let self else { return }
                         if launchPrompts[taskID] == prompt { launchPrompts[taskID] = nil }
                         do {
-                            try await deliverAutomationPrompt(prompt, to: terminal, record: record, fresh: fresh, automation: automation)
+                            try await deliverAutomationPrompt(prompt, to: terminal, record: record, fresh: fresh, origin: origin)
                             reportLaunch(launch, error: nil)
                         } catch {
                             self.error = String(localized: "\(automation) could not start its agent: \(error.localizedDescription)")
@@ -1793,16 +1828,19 @@ public final class AppViewModel {
     /// the agent this app launched there when the run resumes. Anything else at the foreground —
     /// a fresh run's agent still at work, or a program the user started — is left alone.
     private func deliverAutomationPrompt(_ prompt: String, to terminal: TerminalSession, record: WorkspaceSession,
-                                         fresh: Bool, automation: String) async throws {
+                                         fresh: Bool, origin: AgentLaunchOrigin) async throws {
         if try await terminal.atShell() {
             launchPrompts[record.id] = prompt
-            do { try await launchAgent(terminal, record: record, fresh: fresh, afresh: fresh) }
+            do { try await launchAgent(terminal, record: record, fresh: fresh, afresh: fresh, origin: origin) }
             catch { if launchPrompts[record.id] == prompt { launchPrompts[record.id] = nil }; throw error }
             return
         }
         guard !fresh, let line = SessionAgent.promptLine(prompt), let agent = terminal.launchedAgentForeground?.pgid,
               let foreground = try? await terminal.foregroundProcess(), !foreground.atShell, foreground.pgid == agent else {
             throw BackendError.operation(String(localized: "its session’s terminal is busy with another program or a conversation still under way"))
+        }
+        guard origin.canReuse(terminal.launchedAccount) else {
+            throw BackendError.operation(String(localized: "Scheduled runs require an agent using the default login."))
         }
         try await terminal.submitToAgent([.line(line)])
     }
@@ -1840,6 +1878,7 @@ public final class AppViewModel {
             defer { forkingSessions.remove(id) }
             do {
                 let forked = try await operations.fork(record)
+                AccountProvider.inherit(from: record.id, to: forked.task.id)
                 createdSession(forked.task)
                 if let warning = forked.warning {
                     self.error = String(localized: "Forked \(record.label), but not all of its uncommitted work came across: \(warning)")
@@ -1906,6 +1945,9 @@ public final class AppViewModel {
         if source != nil, wasRunning, let terminal = terminals[key] {
             let revision = terminal.agentTurns.revision
             let run = terminal.termID
+            // A draft is the session's, and goes on with it: only what is not one keeps the agent here.
+            await terminal.promptMirror.hold()
+            defer { terminal.promptMirror.release() }
             guard terminal.ready, terminal.agentIdle, !terminal.agentTurns.mayBeAsking,
                   terminal.launchedAgent == leaving.cli, let group = terminal.launchedAgentForeground?.pgid, group > 0,
                   let transcript = try? await agentTranscript(cli: leaving.cli, worktree: record.worktree, since: nil,
@@ -2112,6 +2154,9 @@ public final class AppViewModel {
         }
     }
 
+    /// Something asked of a paired Mac was not done, and why.
+    func remoteFailed(_ why: String) { error = why }
+
     /// A paired Mac asks this app to do something with a session here (`remote::commands`): done
     /// as this Mac's own menu does it, and answered by the command's key.
     private func receiveRemoteCommand(_ event: ServerEvent) {
@@ -2127,7 +2172,7 @@ public final class AppViewModel {
         }
     }
 
-    private func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
+    func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
         switch op {
         case "handoff":
             guard let task, let cli = args["cli"]?.string, let source = args["from"]?.string else { break }
@@ -2160,6 +2205,17 @@ public final class AppViewModel {
                 if tool.tool == .simulator { self.simulatorModel(for: session, context: context) }
             }
             return try JSONValue.from(frame)
+        case "fit-terminal":
+            guard let task, let cols = args["cols"]?.number.flatMap({ UInt16(exactly: $0) }), let rows = args["rows"]?.number.flatMap({ UInt16(exactly: $0) }) else { break }
+            let grid = PtyGrid(cols: cols, rows: rows)
+            guard grid.isUsable, let terminal = terminals["task:\(task)"], terminal.isLive, terminal.ready else {
+                throw BackendError.operation(String(localized: "The terminal is not running."))
+            }
+            terminal.fit(grid)
+            return nil
+        case "open-tab", "close-tab", "go-tab":
+            guard let task else { break }
+            return try await changeRemoteTab(op, task: task, args: args)
         case "start":
             guard let task else { break }
             try await startUnseen(task)
@@ -2198,6 +2254,7 @@ public final class AppViewModel {
                 defer { forkingSessions.remove(task) }
                 forked = try await operations.fork(record)
             }
+            AccountProvider.inherit(from: record.id, to: forked.task.id)
             if !sessions.contains(where: { $0.id == forked.task.id }) { sessions.append(forked.task) }
             refresh()
             // As this Mac's Fork starts it, but with no screen here showing it.
@@ -2238,8 +2295,8 @@ public final class AppViewModel {
         throw BackendError.operation(String(localized: "This Mac's Cascade cannot do that."))
     }
 
-    /// The size a session started for a paired Mac starts at here: its terminal is that size until
-    /// a screen of this Mac shows it, and takes that screen's size then.
+    /// The size a session started for a paired Mac starts at here: its terminal is that size until that Mac has
+    /// attached and says what it has room for (`fit-terminal`), or a screen of this Mac shows it.
     static let unseenTerminalSize = NSSize(width: 1000, height: 640)
 
     /// Starts a session's terminal and agent for a paired Mac, as Reattach does, but with no screen
@@ -2392,6 +2449,7 @@ public final class AppViewModel {
         started = true
         let generation = UUID()
         startGeneration = generation
+        findSurvivingShells()
         backendRuntime.onEvent = { [weak self] event in
             guard let self, self.started, self.startGeneration == generation else { return }
             self.handleBackendEvent(event)
@@ -2699,9 +2757,19 @@ public final class AppViewModel {
         // leave before it opens the new build.
         if event.type == "terminal-relaunch", event.pid == Int(ProcessInfo.processInfo.processIdentifier) { leaveForRelaunch() }
         if ["agent-permission", "agent-permission-done"].contains(event.type) {
+            // One nothing here showed is left to the terminal by nobody.
+            let unshown = event.id.map(leftPermissions.contains) == true
             receivePermission(event)
             // Whether or not a chat shows it, the agent's own prompt is up in that terminal.
-            terminals.values.first { $0.termID == event.runId }?.agentTurns.receivePermission(event)
+            if let terminal = terminals.values.first(where: { $0.termID == event.runId }) {
+                terminal.agentTurns.receivePermission(event)
+                if event.type == "agent-permission-done", let id = event.id {
+                    if terminal.screenAsks.offered?.id == id { terminal.screenAsks.ended(id, outcome: event.outcome, choice: event.choice) }
+                    else if event.outcome == "terminal", !unshown { terminal.screenAsks.hookLeft(id) }
+                }
+                // Its hook tells of it after all: what was read from the screen of it goes.
+                else if let offered = terminal.screenAsks.offered, offered.id != event.id { Task { await terminal.screenAsks.look() } }
+            }
         }
         // A tool call of a terminal's agent, as it happens: what the Dashboard shows of it. Only its session's
         // own CLI, as for the turn hooks: another run nested in one of its tools inherits the

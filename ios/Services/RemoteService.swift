@@ -62,6 +62,8 @@ protocol RemoteServing: Sendable {
     func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript
+    /// What is in one of its steps, for which the transcript has a short row: JSON for the chat view.
+    func step(on mac: PairedMac, task: String, step: String) async throws -> String
     func answer(on mac: PairedMac, _ answer: AgentAnswer) async throws
 }
 
@@ -124,6 +126,7 @@ struct RemoteService: RemoteServing {
         var drops: [Drop]?
         var show: String?
         var models: Bool?
+        var step: String?
         var answer: AgentAnswer?
     }
 
@@ -291,6 +294,10 @@ struct RemoteService: RemoteServing {
 
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript {
         try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait, last: part.last, from: part.from, lines: part.lines))
+    }
+
+    func step(on mac: PairedMac, task: String, step: String) async throws -> String {
+        try await perform(Request(op: "step", mac: mac, task: task, step: step))
     }
 }
 

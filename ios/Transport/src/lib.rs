@@ -20,9 +20,12 @@ mod pool_tests;
 mod punch;
 #[path = "../../../crates/cascade-backend/src/remote/quic.rs"]
 mod quic;
+#[path = "../../../crates/cascade-backend/src/remote/screen.rs"]
+mod screen;
 #[cfg(test)]
 mod request_tests;
 mod roads;
+mod session;
 mod stream;
 use stream::Sink;
 mod tunnel;
@@ -65,6 +68,7 @@ impl Mac {
             );
         let retry = method == Method::GET
             || read_rpc
+            || path.starts_with(screen::SYNC)
             || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()))
             // The Mac's draft, waited for until it is another.
             || (path == "/api/session-input" && body.is_some_and(|b| b["wait"].is_u64()));
@@ -77,8 +81,9 @@ impl Mac {
             _ = moved, if retry => pool::exchange(ask, &connect).await?,
         };
         match status {
-            StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
+            StatusCode::OK | StatusCode::ACCEPTED | StatusCode::NO_CONTENT => Ok(value),
             StatusCode::UNAUTHORIZED => bail!("Access was revoked. Pair this Mac again."),
+            StatusCode::NOT_FOUND if path.starts_with(screen::SYNC) && value["error"] == "Not found" => Err(session::Older.into()),
             StatusCode::NOT_FOUND
                 if path == "/api/session-browser" && value["error"] == "Not found" =>
             {
@@ -193,6 +198,8 @@ enum Request {
         #[serde(default)]
         models: bool,
     },
+    /// What is in one step of a conversation, for which its transcript has a short row.
+    Step { mac: Mac, task: String, step: String },
     Transcript {
         mac: Mac,
         task: String,
@@ -216,7 +223,7 @@ struct Part {
 
 fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, part: &Part) -> String {
     let mut path = format!(
-        "/api/session-transcript?task={0}&format=thread&asks=true&threadId=transcript-{0}",
+        "/api/session-transcript?task={0}&format=thread&asks=true&brief=true&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
     );
     if let Some(since) = since {
@@ -332,6 +339,7 @@ async fn perform(request: Request) -> Result<Value> {
         }
         Request::Leave { id } => {
             roads::leave(&id);
+            session::leave(&id);
             Ok(Value::Bool(true))
         }
         Request::Know { macs } => {
@@ -442,8 +450,13 @@ async fn perform(request: Request) -> Result<Value> {
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }
+        Request::Step { mac, task, step } => {
+            let [task, step] = [&task, &step].map(|name| utf8_percent_encode(name, NON_ALPHANUMERIC));
+            // As it is: the chat view alone reads it.
+            mac.get(&format!("/api/session-step?task={task}&step={step}")).await.map(|step| Value::String(step.to_string()))
+        }
         Request::Transcript { mac, task, since, wait, part } => {
-            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, &part)).await?;
+            let mut reply = session::read(&mac, &task, since.as_deref(), wait, &part).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
             // are needed to associate a rendered reply with its unread receipt.
             if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {
@@ -552,7 +565,7 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 fn transcript_parameters_are_data() {
     assert_eq!(
         transcript_path("a&b", Some("x+1#"), None, &Part { last: Some(40), from: Some("u&1".into()), lines: Some(100) }),
-        "/api/session-transcript?task=a%26b&format=thread&asks=true&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
+        "/api/session-transcript?task=a%26b&format=thread&asks=true&brief=true&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
     );
 }
 

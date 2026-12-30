@@ -5,7 +5,6 @@ import AppKit
 final class TerminalInputField: NSView, NSTextFieldDelegate {
     private let session: TerminalSession
     private var input: SessionInput { session.lineInput }
-    private let glass = NSGlassEffectView()
     private let content = PaintedView()
     private let field = NSTextField()
     private let phone = NSImageView(image: NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)!)
@@ -29,9 +28,8 @@ final class TerminalInputField: NSView, NSTextFieldDelegate {
         error.font = .preferredFont(forTextStyle: .caption1)
         error.textColor = Theme.palette.danger.nsColor
         [field, phone, send, error].forEach(content.addSubview)
-        glass.cornerRadius = 16
-        glass.contentView = content
-        glass.fill(self)
+        RaisedSheet(radius: 16).fill(self)
+        content.fill(self)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -63,7 +61,6 @@ final class TerminalInputField: NSView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        content.frame = bounds
         let rows = rows(bounds.width), dictating = !phone.isHidden
         field.frame = NSRect(x: dictating ? 42 : 12, y: 12, width: max(0, bounds.width - 54), height: rows.field)
         phone.frame = NSRect(x: 12, y: 12, width: 22, height: 22)

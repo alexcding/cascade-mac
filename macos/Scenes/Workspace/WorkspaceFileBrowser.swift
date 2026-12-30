@@ -54,6 +54,7 @@ import AppKit
 
     private var files: WorktreeFilesViewModel { context.worktreeFiles(for: filesTab) }
     private var root: String? { model.session?.worktree }
+    fileprivate func lookAgain() { if files.treeShown { files.show(root: root) } }
 
     /// The shown file relative to the worktree, when it is inside it.
     private var relative: String? {
@@ -114,9 +115,10 @@ import AppKit
         if let document {
             EditorPane(model: document).fill(main)
         } else {
-            PaneNote(symbol: "folder", title: String(localized: "Open file"),
-                     hint: rooted ? String(localized: "Select a file from the workspace tree")
-                                  : String(localized: "This workspace has no worktree to open files from.")).fill(main)
+            // With the tree beside it, there is nothing left to press.
+            PaneNote(symbol: PaneKind.files.symbol, title: String(localized: "No file open"),
+                     hint: rooted ? String(localized: "Pick one from the worktree.") : String(localized: "This workspace has no worktree to open files from."),
+                     step: rooted && !files.treeShown ? .init(title: String(localized: "Browse Files"), identifier: "browse-files") { [weak self] in self?.files.treeShown = true } : nil).fill(main)
         }
     }
 
@@ -134,6 +136,8 @@ import AppKit
             : ViewHolder(main)
         body = part
         addChild(part)
+        // The split view turned it off for what it held, which would keep its old size out of one.
+        part.view.translatesAutoresizingMaskIntoConstraints = true
         view.addSubview(part.view, positioned: .below, relativeTo: crumbs)
         view.needsLayout = true
     }
@@ -161,7 +165,7 @@ import AppKit
     }
 
     fileprivate func layout() {
-        let bounds = view.bounds, height = CompactTabMetrics.barHeight, pill = CompactTabMetrics.pillHeight
+        let bounds = view.bounds, height = CompactTabMetrics.rowHeight, pill = CompactTabMetrics.pillHeight
         var end = bounds.width - 12
         func place(_ part: NSView, _ size: NSSize) {
             guard !part.isHidden else { return }
@@ -187,6 +191,9 @@ import AppKit
         weak var controller: FileBrowserController?
         init() { super.init(.windowBackgroundColor) }
         override func layout() { super.layout(); controller?.layout() }
+        override func viewDidHide() { super.viewDidHide(); controller?.closeMenu() }
+        /// Back on screen, the worktree is looked at again, as by one just made.
+        override func viewDidUnhide() { super.viewDidUnhide(); controller?.lookAgain() }
         override func cancelOperation(_ sender: Any?) {
             if controller?.hung == nil { nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender) } else { controller?.closeMenu() }
         }

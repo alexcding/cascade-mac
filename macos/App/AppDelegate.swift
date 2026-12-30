@@ -234,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // week) sits beside it.
             applyStatusImage(titled: left != nil)
             applyStatusTitle(left: left)
-            let name = AgentDrivers.of(agent)?.shortName ?? agent
+            let name = model.shell.quotaLabel(for: agent)
             let status = reviews > 0 ? String(localized: "Cascade · Pending reviews: \(reviews)") : "Cascade"
             statusItem?.button?.toolTip = left.map {
                 status + " · " + (usage?.weekly == true ? String(localized: "\(name) weekly: \($0)% left")

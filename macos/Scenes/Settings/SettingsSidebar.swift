@@ -84,6 +84,7 @@ extension SettingsSection {
         case .shortcuts: "keyboard"
         case .remote: "desktopcomputer"
         case .clis: "puzzlepiece.extension"
+        case .accounts: "person.2"
         case .system: "cpu"
         case .activity: "clock"
         }

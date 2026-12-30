@@ -105,7 +105,9 @@ import Observation
     @ObservationIgnored private var fetchTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     @ObservationIgnored private var lookup: Task<SessionDraft?, Never>? { didSet { oldValue?.cancel() } }
 
-    init(project: Project, agent: SessionAgent, operations: (any SessionCreating)?) {
+    let accountPickers: [AccountProvider: SessionAccountPicker]
+    init(project: Project, agent: SessionAgent, operations: (any SessionCreating)?, defaults: UserDefaults = .standard) {
+        accountPickers = Dictionary(uniqueKeysWithValues: AccountProvider.allCases.map { ($0, SessionAccountPicker($0, defaults: defaults)) })
         self.project = project; self.agent = agent; self.operations = operations
     }
 
@@ -221,9 +223,6 @@ import Observation
         return nil
     }
 
-    private var shellBranch: String {
-        typed.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression)
-    }
     private var taskBranch: String {
         ProjectSessionStart.uniqueBranch(ProjectSessionStart.branchName(for: typed), taken: Set(branches).union(worktreeBranches))
     }
@@ -449,6 +448,8 @@ import Observation
         defer { creating = false }
         var creation = SessionDraft(); creation.agent = agent; creation.base = base
         let launch = launchChoice
+        let picker = agent.driver.flatMap { accountPickers[$0.accountProvider] }
+        let account = picker?.options(for: agent) == nil ? nil : picker?.chosen
         let message = message
         var prompt: String?
         var workedOnExisting = false
@@ -485,9 +486,8 @@ import Observation
                 if agent != .shell { prompt = message }
             }
         } else if namesBranch {
-            let branch = shellBranch
-            if let problem = ProjectSessionStart.branchNameError(branch) { inputError = problem; return }
-            creation.branch = branch; creation.createBranch = !branches.contains(branch)
+            // As typed: the backend makes a name git takes of it (`local::branch_name`).
+            creation.branch = typed; creation.createBranch = !branches.contains(typed)
         } else {
             creation.branch = taskBranch; creation.createBranch = true
             // Nothing typed: a fresh branch, no title and no first prompt, the agent waiting.
@@ -504,6 +504,7 @@ import Observation
         let usedBranch = pullRequestBranch
         do {
             let session = try await operations.create(project: project, draft: creation)
+            if let account { picker?.created(session.id, account: account) }
             guard !retired else { return }
             // Only what this session was made from is cleared: text or a page put here while it was
             // being created — Start opened on a link meanwhile — stays for the next one.

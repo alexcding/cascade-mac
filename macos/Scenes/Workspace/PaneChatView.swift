@@ -1,11 +1,11 @@
 import AppKit
 
-/// A Chat tab of a session's pane: the new-chat form until a chat is started in it, then the chat's
+/// A Chat tab of a session's pane: empty until a new chat is asked for, its form until the chat is started, then the chat's
 /// page, edge to edge under the pane's bar.
 @MainActor final class PaneChatController: NSViewController {
     private let tab: WorkspaceToolTab
     private let workspace: SessionWorkspaceViewModel
-    private enum Shown: Equatable { case chat(ObjectIdentifier), form(ObjectIdentifier), missing, offline, loading }
+    private enum Shown: Equatable { case chat(ObjectIdentifier), form(ObjectIdentifier), missing, offline, loading, empty }
     private var shown: Shown?
     private var part: NSView?
     private var observing: [Observing] = []
@@ -26,7 +26,7 @@ import AppKit
             Observing { [weak self] in self?.update() },
             // Made as the tab appears, and again when what it waits on arrives: the backend, or a
             // restored tab's chat once the list has it.
-            Observing(changed: { [workspace, tab] in workspace.paneChatKey(tab) }) { [workspace, tab] _ in workspace.preparePaneChat(tab) },
+            Observing(changed: { [workspace, tab] in workspace.paneChatKey(tab) }) { [workspace, tab] _ in workspace.resumePaneChat(tab) },
         ]
     }
 
@@ -37,6 +37,7 @@ import AppKit
             case .missing: .missing
             case .offline: .offline
             case .loading: .loading
+            case .empty: .empty
             }
         }
         guard next != shown else { return }
@@ -50,6 +51,8 @@ import AppKit
         case .missing: PaneNote(symbol: WorkspaceTool.chat.symbol, title: String(localized: "Chat not found"), hint: String(localized: "This chat was deleted."))
         case .offline: PaneNote(symbol: WorkspaceTool.chat.symbol, title: String(localized: "Not connected"), hint: String(localized: "Connect to the backend to chat."))
         case .loading: ProgressNote("")
+        case .empty: PaneNote(symbol: WorkspaceTool.chat.symbol, title: String(localized: "No chat yet"), hint: workspace.paneChatHint,
+                              step: .init(title: String(localized: "New Chat"), identifier: "new-pane-chat") { [workspace, tab] in workspace.preparePaneChat(tab) })
         }
         part?.fill(view)
         last?.removeFromSuperview()

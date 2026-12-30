@@ -10,7 +10,7 @@ import AppKit
     }
     static var available: Bool { library.map(FileManager.default.fileExists(atPath:)) ?? false }
 
-    /// What the reader did: `toggle`, `link`, `atEnd` or `nearTop`.
+    /// What the reader did: `toggle`, `link`, `image`, `atEnd` or `nearTop`, which also asks again for what could not be had.
     var tell: (JSONValue) -> Void = { _ in }
     /// What the message box covers of its foot.
     private(set) var foot: CGFloat = 0
@@ -34,12 +34,13 @@ import AppKit
             tell(["kind": "atEnd", "atEnd": .bool(atEnd)])
         case 8: tell(["kind": "nearTop"])
         case 9: settled = true; onSight(seen && drawn)
+        case 12: tell(["kind": "image", "source": .string(said)])
         default: break
         }
     }
 
     /// The conversation's rows; `fresh` opens it at its end.
-    func show(_ rows: ChatRows.Rows, fresh: Bool, folder: String) {
+    func show(_ rows: ChatRowsBridge.Rows, fresh: Bool, folder: String) {
         guard view != nil else { return }
         if self.folder != folder {
             self.folder = folder
@@ -50,6 +51,16 @@ import AppKit
             refresh()
         }
         shown()
+    }
+
+    /// What is said over the first message of those before it (`Older` in `rune_chat.rs`).
+    enum Older: UInt8 { case none, more, loading, failed }
+    private(set) var older = Older.none
+    func say(_ older: Older) {
+        guard view != nil, older != self.older else { return }
+        self.older = older
+        library?.older(id, older.rawValue)
+        refresh()
     }
 
     private func refresh() { (view as? RuneCanvas)?.refresh() }

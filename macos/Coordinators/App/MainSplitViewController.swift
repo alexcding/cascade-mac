@@ -122,19 +122,43 @@ import Observation
         expectedCollapsed = collapsed
         // The screen's column folds for a maximized pane and comes back with it restored or shut.
         if contentItem.isCollapsed != folded {
-            if animated && paneItem.isCollapsed == collapsed { contentItem.animator().isCollapsed = folded }
-            else { contentItem.isCollapsed = folded }
+            if animated && paneItem.isCollapsed == collapsed { slide { contentItem.animator().isCollapsed = folded } }
+            else { contentItem.isCollapsed = folded; settle() }
         }
         guard paneItem.isCollapsed != collapsed else { return }
         if animated {
-            paneItem.animator().isCollapsed = collapsed
+            slide { paneItem.animator().isCollapsed = collapsed }
         } else {
             paneItem.isCollapsed = collapsed
+            settle()
             // The deck has already sized the workspace it just showed to the column as it was, and
             // AppKit lays the columns out again only on its next pass: a frame of the new session at
             // the last one's width, which its chat visibly jumps from. Lay them out before it draws.
             if view.window?.isVisible == true { splitView.layoutSubtreeIfNeeded() }
         }
+    }
+
+    /// Slides a column open or shut with the screen's terminals held at one size, so that each is given its new one once.
+    private func slide(_ change: () -> Void) {
+        let content = contentItem.viewController.view
+        // All the room there is up to the window's edge, which a pane that shuts leaves it.
+        let widening = splitView.bounds.maxX - content.convert(content.bounds, to: splitView).maxX
+        terminals(in: content).forEach { $0.hold(widening: widening) }
+        slides += 1
+        let slide = slides
+        NSAnimationContext.runAnimationGroup { _ in change() } completionHandler: { [weak self] in
+            // Another begun meanwhile ends them both.
+            MainActor.assumeIsolated { if let self, slide == self.slides { self.settle() } }
+        }
+    }
+    private var slides = 0
+    /// Not while the screen's column is folded: its terminal, with no room at all, stays as it was until the column is back.
+    private func settle() {
+        guard !contentItem.isCollapsed else { return }
+        terminals(in: contentItem.viewController.view).forEach { $0.letGo() }
+    }
+    private func terminals(in view: NSView) -> [WorkspaceTerminalView] {
+        (view as? WorkspaceTerminalView).map { [$0] } ?? view.subviews.flatMap(terminals)
     }
 
     /// The toolbar over a terminal and its pane is the window's own backdrop in both sections. AppKit

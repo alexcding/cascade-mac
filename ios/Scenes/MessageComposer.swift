@@ -107,15 +107,6 @@ struct MessageComposer: View {
                 if model.sync.reviewing {
                     Button("Use reviewed draft") { model.reviewed() }.font(.footnote)
                 }
-                if model.conflict != nil {
-                    VStack {
-                        Text("The Mac has another draft.")
-                        HStack {
-                            Button("Keep this draft") { model.resolveConflict(keepingThis: true) }
-                            Button("Use Mac draft") { model.resolveConflict(keepingThis: false) }
-                        }
-                    }.font(.footnote)
-                }
                 if let why = model.files.lazy.compactMap({ if case .failed(let why) = $0.state { why } else { nil } }).first {
                     Text(why).font(.footnote).foregroundStyle(.secondary)
                 }

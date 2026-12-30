@@ -1820,9 +1820,9 @@ private enum VoiceRecordingFixture {
         for label in ["Settings", "New Tab", "Run", "Deny", "Pull Requests", "Allowance", "Okayama", "Copy message", "设置"] {
             #expect(!AppControl.needsPerson(label), "\(label)")
         }
-        // A new tab's cards, which are read with what each is for.
+        // The strip's icons.
         for tool in WorkspaceTool.allCases {
-            #expect(!AppControl.needsPerson("\(tool.title), \(tool.detail)"), "\(tool)")
+            #expect(!AppControl.needsPerson("\(tool.title)"), "\(tool)")
         }
     }
 
@@ -1849,7 +1849,7 @@ private enum VoiceRecordingFixture {
             }
             let named = String(format: try #require(table["Delete “%@”?"]), "payments")
             #expect(AppControl.needsPerson(named, own: own), "\(language): \(named)")
-            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session"] + WorkspaceTool.allCases.map(\.detail) + ["Open an address"] {
+            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session", "Output"] {
                 #expect(!AppControl.needsPerson(try #require(table[key]), own: own), "\(language): \(key)")
             }
         }
@@ -2070,8 +2070,8 @@ private enum VoiceRecordingFixture {
         return (window, list)
     }
 
-    /// The glass menu's Run and Stop start and end a build: a task or `cascade-control` may not press them.
-    @Test func theGlassMenusRunIsKnownAsABuildsButton() async throws {
+    /// The quick menu's Run and Stop start and end a build: a task or `cascade-control` may not press them.
+    @Test func theQuickMenusRunIsKnownAsABuildsButton() async throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "Build buttons"
@@ -2124,12 +2124,18 @@ private enum VoiceRecordingFixture {
         #expect(picks.picked == ["rename", "reveal"])
         // Opened alone, it is left to the person, and a phrase begun closes it with nothing chosen:
         // the microphone's queue counts the onset, which no main-actor code could while it is open.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { VoiceOnsets.began() }
-        let opened = Date()
-        try await control.choose("", inMenuOf: payments.id)
-        #expect(picks.opened == opens + 1)
-        #expect(Date().timeIntervalSince(opened) >= 0.4)
-        #expect(Date().timeIntervalSince(opened) < 5)
+        // Closed before that by another test's window, it is opened again, once that phrase is past.
+        var stayed: TimeInterval = 0, alone = 0
+        repeat {
+            if alone > 0 { try await Task.sleep(for: .milliseconds(600)) }
+            alone += 1
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { VoiceOnsets.began() }
+            let opened = Date()
+            try await control.choose("", inMenuOf: payments.id)
+            stayed = Date().timeIntervalSince(opened)
+        } while stayed < 0.4 && alone < 5
+        #expect(picks.opened == opens + alone)
+        #expect(stayed >= 0.4 && stayed < 5, "\(stayed)")
         #expect(picks.picked == ["rename", "reveal"])
         await #expect(throws: AppControl.Failure.self) { try await control.choose("Reattach", inMenuOf: payments.id) }
         await #expect(throws: AppControl.Failure.self) { try await control.choose("Fork", inMenuOf: billing.id) }

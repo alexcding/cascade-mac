@@ -1,34 +1,28 @@
 import AppKit
 
-/// The row over a web page: Back and Forward, the address in a pill, and the page's own buttons. At rest the pill shows the site
-/// and its icon, centred; pressed, it is a field over them that searches or goes to an address, its suggestions hung under the row
-/// by the pane (`AddressSuggestionList`).
+/// The row over a web page: Back and Forward, the web pages' tabs in one pill (`PaneTabRow`) and "+". The selected tab
+/// shows its site and icon, centred, with Bookmark at its end, as Safari's does, and Reload before it; pressed, it is a field that searches or goes to an address, its suggestions hung
+/// under the row by the pane (`AddressSuggestionList`).
 final class AddressRow: NSView, NSTextFieldDelegate {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
     private lazy var back = BarButton(String(localized: "Back"), symbol: "chevron.left") { [context] in context.activePage?.controls.back() }
     private lazy var forward = BarButton(String(localized: "Forward"), symbol: "chevron.right") { [context] in context.activePage?.controls.forward() }
-    private lazy var bookmark = BarButton(String(localized: "Add Bookmark"), symbol: "star", identifier: "bookmark-page") { [context] in
+    private lazy var bookmark = GlyphButton("star", size: 14, weight: .regular, side: 22, label: String(localized: "Add Bookmark"), identifier: "bookmark-page") { [context] in
         guard let page = context.activePage, !page.controls.isBlank else { return }
         context.bookmarks?.toggle(url: page.url, title: page.title)
     }
-    private lazy var outside = BarButton(String(localized: "Open in Browser"), symbol: "arrow.up.forward.square", identifier: "open-in-browser") { [context] in
-        if let page = context.activePage, let url = safeWebURL(page.url) { NSWorkspace.shared.open(url) }
-    }
     private lazy var navigation = BarCluster([back, forward])
-    private lazy var actions = BarCluster([bookmark, outside])
-    private let pill = BarCapsule()
-    private let ring = PaintedView()
-    private let site = SiteLabel()
+    private lazy var tabs = PaneTabRow(context: context, model: model, leading: navigation)
+    /// The selected tab's place in the row, which the field takes.
+    private var place: NSRect?
+    private let cover = PaintedView(.windowBackgroundColor)
     private let lead = NSImageView()
     let field = AddressField()
     private lazy var reload = GlyphButton("arrow.clockwise", size: 15, weight: .regular, side: 22, label: String(localized: "Reload Page")) { [context] in
         context.activePage?.controls.toggleLoading()
     }
-    private lazy var speaker = GlyphButton("speaker.wave.2.fill", size: 13, weight: .regular, side: 22, label: "", identifier: "mute-tab") { [context] in
-        context.activePage?.controls.toggleMute()
-    }
-    private var hovering = false { didSet { showReload() } }
+    private var loading = false, blank = true, bookmarkable = false
     /// The page whose address the field is typed into: another page's tab taking its place ends that one's editing, not its own.
     private weak var edited: BrowserPage?
     private var observing: [Observing] = []
@@ -37,17 +31,19 @@ final class AddressRow: NSView, NSTextFieldDelegate {
         self.context = context
         self.model = model
         super.init(frame: .zero)
-        ring.border = Theme.palette.accent.nsColor.withAlphaComponent(0.6)
-        ring.thick = 3
+        cover.border = Theme.palette.accent.nsColor.withAlphaComponent(0.6)
+        cover.thick = 3
         lead.imageScaling = .scaleProportionallyDown
         lead.setAccessibilityElement(false)
         field.placeholderString = String(localized: "Search or enter website name")
         field.setAccessibilityLabel(String(localized: "Search or enter website name"))
         field.delegate = self
         field.ended = { [weak self] in self?.endedEditing() }
-        site.press = { [context] in context.activePage?.controls.setEditingAddress(true) }
-        [navigation, pill, ring, site, lead, field, speaker, reload, actions].forEach(addSubview)
-        pill.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        // The field over the tabs.
+        tabs.fill(self)
+        [cover, lead, field, reload, bookmark].forEach(addSubview)
+        tabs.placed = { [weak self] in self?.place = $0; self?.placeField() }
+        showEditing()
         observing = [
             // Taking and letting go of the field sets the models, so it is done outside what is watched.
             Observing(reading: { [weak self] in self?.show() }) { [weak self] in if let shown = $0 { self?.edit(shown) } },
@@ -56,11 +52,8 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isFlipped: Bool { true }
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
 
     private var controls: BrowserControlsViewModel? { context.activePage?.controls }
-    private var loading = false, blank = true
 
     private struct Shown { let page: BrowserPage?, address: String, editing: Bool }
     private func show() -> Shown {
@@ -70,28 +63,17 @@ final class AddressRow: NSView, NSTextFieldDelegate {
         back.show(String(localized: "Back"), symbol: "chevron.left", enabled: controls?.canGoBack == true)
         forward.show(String(localized: "Forward"), symbol: "chevron.right", enabled: controls?.canGoForward == true)
         let marked = !blank && page.map { context.bookmarks?.contains($0.url) == true } == true
-        bookmark.show(marked ? String(localized: "Remove Bookmark") : String(localized: "Add Bookmark"), symbol: marked ? "star.fill" : "star",
-                      enabled: !blank && page.map { context.bookmarks?.canBookmark($0.url) == true } == true,
-                      hint: marked ? String(localized: "Remove this page from your bookmarks") : String(localized: "Bookmark this page"),
-                      tint: marked ? Theme.palette.accent.nsColor : nil)
-        outside.show(String(localized: "Open in Browser"), symbol: "arrow.up.forward.square", enabled: !blank && page.flatMap { safeWebURL($0.url) } != nil,
-                     hint: String(localized: "Open this page in your default browser"))
+        bookmarkable = !blank && page.map { context.bookmarks?.canBookmark($0.url) == true } == true
+        let words = marked ? String(localized: "Remove Bookmark") : String(localized: "Add Bookmark")
+        bookmark.image = Self.symbol(marked ? "star.fill" : "star")
+        bookmark.contentTintColor = marked ? Theme.palette.accent.nsColor : Theme.palette.textSecondary.nsColor
+        bookmark.toolTip = marked ? String(localized: "Remove this page from your bookmarks") : String(localized: "Bookmark this page")
+        bookmark.describe(words, identifier: "bookmark-page")
 
         let hosted = page.map { FaviconStore.host(of: $0.url) != nil } == true
         let icon = hosted ? page.flatMap { FaviconStore.shared.image(forURL: $0.url) } ?? Self.symbol("globe") : nil
-        let words = blank ? "" : page.map { PaneTabStrip.displayHost($0.url) ?? ($0.title.isEmpty ? $0.url : $0.title) } ?? ""
-        site.show(words, icon: icon, hint: page?.url)
         // The magnifying glass where there is no site to show an icon of.
         lead.image = icon ?? Self.symbol("magnifyingglass")
-        let sound: Bool? = controls?.muted == true ? true : controls?.playingAudio == true ? false : nil
-        speaker.isHidden = sound == nil
-        if let muted = sound {
-            let words = muted ? String(localized: "Unmute this tab") : String(localized: "Mute this tab")
-            speaker.image = Self.symbol(muted ? "speaker.slash.fill" : "speaker.wave.2.fill", size: 13)
-            speaker.toolTip = words
-            speaker.describe(words, identifier: "mute-tab")
-        }
-        showReload()
         return Shown(page: page, address: controls?.address ?? "", editing: controls?.editingAddress == true && model.isActive && model.showsPage)
     }
     private func edit(_ shown: Shown) {
@@ -114,9 +96,10 @@ final class AddressRow: NSView, NSTextFieldDelegate {
         reload.toolTip = loading ? String(localized: "Stop loading this page") : String(localized: "Reload this page")
         reload.describe(words)
         reload.contentTintColor = Theme.palette.textSecondary.nsColor
-        reload.isHidden = blank
+        reload.isHidden = blank || isEditing || place == nil
+        bookmark.isHidden = !bookmarkable || isEditing || place == nil
         // Drawn clear, it is still there to VoiceOver.
-        reload.alphaValue = hovering || loading ? 1 : 0
+        reload.alphaValue = tabs.pointsAtSelected || loading ? 1 : 0
     }
 
     // MARK: Editing
@@ -124,8 +107,8 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     private var isEditing: Bool { edited != nil }
 
     private func take(_ page: BrowserPage?) {
-        // Not in a window yet: taken as it comes into one.
-        guard edited == nil, let page, let window else { return }
+        // Not on screen yet: taken as it comes there.
+        guard edited == nil, let page, let window, !isHiddenOrHasHiddenAncestor else { return }
         field.isHidden = false
         guard window.makeFirstResponder(field) else { field.isHidden = true; return }
         edited = page
@@ -146,15 +129,18 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     private func showEditing() {
         field.isHidden = !isEditing
         lead.isHidden = !isEditing
-        ring.isHidden = !isEditing
-        site.isHidden = isEditing
-        needsLayout = true
+        cover.isHidden = !isEditing
+        tabs.held = isEditing
+        placeField()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // Made because the address was asked for: the field takes the keyboard once it can.
-        if window != nil { DispatchQueue.main.async { [weak self] in if let self, self.window != nil { edit(show()) } } }
+        if window != nil { arrived() }
     }
+    /// Made or shown because the address was asked for: the field takes the keyboard once it can.
+    private func arrived() { DispatchQueue.main.async { [weak self] in if let self, window != nil { edit(show()) } } }
+    override func viewDidUnhide() { super.viewDidUnhide(); arrived() }
+    override func viewDidHide() { super.viewDidHide(); release() }
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)
         if window == nil, self.window != nil { release() }
@@ -190,29 +176,17 @@ final class AddressRow: NSView, NSTextFieldDelegate {
 
     // MARK: Places
 
-    override func layout() {
-        super.layout()
-        let height = CompactTabMetrics.pillHeight, y = (bounds.height - height) / 2, side: CGFloat = 12, gap: CGFloat = 8
-        let first = navigation.intrinsicContentSize.width, last = actions.intrinsicContentSize.width
-        navigation.frame = NSRect(x: side, y: y, width: first, height: height)
-        actions.frame = NSRect(x: bounds.width - side - last, y: y, width: last, height: height)
-        pill.frame = NSRect(x: navigation.frame.maxX + gap, y: y, width: max(0, actions.frame.minX - navigation.frame.maxX - 2 * gap), height: height)
-        ring.frame = pill.frame.insetBy(dx: 1, dy: 1)
-        ring.radius = ring.frame.height / 2
-        let inside = pill.frame.insetBy(dx: CompactTabMetrics.pillInset + CompactTabMetrics.tabPadding, dy: CompactTabMetrics.pillInset)
-        func button(_ view: NSView, before x: CGFloat) -> CGFloat {
-            guard !view.isHidden else { return x }
-            view.frame = NSRect(x: x - 22, y: inside.midY - 11, width: 22, height: 22)
-            return x - 22
-        }
-        let trailing = button(reload, before: button(speaker, before: inside.maxX))
-        let slot = CompactTabMetrics.closeSlotWidth
-        lead.frame = NSRect(x: inside.minX + (slot - 16) / 2, y: inside.midY - 8, width: 16, height: 16)
-        // The site is centred in the pill; the field runs from its icon to the buttons.
-        let margin = max(slot, inside.maxX - trailing) + 4
-        site.frame = NSRect(x: inside.minX + margin, y: inside.minY, width: max(0, inside.width - 2 * margin), height: inside.height)
-        let tall = ceil(field.fittingSize.height)
-        field.frame = NSRect(x: inside.minX + slot + 4, y: inside.midY - tall / 2, width: max(0, trailing - inside.minX - slot - 8), height: tall)
+    /// The field stands on the selected tab, and goes where it goes.
+    private func placeField() {
+        showReload()
+        guard let place else { return }
+        let tab = convert(place, from: tabs), tall = ceil(field.fittingSize.height)
+        cover.frame = tab
+        cover.radius = tab.height / 2
+        lead.frame = NSRect(x: tab.minX + 10, y: tab.midY - 8, width: 16, height: 16)
+        bookmark.frame = NSRect(x: tab.maxX - CompactTabMetrics.buttons(1), y: tab.midY - 11, width: 22, height: 22)
+        reload.frame = NSRect(x: tab.maxX - CompactTabMetrics.buttons(bookmarkable ? 2 : 1), y: tab.midY - 11, width: 22, height: 22)
+        field.frame = NSRect(x: tab.minX + 34, y: tab.midY - tall / 2, width: max(0, tab.width - 34 - 12), height: tall)
     }
 
     isolated deinit { observing.forEach { $0.end() } }
@@ -233,48 +207,4 @@ final class AddressField: NSTextField {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func textDidEndEditing(_ notification: Notification) { super.textDidEndEditing(notification); ended() }
-}
-
-/// The site at rest, its icon and host centred, to press to type.
-private final class SiteLabel: NSButton {
-    var press: () -> Void = {}
-    private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        title = ""
-        isBordered = false
-        imagePosition = .noImage
-        refusesFirstResponder = true
-        label.font = .systemFont(ofSize: 15)
-        label.lineBreakMode = .byTruncatingMiddle
-        icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = .secondaryLabelColor
-        [icon, label].forEach { $0.setAccessibilityElement(false); addSubview($0) }
-        target = self
-        action = #selector(pressed)
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    @objc private func pressed() { press() }
-
-    func show(_ words: String, icon: NSImage?, hint: String?) {
-        let shown = words.isEmpty ? String(localized: "Search or enter website name") : words
-        self.icon.image = icon
-        label.stringValue = shown
-        label.textColor = words.isEmpty ? Theme.palette.textTertiary.nsColor : .labelColor
-        toolTip = hint
-        describe(shown)
-        setAccessibilityHelp(String(localized: "Edit"))
-        needsLayout = true
-    }
-    override func layout() {
-        super.layout()
-        let size = label.fittingSize, lead: CGFloat = icon.image == nil ? 0 : 22
-        let width = min(ceil(size.width), max(0, bounds.width - lead)), x = (bounds.width - lead - width) / 2
-        icon.frame = NSRect(x: x, y: bounds.midY - 8, width: lead == 0 ? 0 : 16, height: 16)
-        label.frame = NSRect(x: x + lead, y: bounds.midY - ceil(size.height) / 2, width: width, height: ceil(size.height))
-    }
 }

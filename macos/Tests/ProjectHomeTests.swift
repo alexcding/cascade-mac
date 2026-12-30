@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 
 /// Records what Start asks of git: a PR link resolves to its branch unless `pullRequestBranch` is nil.
@@ -30,7 +30,10 @@ private actor StartOperations: SessionCreating {
         result.url = raw; result.kind = "github"; result.branch = branch; result.createBranch = false
         return result
     }
-    func create(project: Project, draft: SessionDraft) throws -> WorkspaceSession {
+    var createGate: ProjectPageGate?
+    func holdCreation(_ gate: ProjectPageGate) { createGate = gate }
+    func create(project: Project, draft: SessionDraft) async throws -> WorkspaceSession {
+        if let createGate { try await createGate.wait() }
         if let failure { throw BackendError.operation(failure) }
         drafts.append(draft)
         return WorkspaceSession(id: "s\(drafts.count)", projectId: project.id, workspace: project.workspace, worktree: "/tmp/w",
@@ -40,6 +43,93 @@ private actor StartOperations: SessionCreating {
 }
 
 private let homeProject = Project(id: "home", name: "Home", repo: "o/r", color: nil, workspace: "/tmp/home")
+
+@MainActor @Suite struct SessionAccountTests {
+    @Test func disablingThePickerDuringCreationClearsTheChoice() async throws {
+        let defaults = TestDefaults.store("account-picker-disabled")
+        let service = StartOperations(), gate = ProjectPageGate()
+        await service.holdCreation(gate)
+        AccountProvider.codex.setPicker(["work"], in: defaults)
+        let model = ProjectComposerModel(project: homeProject, agent: .codex, operations: service, defaults: defaults)
+        await model.loadReferences()
+        let picker = try #require(model.accountPickers[.codex])
+        picker.choose(.saved("work"))
+        let creation = Task { await model.submit() }
+        await gate.waitForStart()
+        AccountProvider.codex.setPicker(nil, in: defaults)
+        await gate.finish()
+        await creation.value
+        #expect(await service.drafts.count == 1)
+        #expect(AccountProvider.codex.override(for: "s1", in: defaults) == nil)
+        AccountProvider.codex.setPicker(["work"], in: defaults)
+        #expect(AccountProvider.codex.override(for: "s1", in: defaults) == nil)
+    }
+
+    @Test func switchingAgentsKeepsSeparateChoicesAndForksInheritThem() async throws {
+        let defaults = TestDefaults.store("codex-session-accounts")
+        let service = StartOperations()
+        let model = ProjectComposerModel(project: homeProject, agent: .claude, operations: service, defaults: defaults)
+        AccountProvider.claude.setPicker(["home"], in: defaults)
+        AccountProvider.codex.setPicker(["work", "personal"], in: defaults)
+        let claude = try #require(model.accountPickers[.claude])
+        let codex = try #require(model.accountPickers[.codex])
+        claude.choose(.saved("home"))
+        model.select(.codex)
+        await model.loadReferences()
+        #expect(codex.options(for: .codex) == [.standard, .mapped, .saved("work"), .saved("personal")])
+        #expect(codex.selection == nil && claude.options(for: .codex) == nil)
+        let panel = AgentModelPanel.newSession(model, done: {})
+        let row = try #require(panel.first(NSButton.self) { $0.accessibilityIdentifier() == "session-account-picker" })
+        #expect(!row.isHiddenOrHasHiddenAncestor)
+        for name in ["work", "personal"] {
+            codex.choose(.saved(name))
+            await model.submit()
+        }
+        #expect(AccountProvider.claude.override(for: "s1", in: defaults) == nil)
+        #expect(AccountProvider.codex.override(for: "s1", in: defaults) == .saved("work"))
+        #expect(AccountProvider.codex.override(for: "s2", in: defaults) == .saved("personal"))
+        AccountProvider.inherit(from: "s1", to: "fork", in: defaults)
+        let fork = SessionAccountPicker(.codex, task: "fork", defaults: defaults)
+        #expect(fork.selection == .saved("work"))
+        fork.choose(.mapped)
+        #expect(AccountProvider.codex.override(for: "fork", in: defaults) == .mapped)
+        AccountProvider.claude.setPicker(nil, in: defaults)
+        #expect(AccountProvider.codex.override(for: "s1", in: defaults) == .saved("work"))
+        AccountProvider.inherit(from: nil, to: "fork", in: defaults)
+        #expect(AccountProvider.codex.override(for: "fork", in: defaults) == nil)
+    }
+
+    @Test func twoSessionsKeepTheirOwnChoicesIncludingWhenUsingTheDefaultModel() async throws {
+        let defaults = TestDefaults.store("claude-session-accounts")
+        let service = StartOperations()
+        let model = ProjectComposerModel(project: homeProject, agent: .claude, operations: service, defaults: defaults)
+        let picker = try #require(model.accountPickers[.claude])
+        #expect(picker.options(for: .claude) == nil)
+        AccountProvider.claude.setPicker(["home@example.org", "work@example.org"], in: defaults)
+        #expect(picker.options(for: .codex) == nil && picker.options(for: .shell) == nil)
+        #expect(picker.options(for: .claude) == [.standard, .mapped, .saved("home@example.org"), .saved("work@example.org")])
+        await model.loadReferences()
+        let panel = AgentModelPanel.newSession(model, done: {})
+        let row = try #require(panel.first(NSButton.self) { $0.accessibilityIdentifier() == "session-account-picker" })
+        #expect(!row.isHiddenOrHasHiddenAncestor)
+        for name in ["home@example.org", "work@example.org"] {
+            picker.choose(.saved(name))
+            await model.submit()
+            #expect(picker.selection == nil)
+        }
+        let first = SessionAccountPicker(.claude, task: "s1", defaults: defaults)
+        let second = SessionAccountPicker(.claude, task: "s2", defaults: defaults)
+        #expect(first.selection == .saved("home@example.org"))
+        #expect(second.selection == .saved("work@example.org"))
+        first.choose(.standard)
+        #expect(AccountProvider.claude.override(for: "s1", in: defaults) == .standard)
+        #expect(AccountProvider.claude.override(for: "s2", in: defaults) == .saved("work@example.org"))
+        first.choose(nil)
+        #expect(AccountProvider.claude.override(for: "s1", in: defaults) == nil)
+        AccountProvider.claude.setPicker(nil, in: defaults)
+        #expect(AccountProvider.claude.override(for: "s2", in: defaults) == nil)
+    }
+}
 
 @MainActor private func composer(_ operations: StartOperations, agent: SessionAgent = .claude,
                                  project: Project = homeProject) async -> (ProjectComposerModel, () -> [(WorkspaceSession, String?)]) {
@@ -90,10 +180,8 @@ private let homeProject = Project(id: "home", name: "Home", repo: "o/r", color: 
     #expect(model.canStart && model.hint == nil, "Shell with nothing typed starts on a fresh branch")
     model.text = "feature/new thing"
     await model.submit()
-    #expect(await operations.drafts.last.map { ($0.branch, $0.createBranch, $0.agent) } ?? ("", false, .claude) == ("feature/new-thing", true, .shell))
-    model.text = "bad..name"
-    await model.submit()
-    #expect(model.hint?.isError == true && created().count == 2)
+    #expect(await operations.drafts.last.map { ($0.branch, $0.createBranch, $0.agent) } ?? ("", false, .claude) == ("feature/new thing", true, .shell),
+            "as typed: the backend names the branch")
 }
 
 @MainActor @Test func existingBranchWorksOnTheChosenBranchWithTheTaskAsItsPrompt() async throws {

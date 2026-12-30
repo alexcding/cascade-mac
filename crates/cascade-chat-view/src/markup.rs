@@ -99,6 +99,10 @@ pub(crate) fn language_name(name: &str) -> String {
 /// Where a picture is read from: the message itself, or a file, by its full path or in the chat's folder. One on the web
 /// is never fetched, as in Synara's page here, which has no network: an address an agent writes can carry words out.
 pub(crate) fn picture(url: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
+    let url = url.split(['?', '#']).next()?;
+    if url.is_empty() || (url.starts_with("file://") && !url.starts_with("file:///")) {
+        return None;
+    }
     let path = url.strip_prefix("file://").unwrap_or(url);
     if url.starts_with("//") || (path == url && url.split(['/', '?', '#']).next().is_some_and(|s| s.contains(':'))) {
         return None;
@@ -111,7 +115,7 @@ pub(crate) fn picture(url: &str, folder: Option<&str>) -> Option<std::path::Path
         rest = if hex.is_some() { &tail[2..] } else { tail };
     }
     let path = String::from_utf8(bytes).ok()?;
-    if path.starts_with('/') { Some(path.into()) } else { Some(std::path::Path::new(folder?).join(path.trim_start_matches("./"))) }
+    if path.starts_with('/') { Some(path.into()) } else { Some(std::path::Path::new(folder?).join(path.strip_prefix("./").unwrap_or(&path))) }
 }
 
 /// The table copy action needs the original source, including alignment and
@@ -281,6 +285,8 @@ mod tests {
         let at = |url| picture(url, Some("/work")).map(|p| p.display().to_string());
         assert_eq!(at("a%20b.png").as_deref(), Some("/work/a b.png"));
         assert_eq!(at("./out/a.png").as_deref(), Some("/work/out/a.png"));
+        assert_eq!(at("out/a%23b.png?v=2#preview").as_deref(), Some("/work/out/a#b.png"));
+        assert_eq!(at("file://host/a.png"), None);
         assert_eq!(at("/tmp/a.png").as_deref(), Some("/tmp/a.png"));
         assert_eq!(at("file:///tmp/a.png").as_deref(), Some("/tmp/a.png"));
         for web in ["https://a.b/c.png", "HTTP://a.b/c.png", "//a.b/c.png", "ftp:a"] {

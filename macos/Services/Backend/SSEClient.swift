@@ -26,6 +26,8 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     /// `agent-permission-done` only: `answered`, `terminal` (the CLI shows its own prompt), or
     /// `cancelled` (nothing waits on it any more).
     public var outcome: String? = nil
+    /// And of one read from the terminal's screen, the answer to press there: `allow` or `deny`.
+    public var choice: String? = nil
     /// `agent-tool` only: a tool call's `start`, `done` or `failed`, or a subagent's
     /// `subagent-start` or `subagent-done`; the call's id, its tool, the tool's kind in the kinds
     /// every CLI shares, and the subagent starting, stopping or making the call. A call's `label` is what it runs or touches, a subagent call's what it was asked.

@@ -56,9 +56,9 @@ import AppKit
         content = Content(key: key, make: make) { if let shown = $0 as? Shown { update(shown) } }
     }
 
-    /// Terminal / Chat: the same switch as the review bar's Changes / History, its chosen side glass.
+    /// Terminal / Chat: the same switch as the pane's kinds beside it.
     static func agentMode(showsChat: Bool, of owner: AnyHashable, select: @escaping (Bool) -> Void) -> Self {
-        Self("agent-mode", style: .plain) { AgentModeSwitch() } update: { control in
+        Self("agent-mode", style: IconSwitch.isSystems ? .glass : .plain) { AgentModeSwitch() } update: { control in
             control.bar.select = { select($0 == AgentView.chat.id) }
             control.bar.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: (showsChat ? AgentView.chat : .terminal).id, of: owner)
         }
@@ -99,14 +99,14 @@ import AppKit
     }
 }
 
-/// The switch, as far from the divider as the native control stood: 7.5pt, measured, to the item's 4.
+/// The switch. Our own, before macOS 27, is as far from the divider as the native control stands: 7.5pt, measured, to the item's 4.
 private final class AgentModeSwitch: NSView {
-    let bar = PillBar(label: String(localized: "Terminal / Chat"), identifier: "agent-mode", glass: true)
+    let bar = IconSwitch(label: String(localized: "Terminal / Chat"), identifier: "agent-mode")
     init() {
         super.init(frame: .zero)
         bar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bar)
-        NSLayoutConstraint.activate([bar.leadingAnchor.constraint(equalTo: leadingAnchor), bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.5),
+        NSLayoutConstraint.activate([bar.leadingAnchor.constraint(equalTo: leadingAnchor), bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: IconSwitch.isSystems ? 0 : -3.5),
                                      bar.topAnchor.constraint(equalTo: topAnchor), bar.bottomAnchor.constraint(equalTo: bottomAnchor)])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

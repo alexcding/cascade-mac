@@ -159,6 +159,8 @@ import XCTest
         var typed: [String] = [], watcher: PermissionWatcher?, decisions: [(String, String)] = [], replies: [AgentPromptReply] = []
         var opened: [String] = [], links: [URL] = []
         var snapshot: JSONValue = .null, revision = 1, failure: (any Error)?
+        /// What it was asked for in a step, how long that takes, and what is in it; nil and it cannot be had.
+        var steps: [String] = [], takes = Duration.zero, inside: JSONValue?
     }
 
     /// A session's chat, shown in a window aside.
@@ -185,7 +187,13 @@ import XCTest
             permissions: .init(runID: { "run" }, watch: { terminal.watcher = $1 }, unwatch: { _ in },
                                answer: { if let failure = terminal.failure { throw failure }; terminal.decisions.append(($0, $1)) }, reply: { terminal.replies.append($1) }),
             thread: .init(context: ChatPageContext(threadId: "transcript-\(UUID().uuidString)", projectId: "p", cwd: folder, projectName: "P"),
-                          read: { _, _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] }),
+                          read: { _, _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] },
+                          step: { step in
+                              terminal.steps.append(step)
+                              try await Task.sleep(for: terminal.takes)
+                              guard let inside = terminal.inside else { throw ChatRPCError(message: "no") }
+                              return inside
+                          }),
             openLink: { terminal.links.append($0); return true },
             openFile: { path, line in terminal.opened.append("\(path) \(line ?? 0)") },
             // Never the app's own folder of pasted images, which has room for a hundred of a kind.
@@ -388,10 +396,62 @@ import XCTest
         let shown = native.rowsShown
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("toggled") { native.rowsShown == shown + 1 }
-        for index in 0...ChatRows.kept { _ = await ChatRows.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
+        for index in 0...ChatRowsBridge.kept { _ = await ChatRowsBridge.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("read again and toggled") { native.rowsShown == shown + 3 }
-        for index in 0...ChatRows.kept { await ChatRows.shared.forget("other-\(index)") }
+        for index in 0...ChatRowsBridge.kept { await ChatRowsBridge.shared.forget("other-\(index)") }
+    }
+
+    /// A step is a row alone, and what is in it is asked for as it is opened: a wheel while it takes a while, and another try when it fails.
+    func testWhatIsInAStepIsReadAsItIsOpened() async throws {
+        let shots = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"]
+        let terminal = Terminal(), at = "2026-10-05T10:00:0"
+        func step(_ call: String, _ says: String) -> JSONValue {
+            ["id": .string("tool:" + call), "kind": "tool.completed", "turnId": "one", "createdAt": .string(at + "2.000Z"),
+             "payload": ["itemType": "command_execution", "status": "completed", "data": ["toolCallId": .string(call), "toolName": "Bash", "input": ["description": .string(says)], "more": true]]]
+        }
+        terminal.snapshot = ["snapshotSequence": 1, "thread": [
+            "id": "t", "messages": [["id": "u", "role": "user", "text": "Run it", "createdAt": .string(at + "0.000Z")],
+                                    ["id": "a", "role": "assistant", "text": "Done.", "turnId": "one", "createdAt": .string(at + "9.000Z")]],
+            "activities": [step("c", "Run the tests"), step("d", "Look at the log")],
+            "session": ["status": "ready"], "latestTurn": ["turnId": "one", "state": "completed"]]]
+        let (_, native, window) = try await show(terminal)
+        try await until("read") { native.read > 0 }
+        func press(_ key: String, rows: Int, _ what: String) async throws {
+            let shown = native.rowsShown
+            native.transcript.tell(["kind": "toggle", "key": .string(key)])
+            try await until(what) { native.rowsShown == shown + rows }
+            // And no more than those.
+            try await events(for: .milliseconds(300))
+            XCTAssertEqual(native.rowsShown, shown + rows, what)
+            if let shots { try await shoot(window, to: shots, "step-" + what) }
+        }
+        try await press("run:~tool:c", rows: 1, "rows")
+        XCTAssertEqual(terminal.steps, [], "its rows are there with nothing asked for")
+        // Soon here: no wheel comes and goes.
+        terminal.inside = ["status": "completed", "data": ["toolCallId": "c", "toolName": "Bash", "input": ["command": "npm test"], "result": ["content": "12 passed"]]]
+        try await press("~tool:c", rows: 2, "opened")
+        XCTAssertEqual(terminal.steps, ["c"])
+        try await press("~tool:c", rows: 1, "closed")
+        // Not soon, and then not at all.
+        terminal.inside = nil
+        terminal.takes = .milliseconds(shots == nil ? 400 : 4000)
+        if let shots {
+            native.transcript.tell(["kind": "toggle", "key": "~tool:d"])
+            try await shoot(window, to: shots, "step-loading")
+            native.transcript.tell(["kind": "toggle", "key": "~tool:d"])
+            try await events(for: .seconds(4))
+            terminal.steps = ["c"]
+        }
+        try await press("~tool:d", rows: 3, "failed")
+        terminal.takes = .zero
+        terminal.inside = ["status": "completed", "data": ["toolName": "Bash", "input": ["command": "tail log"]]]
+        try await press("again:d", rows: 2, "again")
+        XCTAssertEqual(terminal.steps, ["c", "d", "d"])
+        // Read again, it asks for nothing it has.
+        terminal.revision += 1
+        try await events(for: .milliseconds(500))
+        XCTAssertEqual(terminal.steps, ["c", "d", "d"])
     }
 
     private func shoot(_ window: NSWindow, to folder: String, _ name: String) async throws {

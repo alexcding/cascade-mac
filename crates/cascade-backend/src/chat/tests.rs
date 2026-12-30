@@ -29,7 +29,7 @@ async fn app_with_engine(dir: &Path, spawner: &ScriptedSpawner) -> AppState {
         data_dir: dir.join("chat"),
         spawner: Arc::new(spawner.clone()),
         adapters: None,
-        over_acp: Default::default(),
+        external_acp: Default::default(),
         publish: publisher(app.events.clone()),
         git: None,
         text_generation: None,
@@ -228,7 +228,7 @@ async fn an_unknown_method_is_unavailable_and_a_rejected_command_invalid() {
     let (_, capabilities) = rpc_call(&router, "provider.getComposerCapabilities", json!({ "provider": "claudeAgent" })).await;
     assert_eq!(capabilities["result"]["supportsThreadCompaction"], true);
     let (_, codex) = rpc_call(&router, "provider.getComposerCapabilities", json!({ "provider": "codex" })).await;
-    assert_eq!(codex["result"]["supportsThreadCompaction"], false);
+    assert_eq!(codex["result"]["supportsThreadCompaction"], true);
     app.chat.shutdown().await;
 }
 
@@ -790,6 +790,71 @@ async fn a_thread_is_read_in_parts() {
     assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
 }
 
+/// A page of history comes by itself, its first items under the turn they are of.
+#[tokio::test]
+async fn a_page_of_a_thread_is_read_by_its_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let mut lines = vec![json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}).to_string()];
+    lines.extend((0..120).map(|n| json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"model": "m", "content": [{"type": "text", "text": format!("step {n}")}]}}).to_string()));
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let read = |before: &str| {
+        let query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s", "before": before});
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf())
+    };
+    let (mut before, mut said) = (String::new(), Vec::new());
+    loop {
+        let page = read(&before).await;
+        let messages = page["snapshot"]["thread"]["messages"].as_array().unwrap().clone();
+        assert!(messages.len() <= 50 && messages.iter().all(|message| message["turnId"] == "turn:u"));
+        said.splice(0..0, messages.iter().map(|message| (message["id"].clone(), message["text"].clone())));
+        if page["earlier"] == false {
+            break;
+        }
+        before = page["before"].as_str().unwrap().to_owned();
+    }
+    assert_eq!((said.len(), &said[0].1, &said[120].1), (121, &json!("go"), &json!("step 119")));
+    let whole = transcript_thread_in(&app, serde_json::from_value(json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"})).unwrap(), home.path().to_path_buf()).await;
+    let whole = whole["snapshot"]["thread"]["messages"].as_array().unwrap().iter().map(|message| (message["id"].clone(), message["text"].clone())).collect::<Vec<_>>();
+    assert_eq!(said, whole, "the same names as a read of it all gives");
+    assert_eq!(read("1:5").await, json!({"gone": true}));
+}
+
+/// A reader that shows a row for each call is given no more, and what is in one by itself.
+#[tokio::test]
+async fn a_thread_comes_with_short_rows_and_a_step_by_itself() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let printed = "x".repeat(5_000);
+    let lines = [
+        json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}),
+        json!({"type": "assistant", "uuid": "a", "message": {"model": "m", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
+        json!({"type": "user", "uuid": "r", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": printed}]}}),
+    ];
+    std::fs::write(&file, lines.map(|line| line.to_string()).join("\n") + "\n").unwrap();
+    let read = async |more: Value| {
+        let mut query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"});
+        query.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await
+    };
+    for part in [json!({"brief": true}), json!({"brief": true, "last": 2, "lines": 100}), json!({"brief": true, "before": ""})] {
+        let short = read(part).await;
+        let steps = short["snapshot"]["thread"]["activities"].as_array().unwrap();
+        let steps: Vec<_> = steps.iter().filter(|step| step["payload"]["data"]["toolCallId"] == "t1").collect();
+        assert_eq!((steps.len(), &steps[0]["payload"]["data"]["more"], &steps[0]["payload"]["data"]["input"]), (1, &json!(true), &json!({"command": "ls"})));
+        assert!(!short.to_string().contains(&printed));
+    }
+    assert!(read(json!({})).await.to_string().contains(&printed), "one that asks for no rows has it all");
+    let step = read(json!({"step": "t1"})).await;
+    assert_eq!((&step["status"], step["data"]["result"]["content"].as_str().map(str::len)), (&json!("completed"), Some(5_000)));
+    assert_eq!(read(json!({"step": "t2"})).await, Value::Null);
+}
+
 #[tokio::test]
 async fn an_attachment_is_read_back_as_base64_and_only_by_its_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -1067,7 +1132,7 @@ async fn the_first_message_is_titled_by_a_headless_claude_on_sonnet() {
             data_dir: dir.path().join("chat"),
             spawner: Arc::new(spawner.clone()),
             adapters: None,
-            over_acp: Default::default(),
+            external_acp: Default::default(),
             publish: publisher(app.events.clone()),
             git: None,
             text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -1305,26 +1370,18 @@ async fn a_panes_chats_go_with_the_last_session_on_its_worktree() {
     app.chat.shutdown().await;
 }
 
-/// Nothing stored is off where the app brings no program for it, as here: a backend that runs by itself
-/// leaves Codex's chats as they were.
-#[test]
-fn chats_go_over_acp_unasked_only_with_the_apps_own_program() {
-    assert!(!over_acp_unasked(AcpAgent::Codex) && !over_acp_unasked(AcpAgent::Claude));
-}
-
-/// Settings' "Use ACP for … chats": off with no program of the app's own, heard by the next chat to start,
-/// and read back when the backend starts.
+/// Both agents use their native ports until explicitly switched to an external adapter.
 #[tokio::test]
-async fn chats_go_over_acp_only_once_it_is_turned_on() {
-    for (setting, model, direct, over_acp) in [
+async fn chats_use_external_adapters_only_when_explicitly_enabled() {
+    for (setting, model, direct, external_acp) in [
         ("chat_acp_codex", json!({ "provider": "codex", "model": "gpt-6-astra" }), "codex", "codex-acp"),
         ("chat_acp_claude", json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" }), "claude", "claude-agent-acp"),
     ] {
-        goes_over_acp(setting, model, direct, over_acp).await;
+        goes_over_acp(setting, model, direct, external_acp).await;
     }
 }
 
-async fn goes_over_acp(setting: &str, model: Value, direct: &str, over_acp: &str) {
+async fn goes_over_acp(setting: &str, model: Value, direct: &str, external_acp: &str) {
     let dir = tempfile::tempdir().unwrap();
     let spawner = ScriptedSpawner::new();
     let model = &model;
@@ -1347,16 +1404,16 @@ async fn goes_over_acp(setting: &str, model: Value, direct: &str, over_acp: &str
     let router = build_app(app.clone());
     assert_eq!(started(router.clone(), spawner.clone(), "chat-off").await, direct);
     assert_eq!(post(&router, "/api/config", json!({ setting: "true" })).await.0, StatusCode::OK);
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-on").await, over_acp);
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-on").await, external_acp);
     // A save of something else leaves it as it is.
     post(&router, "/api/config", json!({ "poll_interval": "90" })).await;
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-still-on").await, over_acp);
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-still-on").await, external_acp);
     app.chat.shutdown().await;
     drop((app, router));
 
     let app = app_with_engine(dir.path(), &spawner).await;
     let router = build_app(app.clone());
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, over_acp);
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, external_acp);
     post(&router, "/api/config", json!({ setting: "false" })).await;
     assert_eq!(started(router, spawner, "chat-off-again").await, direct);
     app.chat.shutdown().await;

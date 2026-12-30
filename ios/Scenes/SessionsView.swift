@@ -574,6 +574,18 @@ private struct Late<Content: View>: View {
     }
 }
 
+/// The task's title, on glass of its own: the bar draws none under what is in its middle.
+private struct SessionTitle: View {
+    let title: String
+
+    var body: some View {
+        Text(title).font(.subheadline).lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, 16).frame(height: 44)
+            .glassEffect(.regular, in: .capsule)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 private struct SessionDetail: View {
     let host: SessionHost
     let directory: SessionDirectory
@@ -594,6 +606,11 @@ private struct SessionDetail: View {
             }
         }
         .toolbar {
+            if let session = workspace.selected {
+                ToolbarItem(placement: .principal) {
+                    SessionTitle(title: session.label)
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) { actions }
         }
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
@@ -650,12 +667,8 @@ private struct SessionDetail: View {
         }.accessibilityLabel("Task options")
     }
 
-    /// The task's tabs, nil when it has none. Empty from a Mac that does not name them, or is too old to say whether
-    /// there are any: its tabs are then picked once they are shown.
     private var tabs: [RemoteBrowserFrame.Tab]? {
-        let shown = workspace.tabs
-        guard let session = workspace.selected, session.chatID == nil, let state = model.state(for: session), state.hasTabs != false else { return workspace.browser?.tabs }
-        return state.tabs.flatMap { $0.isEmpty ? nil : $0 } ?? shown ?? []
+        workspace.listed(workspace.selected.flatMap { $0.chatID == nil ? model.state(for: $0) : nil })
     }
 
     /// A menu breaks a long title over two lines, whatever it is told: it is given what fits one.

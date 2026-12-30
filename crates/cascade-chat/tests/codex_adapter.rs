@@ -588,3 +588,29 @@ async fn startup_warnings_are_told_once_and_a_failed_mcp_server_by_name() {
     handle.stop().await.unwrap();
     timeout(WAIT, ends).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn native_ask_compacts_the_existing_thread_without_prompting_the_model() {
+    use cascade_chat::provider::{acp::AcpAgent, driver::ChatDriver};
+    let spawner = ScriptedSpawner::new();
+    let thread_id = ThreadId::new("compact-ask");
+    let (sink, mut events) = mpsc::channel(64);
+    let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), Default::default());
+    let handle = driver.start_session(start_input(&thread_id, "/tmp/probe", RuntimeMode::ApprovalRequired), sink, Arc::new(spawner.clone()));
+    let (mut cli, _exit) = ScriptedCli::new(timeout(WAIT, spawner.next()).await.unwrap());
+    let request = cli.expect_request("initialize").await;
+    cli.write(&json!({ "id": request["id"], "result": {} })).await;
+    let request = cli.expect_request("thread/start").await;
+    assert_eq!(request["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(request["params"]["sandbox"], "read-only");
+    cli.write(&json!({ "id": request["id"], "result": { "thread": { "id": "codex-thread" }, "model": "gpt-6-astra" } })).await;
+    events_until(&mut events, "session.started", WAIT).await;
+    let mut input = turn_input(&thread_id);
+    input.input = Some("/compact".into());
+    let sending = tokio::spawn(async move { handle.send_turn(input).await });
+    let request = cli.expect_request("thread/compact/start").await;
+    assert_eq!(request["params"], json!({"threadId":"codex-thread"}));
+    cli.write(&json!({ "id": request["id"], "result": {} })).await;
+    cli.write(&json!({ "method":"turn/started", "params":{"threadId":"codex-thread","turn":turn("inProgress")} })).await;
+    assert_eq!(timeout(WAIT, sending).await.unwrap().unwrap().unwrap().turn_id.as_str(), "codex-turn");
+}

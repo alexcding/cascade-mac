@@ -51,7 +51,7 @@ import AppKit
     /// Mirrors `CLIAvailability.label(for:)`. `authed` is only probed for CLIs that have a
     /// sign-in check (gh/acli), so nil means "not applicable" or "couldn't tell" — a warning tint
     /// there would contradict the "Installed" label sitting next to it.
-    private static func tone(_ state: CLIAvailability?, _ cli: ManagedCLI) -> ThemeTone {
+    static func tone(_ state: CLIAvailability?, _ cli: ManagedCLI) -> ThemeTone {
         guard let state, state.present else { return .neutral }
         switch state.authed {
         case true: return .success
@@ -158,22 +158,21 @@ import AppKit
             NSTextField.caption(String(localized: "Codex terminal sessions started here run commands without asking and without its sandbox, whatever your config.toml sets. Turn off to have Codex ask as config.toml says. Applies to sessions started or resumed after the change; chats still ask."))])
     }
 
-    /// An agent's chats over ACP, an open protocol for agents, through a program its makers publish. It needs
-    /// that program only while it is on, so the two are read in one place.
+    /// External compatibility override. Standalone chats use the native Rust adapter by default.
     private static func chats(_ model: ChatACPSettingsViewModel, clis: CLISettingsViewModel) -> FormSection {
         let words: (section: String, title: String, caption: String, missing: String) = switch model.agent {
         case .claude:
-            (String(localized: "Claude chats"), String(localized: "Use ACP for Claude chats"),
-             String(localized: "Experimental. Chats with Claude go through the claude-agent-acp program. Applies the next time a chat’s agent starts; terminal sessions are not affected."),
-             String(localized: "Install claude-agent-acp, or Claude chats cannot start."))
+            (String(localized: "Claude chats"), String(localized: "Use external ACP for Claude chats"),
+             String(localized: "Chats use built-in ACP by default. Enable claude-agent-acp for the next session."),
+             String(localized: "Install claude-agent-acp or turn off external ACP."))
         case .codex:
-            (String(localized: "Codex chats"), String(localized: "Use ACP for Codex chats"),
-             String(localized: "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected."),
-             String(localized: "Install codex-acp, or Codex chats cannot start."))
+            (String(localized: "Codex chats"), String(localized: "Use external ACP for Codex chats"),
+             String(localized: "Chats use built-in ACP by default. Enable codex-acp for the next session. Ask mode always uses built-in ACP."),
+             String(localized: "Install codex-acp or turn off external ACP."))
         }
         let use = SwitchButton(label: words.title, identifier: model.agent == .claude ? "settings-claude-acp" : "settings-codex-acp", turned: { _ in })
         use.turned = { [weak model, weak use] value in
-            Task { await model?.setUsesACP(value); if let model { use?.isOn = model.usesACP ?? false } }
+            Task { await model?.setUsesExternalACP(value); if let model { use?.isOn = model.usesExternalACP ?? false } }
         }
         let missing = NSTextField.caption(words.missing, color: Theme.palette.warn.nsColor), problem = NSTextField.caption(color: Theme.palette.warn.nsColor, selectable: true)
         let section = FormSection(words.section, rows: [FormRow(words.title, about: words.caption, [use])])
@@ -181,9 +180,9 @@ import AppKit
         section.add(missing)
         section.add(problem)
         section.follow { [weak section] in
-            use.isOn = model.usesACP ?? false
-            use.isEnabled = model.usesACP != nil && !model.saving
-            section?.hide(missing, !(model.usesACP == true && clis.availability[model.program.rawValue]?.present == false))
+            use.isOn = model.usesExternalACP ?? false
+            use.isEnabled = model.usesExternalACP != nil && !model.saving
+            section?.hide(missing, !(model.usesExternalACP == true && clis.availability[model.program.rawValue]?.present == false))
             section?.say(problem, model.error)
         }
         return section

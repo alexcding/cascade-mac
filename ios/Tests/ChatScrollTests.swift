@@ -354,13 +354,25 @@ struct ChatScrollTests {
             page.scrollViewDidEndDragging(scroller, willDecelerate: false)
             try await Task.sleep(for: .milliseconds(300))
             #expect(asked == 1)
-            #expect(scroller.contentInset.top == 144, "room for the wheel")
+            let wheel = try #require(scroller.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+            #expect(scroller.contentInset.top == 144 && wheel.alpha == 1, "room for the wheel")
+            // They could not be had: that stands in the same room, is not asked for again by itself, and is when it is pressed.
+            page.older = .failed
+            try await Task.sleep(for: .milliseconds(200))
+            let again = try #require(scroller.subviews.compactMap { $0 as? UIButton }.first)
+            #expect(asked == 1 && !again.isHidden && scroller.contentInset.top == 144 && again.frame.maxY <= 0 && again.frame.height == 44)
+            again.sendActions(for: .touchUpInside)
+            #expect(asked == 2 && page.older == .loading)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(again.isHidden && wheel.alpha == 0, "nothing is said of what may come at once")
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(wheel.alpha == 1)
             asked = 0
             _ = stage.film.cut()
             let tall = scroller.contentSize.height, y = scroller.contentOffset.y
             let all = Self.thread("parts", turns: 60, from: from)
             // Big ones that are read first keep this one waiting.
-            if late { for n in 0..<60 { Task { [big = ChatPages.mix] in await ChatRows.shared.load(big, revision: "1", of: "big\(from)-\(n)") } } }
+            if late { for n in 0..<60 { Task { [big = ChatPages.mix] in await ChatRowsBridge.shared.load(big, revision: "1", of: "big\(from)-\(n)") } } }
             page.take(thread: "parts", snapshot: all, revision: "1#\(from)", sending: [])
             page.older = more ? .more : .none
             try await Task.sleep(for: .seconds(1.5))

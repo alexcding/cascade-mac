@@ -1,7 +1,8 @@
 import AppKit
 
-/// What the context pane shows under its bars: the selected tab. One tab's view is there at a time, made as the tab is
-/// shown and freed as another is; what it shows is its models'.
+/// What the context pane shows under its bars: the selected tab. Diff, the web pages, and Files are kept in the window, hidden, as another is
+/// shown, so going back to one builds nothing: a file tree or a diff made anew held the app for up to a tenth of a second at each switch, and a web
+/// page that left the window came back blank. The rest are made as they are shown and freed as another is; what they show is their models'.
 @MainActor final class WorkspaceBodyController: NSViewController {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
@@ -10,12 +11,20 @@ import AppKit
 
     /// Which view is up. A page and a file are one view each for every tab of their kind: another identity would move
     /// the web views to another host, or lose the tree's place.
-    private enum Content: Equatable {
-        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), shell(String, ObjectIdentifier?), chat(String), blank
+    private enum Content: Hashable {
+        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), device, shell(String, ObjectIdentifier?), prompt(String), chat(String), output(ObjectIdentifier?), blank
+        /// Its view costs more to make than to keep.
+        var stays: Bool {
+            switch self { case .review, .file, .page, .files: true; default: false }
+        }
     }
     private var shown: Content?
     private var part: NSViewController?
     private var partView: NSView?
+    /// Those left, hidden, the last one left at the end.
+    private var kept: [(content: Content, part: NSViewController)] = []
+    /// Diff, web pages, a file and one Files tab.
+    private static let most = 4
     private var observing: Observing?
 
     private struct ShellRequest: Equatable { let tab: WorkspaceToolTab, missing: Bool, removing: Bool }
@@ -46,10 +55,13 @@ import AppKit
         case .tool(let tab):
             switch tab.tool {
             case .changes: return pinned == nil ? .blank : .review
-            case .simulator: return model.simulator.map { .simulator(ObjectIdentifier($0)) } ?? .blank
+            case .simulator: return model.simulator.map { $0.isEmpty ? .device : .simulator(ObjectIdentifier($0)) } ?? .blank
             case .files: return .files(tab.id)
-            case .terminal: return .shell(tab.id, model.shell(for: tab).map(ObjectIdentifier.init))
+            case .terminal:
+                let shell = model.shell(for: tab)
+                return shell == nil && !model.startsShell(tab) ? .prompt(tab.id) : .shell(tab.id, shell.map(ObjectIdentifier.init))
             case .chat: return .chat(tab.id)
+            case .output: return .output(model.buildOutput.map(ObjectIdentifier.init))
             }
         case nil: return .blank
         }
@@ -57,34 +69,78 @@ import AppKit
 
     private func update() {
         let next = content
-        if next != shown { shown = next; replace(with: next) }
+        // A paired device's view of a tab takes the tab's own views with it (`BrowserViewport`), so none is held here for it.
+        let watched = context.remotePanel != nil
+        if watched { drop { _ in true } }
+        if next != shown { let last = shown; shown = next; replace(with: next, last: watched ? nil : last) }
+        let tabs = Set(context.tabOrder)
+        drop { if case .files(let id) = $0 { !tabs.contains(id) } else { false } }
         prepareShell(for: next)
     }
 
-    private func replace(with next: Content) {
+    private func drop(_ gone: (Content) -> Bool) {
+        for each in kept where gone(each.content) { release(each.part) }
+        kept.removeAll { gone($0.content) }
+    }
+    private func release(_ part: NSViewController) {
+        part.view.removeFromSuperview()
+        part.removeFromParent()
+    }
+
+    private func replace(with next: Content, last left: Content?) {
         let last = part, lastView = partView
+        if let at = kept.firstIndex(where: { $0.content == next }) {
+            let back = kept.remove(at: at).part
+            part = back
+            partView = back.view
+            back.view.frame = view.bounds
+            back.view.isHidden = false
+            return leave(last, lastView, as: left)
+        }
         part = nil
         partView = nil
         switch (next, selected) {
         case (.remote, _): partView = context.remotePanel.map(LockedPanelView.init)
         case (.review, _): part = ReviewBody(context: context, model: model)
-        case (.file, _): part = FileBrowserController(context: context, model: model) { [context, pinned] in
-            if case .file(let document) = pinned ?? context.activeID.flatMap(context.tab) { document } else { nil }
-        }
+        case (.file, _):
+            // Kept while another tab is shown, it stays on its file.
+            weak var document: EditorDocumentViewModel?
+            part = FileBrowserController(context: context, model: model) { [context, pinned] in
+                if case .file(let shown) = pinned ?? context.activeID.flatMap(context.tab) { document = shown }
+                return document.flatMap { document in pinned != nil || context.documents.contains { $0 === document } ? document : nil }
+            }
         case (.page, _): part = BrowserPaneController(context: context, workspace: model)
         case (.simulator, _): partView = model.simulator.map(DevicePageView.init)
+        case (.device, _): partView = PaneNote.simulator { [model] in model.simulator?.choose() }
         case (.files, .tool(let tab)): part = FileBrowserController(context: context, model: model, filesTab: tab)
         case (.shell, .tool(let tab)): part = model.shell(for: tab).map(TerminalPaneController.init)
+        case (.prompt, .tool(let tab)):
+            partView = PaneNote.terminal(model.terminalPrompt) { [model] in model.startShell(tab) }
         case (.chat, .tool(let tab)): part = PaneChatController(tab: tab, workspace: model)
+        case (.output(_?), _): part = model.buildOutput.map(TerminalPaneController.init)
+        case (.output(nil), _): partView = PaneNote(title: String(localized: "Starting…"), hint: "")
         default:
-            partView = PaneNote(title: String(localized: "Nothing open in this panel"),
-                                hint: String(localized: "Use ＋ to open a web page or search this worktree's files."))
+            partView = PaneNote(title: String(localized: "Nothing open in this panel"), hint: "")
         }
         if let part { addChild(part); partView = part.view }
         partView?.fill(view)
         // After the next one is in the window, so nothing empty is drawn between them.
-        lastView?.removeFromSuperview()
-        last?.removeFromParent()
+        leave(last, lastView, as: left)
+    }
+
+    private func leave(_ part: NSViewController?, _ partView: NSView?, as content: Content?) {
+        guard let part, let partView, let content, content.stays else {
+            partView?.removeFromSuperview()
+            part?.removeFromParent()
+            return
+        }
+        // Hidden, it would keep the keyboard.
+        if let focus = view.window?.firstResponder as? NSView, focus.isDescendant(of: partView) { view.window?.makeFirstResponder(nil) }
+        partView.isHidden = true
+        // One Files tab: each has a tree of its own.
+        if case .files = content { drop { if case .files = $0 { true } else { false } } }
+        kept.append((content, part))
+        if kept.count > Self.most { release(kept.removeFirst().part) }
     }
 
     /// Asked again whenever the tab has no shell and may get one: a removal that failed after ending the session's

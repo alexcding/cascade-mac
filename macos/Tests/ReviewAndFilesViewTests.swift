@@ -30,10 +30,19 @@ private let base = URL(string: "http://127.0.0.1:9")!
     let (context, model, held) = workspace { $0.state.diff = diff }
     diff.show()
     defer { diff.disconnect(); withExtendedLifetime(held) {} }
-    let bar = ReviewBar(context: context, model: model), window = NSWindow.aside(bar, width: 520, height: ReviewBar.height)
+    let bar = ReviewBar(context: context, model: model), window = NSWindow.aside(bar, width: 520, height: TabRow.height)
     defer { window.close() }
     try await settle { bar.button("commit-changes")?.isEnabled == true && bar.button("review-section-Changes") != nil }
     #expect(bar.button("review-section-History") != nil && bar.button("toggle-file-tree")?.isEnabled == true)
+    // At the pane's least width both sections are still there to press.
+    let wide = bar.frame.size
+    bar.setFrameSize(NSSize(width: 320, height: TabRow.height))
+    bar.layoutSubtreeIfNeeded()
+    let sections = try #require(bar.first(PillBar.self)), commit = try #require(bar.first(BarCluster.self))
+    sections.layoutSubtreeIfNeeded()
+    let places = try ["Changes", "History"].map { try #require(bar.button("review-section-\($0)")).frame }
+    #expect(places.allSatisfy { $0.width > 60 } && sections.frame.maxX <= commit.frame.minX, "\(places)")
+    bar.setFrameSize(wide)
     window.layoutIfNeeded()
     window.picture("review-bar")
 
@@ -41,10 +50,19 @@ private let base = URL(string: "http://127.0.0.1:9")!
     #expect(!diff.filesShown)
     bar.button("commit-changes")?.performClick(nil)
     #expect(diff.coordinator.showsActions)
-    func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.contentView?.first(PlainTextBox.self) != nil } }
-    try await settle { popover() != nil }
+    // This bar's own: another test's window may have a text box too.
+    func popover() -> NSWindow? { window.childWindows?.first { $0.isVisible && $0.contentView?.first(PlainTextBox.self) != nil } }
+    // Another test's window may close it, as a click elsewhere does: it is opened again.
+    var opens = 1
+    while true {
+        try await settle { !diff.coordinator.showsActions || (popover() != nil && diff.actions?.canCommit == true) }
+        guard !diff.coordinator.showsActions, opens < 5 else { break }
+        try await settle { bar.button("commit-changes")?.isEnabled == true }
+        bar.button("commit-changes")?.performClick(nil)
+        opens += 1
+    }
     let up = try #require(popover()), box = try #require(up.contentView?.first(PlainTextBox.self))
-    try await settle { diff.actions?.canCommit == true }
+    #expect(diff.actions?.canCommit == true)
     box.view.insertText("A message", replacementRange: NSRange(location: 0, length: 0))
     #expect(diff.actions?.message == "A message")
     let content = try #require(up.contentView), drawn = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
@@ -90,6 +108,7 @@ private let base = URL(string: "http://127.0.0.1:9")!
 @MainActor private func workTheFiles(dark: Bool) async throws {
     let (context, model, held) = workspace()
     let files = context.worktreeFiles
+    files.treeShown = true
     files.service = { Listing(files: ["README.md", "Sources/App/Main.swift", "Sources/App/View.swift", "Sources/Tests/One.swift", "notes.txt"]) }
     var opened: [String] = []
     files.onAction = { if case .open(let path) = $0 { opened.append(path) } }

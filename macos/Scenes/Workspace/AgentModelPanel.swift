@@ -31,6 +31,7 @@ final class AgentModelPanel: NSView {
         var editable: Bool { agents.contains { $0.agent == currentAgent } }
     }
     struct Actions {
+        var accountPickers: [AccountProvider: SessionAccountPicker] = [:]
         var isCurrent: (SessionAgent, AgentSelection) -> Bool
         var chooseAgent: (SessionAgent) -> Void = { _ in }
         /// A pick: the agent and its model and effort, or nil for the CLI's own default.
@@ -70,7 +71,7 @@ final class AgentModelPanel: NSView {
     private var listTall: NSLayoutConstraint?
     private let footer = NSStackView(), footerRule = AgentModelPanel.rule()
     private let card = EffortCard()
-    private let thinking = FooterRow(), context = FooterRow(), shortcuts = FooterRow()
+    private let account = FooterRow(), thinking = FooterRow(), context = FooterRow(), shortcuts = FooterRow()
     private var rowViews: [RowView] = []
     private var rowLooks: [RowView.Look] = []
     private var note: String?
@@ -248,7 +249,7 @@ final class AgentModelPanel: NSView {
         footer.spacing = 1
         footer.detachesHiddenViews = true
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
-        for part in [card, thinking, context, shortcuts] as [NSView] {
+        for part in [account, card, thinking, context, shortcuts] as [NSView] {
             footer.addArrangedSubview(part)
             part.widthAnchor.constraint(equalToConstant: 292).isActive = true
         }
@@ -369,6 +370,23 @@ final class AgentModelPanel: NSView {
     /// The current model's traits, as Synara's footer: the effort slider card, then a row each
     /// for thinking and the context window, with a menu; and the way to the presets' shortcuts.
     private func showFooter(_ now: Shown) {
+        if let provider = now.currentAgent.driver?.accountProvider, let picker = actions.accountPickers[provider],
+           let options = picker.options(for: now.currentAgent) {
+            account.isHidden = false
+            account.show(picker.title, value: picker.value)
+            account.toolTip = picker.value
+            account.setAccessibilityIdentifier("session-account-picker")
+            account.chosen = { [weak account] in
+                guard let account else { return }
+                let follow = MenuCommand(String(localized: "Use Settings"), on: picker.selection == nil) { picker.choose(nil) }
+                let choices = options.map { option in
+                    MenuCommand(picker.menuTitle(option), on: picker.selection == option) { picker.choose(option) }
+                }
+                NSMenu(items: [follow] + choices).drop(under: account)
+            }
+        } else {
+            account.isHidden = true
+        }
         let traits = now.traits
         card.isHidden = traits?.effortLevels.isEmpty ?? true
         if let traits, !card.isHidden { card.show(traits, enabled: now.canChoose) }
@@ -382,7 +400,7 @@ final class AgentModelPanel: NSView {
             menu(in: context, window.label, value: window.value ?? window.defaultValue ?? "", defaultValue: window.defaultValue, options: window.options, enabled: now.canChoose, choose: actions.context)
         }
         shortcuts.isHidden = !(editsShortcuts && look.tab == .starred)
-        footer.isHidden = (traits?.isEmpty ?? true) && shortcuts.isHidden
+        footer.isHidden = account.isHidden && (traits?.isEmpty ?? true) && shortcuts.isHidden
         footerRule.isHidden = footer.isHidden
     }
 
@@ -815,6 +833,7 @@ extension AgentModelPanel {
             return Shown(agents: agents, currentAgent: model.agent, current: model.model.map { AgentSelection(model: $0.id, effort: model.effort) },
                          traits: model.model.map { AgentModelTraits(model: $0, effort: model.effort) })
         }, actions: Actions(
+            accountPickers: model.accountPickers,
             isCurrent: { agent, selection in
                 agent == model.agent && model.model?.id == model.catalog?.model(selection.model)?.id && model.effort == selection.effort
             },
@@ -829,11 +848,16 @@ extension AgentModelPanel {
     /// The panel over a running session's agent, whose presets' shortcuts are edited from the ★ tab.
     static func session(_ workspace: SessionWorkspaceViewModel, agent: SessionAgent, done: @escaping () -> Void) -> AgentModelPanel {
         func listed() -> AgentCatalog.Model? { workspace.agentSelection.flatMap { workspace.agentCatalog.model($0.model) } }
+        var pickers: [AccountProvider: SessionAccountPicker] = [:]
+        if let provider = agent.driver?.accountProvider, let session = workspace.session {
+            pickers[provider] = SessionAccountPicker(provider, task: session.id, usage: workspace.accountUsage[provider])
+        }
         return AgentModelPanel(editsShortcuts: true, shown: {
             let running = workspace.agentSelection
             return Shown(agents: [.init(agent: agent, catalog: workspace.agentCatalog)], currentAgent: agent, current: running,
                          canChoose: workspace.canSendAgentCommand, traits: listed().map { AgentModelTraits(model: $0, effort: running?.effort) })
         }, actions: Actions(
+            accountPickers: pickers,
             isCurrent: { _, selection in workspace.isRunning(selection) },
             choose: { _, selection in if let selection { workspace.switchAgent(to: selection) } },
             effort: { level in if let model = listed() { workspace.switchAgent(to: AgentSelection(model: model.id, effort: level)) } },

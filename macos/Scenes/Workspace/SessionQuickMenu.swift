@@ -1,17 +1,18 @@
 import AppKit
 
-/// A glass card at the top right of a session's chat: its worktree in the IDE, Run, its changes and its pull
-/// request, the last two opened in the pane. It stands in the margin beside the conversation, and is not there
+/// A thin strip of icons down the top right of a session's chat, each named by its tooltip: its worktree in the IDE, Run, its changes, its pull
+/// request and each kind of thing its pane has open, all but the first two shown in the pane. It stands in the margin beside the conversation, and is not there
 /// when the margin has no room for it (`fits`).
 final class SessionQuickMenu: NSView {
-    static let width: CGFloat = 204
+    static let width: CGFloat = 40
     /// Its Run and Stop, which only a person or their spoken phrase may press (`AppControl.runsBuild`).
     static let buildIdentifiers: Set<String> = ["session-quick-run", "session-quick-stop"]
-    /// Clear of the conversation's scroll bar, and of the conversation.
-    static let trailing: CGFloat = 18, gap: CGFloat = 8, top: CGFloat = 12
-    private static let inset: CGFloat = 6, ruled: CGFloat = 11
+    /// Right under the toolbar's Chat button, its middle under the icon's, and as far below the button as it is from the edge: the button ends
+    /// `under` over the page. Clear of the conversation, and of its scroll bar's thumb.
+    static let trailing: CGFloat = 13, under: CGFloat = 8, top = trailing - under, gap: CGFloat = 8
+    private static let inset: CGFloat = 4, ruled: CGFloat = 9
 
-    /// Whether a chat this wide has room for the card beside the conversation, which stands in its middle.
+    /// Whether a chat this wide has room for the strip beside the conversation, which stands in its middle.
     static func fits(_ chat: CGFloat) -> Bool {
         (chat - ComposerMetrics.width) / 2 >= width + trailing + gap
     }
@@ -26,7 +27,7 @@ final class SessionQuickMenu: NSView {
     init(model: SessionWorkspaceViewModel) {
         self.model = model
         super.init(frame: .zero)
-        ComposerGlass(radius: 18, faint: false).fill(self)
+        RaisedSheet(flat: true).fill(self)
         addSubview(rule)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -61,7 +62,7 @@ final class SessionQuickMenu: NSView {
         if let number = model.pullRequestNumber {
             work.append(.init(id: "pull-request", title: String(localized: "Pull Request"), symbol: "arrow.triangle.pull", detail: number))
         }
-        let looks = launch + work
+        let looks = launch + work + model.openKinds.map { .init(id: $0.rawValue, title: $0.title, symbol: $0.symbol) }
         launches = launch.count
         rule.isHidden = launch.isEmpty
         if looks.map(\.id) != rows.map(\.look.id) {
@@ -80,7 +81,8 @@ final class SessionQuickMenu: NSView {
         case "stop": Task { [model] in await model.stopBuild() }
         case "run": model.run()
         case "changes": model.openChanges()
-        default: model.openPullRequest()
+        case "pull-request": model.openPullRequest()
+        default: PaneKind(rawValue: id).map(model.showOpen)
         }
     }
 
@@ -92,7 +94,7 @@ final class SessionQuickMenu: NSView {
         var y = Self.inset
         for (index, row) in rows.enumerated() {
             if index == launches, launches > 0 {
-                rule.frame = NSRect(x: Self.inset + 8, y: y + 5, width: bounds.width - (Self.inset + 8) * 2, height: 1)
+                rule.frame = NSRect(x: Self.inset + 6, y: y + 4, width: bounds.width - (Self.inset + 6) * 2, height: 1)
                 y += Self.ruled
             }
             row.frame = NSRect(x: Self.inset, y: y, width: bounds.width - Self.inset * 2, height: QuickRow.height)
@@ -101,46 +103,39 @@ final class SessionQuickMenu: NSView {
     }
 }
 
-/// One line of the card: a symbol and a name, on a soft fill under the pointer.
+/// One button of the strip: a symbol, on a soft round fill under the pointer. Its name is its tooltip and what VoiceOver says.
 private final class QuickRow: HoverTile {
     struct Look: Equatable { var id: String, title: String, symbol: String, detail: String? = nil, enabled = true }
-    static let height: CGFloat = 28
+    static let height: CGFloat = 32
     var look: Look { didSet { if look != oldValue { show() } } }
     private let act: () -> Void
     private let icon = NSImageView()
-    private let words = NSTextField.line(font: .systemFont(ofSize: 13)), detail = NSTextField.line(font: .systemFont(ofSize: 13), color: Theme.palette.textSecondary.nsColor)
 
     init(_ look: Look, act: @escaping () -> Void) {
         self.look = look
         self.act = act
-        super.init(radius: 12)
+        super.init(radius: Self.height / 2)
         over = Theme.palette.composerFill.nsColor
         refusesFirstResponder = true
-        words.lineBreakMode = .byTruncatingMiddle
         icon.contentTintColor = Theme.palette.textSecondary.nsColor
-        for part in [icon, words, detail] { part.setAccessibilityElement(false); addSubview(part) }
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
         show()
     }
     override func press() { act() }
     override func mouseEntered(with event: NSEvent) { if isEnabled { super.mouseEntered(with: event) } }
 
     private func show() {
-        icon.image = NSImage(systemSymbolName: look.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
-        words.stringValue = look.title
-        detail.stringValue = look.detail ?? ""
-        detail.isHidden = look.detail == nil
+        icon.image = NSImage(systemSymbolName: look.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
         isEnabled = look.enabled
-        for part in [icon, words, detail] { part.alphaValue = look.enabled ? 1 : 0.5 }
+        icon.alphaValue = look.enabled ? 1 : 0.5
         if !look.enabled, hovering { hover(false) }
-        toolTip = look.title
-        describe([look.title, look.detail].compactMap { $0 }.joined(separator: " "), identifier: "session-quick-\(look.id)")
-        needsLayout = true
+        let name = [look.title, look.detail].compactMap { $0 }.joined(separator: " ")
+        toolTip = name
+        describe(name, identifier: "session-quick-\(look.id)")
     }
     override func layout() {
         super.layout()
-        icon.frame = NSRect(x: 8, y: 0, width: 18, height: bounds.height)
-        let end = detail.isHidden ? 0 : ceil(detail.fittingSize.width), tall = ceil(words.fittingSize.height), y = (bounds.height - tall) / 2
-        detail.frame = NSRect(x: bounds.width - 8 - end, y: y, width: end, height: tall)
-        words.frame = NSRect(x: 32, y: y, width: max(0, bounds.width - 40 - (end > 0 ? end + 8 : 0)), height: tall)
+        icon.frame = bounds
     }
 }

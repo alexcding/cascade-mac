@@ -1,8 +1,8 @@
 import CoreMedia
 import Foundation
 
-/// The host derives the viewer identity from the paired connection. No URLs,
-/// website data, scripts or arbitrary native events are in this protocol.
+/// The host derives the viewer identity from the paired connection. No website data, scripts or
+/// arbitrary native events are in this protocol: what is typed is words, or one of a few keys by name.
 struct RemoteBrowserRequest: Codable, Sendable {
     struct Input: Codable, Sendable {
         let x: Double
@@ -13,8 +13,10 @@ struct RemoteBrowserRequest: Codable, Sendable {
         /// scroll. Only for a Mac whose pictures say it `zooms`: an older one refuses what it does not know.
         var scrollX: Double?
         var zoom: Double?
+        /// What was typed, in order, and nothing else with it. Only for a tab whose pictures say it `types`.
+        var typed: [RemoteStroke]?
         /// Nothing but a place: a finger that went down and up there.
-        var isTap: Bool { scroll == nil && scrollX == nil && zoom == nil }
+        var isTap: Bool { scroll == nil && scrollX == nil && zoom == nil && typed == nil }
     }
     let task: String
     var tab: String?
@@ -39,15 +41,50 @@ struct RemoteBrowserRequest: Codable, Sendable {
     }
 }
 
+/// One thing typed into a tab on another Mac: words, or a key with what was held down.
+struct RemoteStroke: Codable, Sendable, Equatable {
+    enum Held: String, Codable, Sendable { case shift, control, option, command }
+    enum Key: String, Sendable, CaseIterable {
+        case enter = "return", tab, escape, delete, forwardDelete, left, right, up, down, home, end, pageUp, pageDown
+    }
+    var text: String?
+    /// A `Key`, or a letter with Control or Command.
+    var key: String?
+    var held: [Held]?
+
+    static func words(_ text: String) -> Self { .init(text: text) }
+    static func key(_ key: Key, _ held: [Held] = []) -> Self { .init(key: key.rawValue, held: held.isEmpty ? nil : held) }
+    static func letter(_ letter: Character, _ held: [Held]) -> Self { .init(key: String(letter), held: held) }
+
+    /// The most one request takes (`remote/browser.rs`): strokes, and bytes of words.
+    static let most = 64, mostWords = 16 * 1024
+
+    /// Words as strokes the other Mac takes: no control characters, which would be keys, and in pieces it takes at once.
+    static func words(from text: String) -> [Self] {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var pieces = [Self](), piece = "", size = 0
+        for scalar in lines.unicodeScalars where scalar == "\n" || scalar == "\t" || scalar.properties.generalCategory != .control {
+            let bytes = UTF8.width(scalar)
+            if size + bytes > mostWords { pieces.append(.words(piece)); (piece, size) = ("", 0) }
+            piece.unicodeScalars.append(scalar)
+            size += bytes
+        }
+        return piece.isEmpty ? pieces : pieces + [.words(piece)]
+    }
+}
+
 struct RemoteBrowserFrame: Codable, Sendable {
     struct Tab: Codable, Identifiable, Sendable, Equatable {
         let id: String
         let title: String
         /// `page`, `file` or the tool's name. Nil from a Mac that does not say, whose tools' ids do.
         var kind: String?
+        /// It has nothing in it to look at: Files with no file, or a Simulator whose device is still being chosen. A phone, which can only look, leaves it out.
+        var empty: Bool?
 
+        var shows: String { kind ?? (id.hasPrefix("tool:") ? String(id.dropFirst(5).prefix { $0 != ":" }) : "page") }
         var symbol: String {
-            switch kind ?? (id.hasPrefix("tool:") ? String(id.dropFirst(5).prefix { $0 != ":" }) : "page") {
+            switch shows {
             case "file", "files": "doc.text"
             case "changes": "plus.forwardslash.minus"
             case "simulator": "iphone"
@@ -70,6 +107,16 @@ struct RemoteBrowserFrame: Codable, Sendable {
     var missedTap: Bool?
     /// The page can be zoomed and moved sideways (`Input.zoom`, `Input.scrollX`). Nil from an older Mac.
     var zooms: Bool?
+    /// The tab takes what is typed (`Input.typed`): a web page that takes input, or a terminal. Nil from an older Mac.
+    var types: Bool?
+    /// Where a web page is. Nil for any other tab, and from an older Mac.
+    var page: Page?
+    struct Page: Codable, Sendable, Equatable {
+        let address: String
+        let back: Bool
+        let forward: Bool
+        let loading: Bool
+    }
 
     func sample() throws -> CMSampleBuffer {
         guard let packet, !packet.isEmpty, packet.count <= 4 * 1024 * 1024,

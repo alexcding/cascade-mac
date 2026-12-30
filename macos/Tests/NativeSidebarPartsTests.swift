@@ -5,6 +5,7 @@ import Testing
 /// The sidebar's foot, the tray's rows and Search, drawn and looked at, in light and dark.
 @MainActor @Suite struct NativeSidebarPartsTests {
     private struct Usage: ShellDataServing {
+        var source: String? = nil
         func reviews() async throws -> [TrayPR] { [] }
         func acknowledgeReview(repo: String, number: Int) async throws {}
         func githubProfile(look: Bool) async throws -> GitHubProfile? { nil }
@@ -12,11 +13,26 @@ import Testing
             let reset = ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: 9000)), later = ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: 300_000))
             let days = (1...20).map { UsageSnapshot.Day(date: String(format: "2026-12-%02d", $0), tokens: Double($0) * 90_000, cost: Double($0 % 7) * 4) }
             let plans = AgentDrivers.choices.map { choice in
-                let limits = UsageSnapshot.Limits(session: .init(usedPct: 32, resetsAt: reset, label: nil), weekly: .init(usedPct: 73, resetsAt: later, label: nil), scoped: nil)
+                let limits = UsageSnapshot.Limits(session: .init(usedPct: 32, resetsAt: reset, label: nil), weekly: .init(usedPct: 73, resetsAt: later, label: nil), scoped: nil, source: source)
                 return (choice.key, UsageSnapshot.AgentUsage(usage: UsageSnapshot.Agent(tokens: 1000, cost: 3.25, history: days, topModel: "Opus"), limits: limits))
             }
             return UsageSnapshot(agents: Dictionary(uniqueKeysWithValues: plans), asOf: "now")
         }
+    }
+
+    @Test func loggedQuotasUseTheSessionLogLabelInTheSidebarAndMenuBar() async {
+        let defaults = TestDefaults.store("logged-quotas")
+        AccountProvider.codex.setPicker(["work"], in: defaults)
+        let shell = ShellStore(preferences: defaults), agent = CodexDriver()
+        shell.accounts[.codex] = AgentAccountUsage(.codex, defaults: defaults)
+        shell.connect(Usage(source: "sessionLog"))
+        shell.refreshUsage()
+        while shell.usageLoading { await Task.yield() }
+        let label = String(localized: "Session log")
+        #expect(shell.quotaLabel(for: agent.cli, compact: true) == label)
+        #expect(shell.quotaLabel(for: agent.cli).contains(label))
+        #expect(SidebarUsageRing(shell: shell, agent: agent).details.contains(label))
+        await shell.stop()
     }
 
     private func picture(_ view: NSView, _ name: String) throws {
@@ -36,6 +52,75 @@ import Testing
             view.removeFromSuperview()
             window.close()
         }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func accountQuotasUseOneExplicitReadingAcrossViews() async throws {
+        _ = NSApplication.shared
+        let defaults = TestDefaults.store("shared-account-usage")
+        let shell = ShellStore(preferences: defaults), service = CLIFixture()
+        let settings = CLISettingsViewModel(copy: { _ in }, openBrowser: { _ in true }, defaults: defaults)
+        settings.connect(service)
+        let usage = try #require(settings.accountUsage[.claude])
+        shell.accounts = settings.accountUsage
+        shell.setUsageAgent(ClaudeDriver().cli)
+        settings.loadAccounts(.claude)
+        while usage.loading { await Task.yield() }
+        #expect(shell.accountUsage(for: shell.usageAgent) == nil)
+        settings.setAccountPicker(true, for: .claude)
+        _ = settings.cancelReads()
+        let plan = try #require(DashboardUsage.plans(shell).first)
+        #expect(plan.key == shell.usageAgent && plan.agent == nil)
+        #expect(plan.accounts?.rows.count == 2)
+        #expect(usage.rows.first?.active == true)
+        #expect(usage.rows.first?.session == 68 && usage.rows.first?.week == 55)
+        #expect(usage.rows.last?.session == nil && usage.rows.last?.week == nil)
+        let picker = SessionAccountPicker(.claude, defaults: defaults, usage: usage)
+        #expect(picker.menuTitle(.saved("dev@example.org")).contains("68% left"))
+        #expect(picker.menuTitle(.saved("work")).contains("same@example.org"))
+        let relaunched = AgentAccountUsage(.claude, defaults: defaults)
+        #expect(relaunched.enabled && relaunched.rows.isEmpty && relaunched.checked == nil)
+        shell.connect(Usage())
+        shell.refreshUsage()
+        while shell.usageLoading { await Task.yield() }
+        #expect(shell.accountUsage(for: CodexDriver().cli) == nil)
+        let panel = UsagePanel(shell: shell)
+        #expect(panel.fittingSize.width == TrayMenuController.usageWidth)
+        panel.frame.size = panel.fittingSize
+        try picture(panel, "tray-accounts")
+        let overview = DashboardUsageSection(shell: shell)
+        overview.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        overview.frame.size = overview.fittingSize
+        #expect(overview.frame.height > 120)
+        try picture(overview, "overview-accounts")
+        #expect(await service.accountReads == 1)
+        await service.fail(true)
+        usage.refresh()
+        usage.refresh()
+        while usage.loading { await Task.yield() }
+        #expect(await service.accountReads == 2)
+        #expect(usage.error != nil && usage.rows.count == 2 && usage.checked != nil)
+        await service.fail(false)
+        usage.refresh()
+        while usage.loading { await Task.yield() }
+        let codex = try #require(settings.accountUsage[.codex])
+        settings.loadAccounts(.codex)
+        while codex.loading { await Task.yield() }
+        settings.setAccountPicker(true, for: .codex)
+        let plans = DashboardUsage.plans(shell)
+        #expect(plans.count == 2 && plans.allSatisfy { $0.accounts != nil })
+        #expect(codex.rows.map(\.selector) == ["work", "personal"])
+        #expect(codex.rows.last?.session == 8 && usage.rows.first?.session == 68)
+        let both = DashboardUsageSection(shell: shell)
+        both.widthAnchor.constraint(equalToConstant: 760).isActive = true
+        both.frame.size = both.fittingSize
+        try picture(both, "overview-both-accounts")
+        settings.setAccountPicker(false, for: .claude)
+        #expect(shell.accountUsage(for: CodexDriver().cli) === codex)
+        #expect(shell.accountUsage(for: shell.usageAgent) == nil)
+        #expect(picker.menuTitle(.saved("work")) == "work")
+        _ = settings.cancelReads()
+        #expect(usage.rows.isEmpty && usage.checked == nil)
+        await shell.stop()
     }
 
     @Test(.timeLimit(.minutes(1))) func theTraysRowsAreAsTallAsWhatTheySay() async throws {
@@ -152,12 +237,11 @@ import Testing
         #expect(window.attachedSheet == nil)
     }
 
-    /// A toolbar draws the glass in its items over everything else in them: the switch's chosen icon is in its thumb, where the thumb is.
+    /// A toolbar draws the glass in its items over everything else in them: before macOS 27 the switch's chosen icon is in its thumb, where the thumb is.
     @Test func theToolbarsSwitchHasItsIconInTheGlass() throws {
-        let view = try #require(WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }.content).make()
-        let item = WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }
-        item.content?.update(view)
-        let window = NSWindow.aside(view, width: 93.5, height: 36)
+        let view = PillBar(label: "Terminal / Chat", identifier: "agent-mode", glass: true)
+        view.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: AgentView.chat.id)
+        let window = NSWindow.aside(view, width: 90, height: 36)
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         let thumb = try #require(view.first(NSGlassEffectView.self)), chat = try #require(view.button("agent-mode-chat"))

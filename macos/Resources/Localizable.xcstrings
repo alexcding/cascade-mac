@@ -83,6 +83,1298 @@
         }
       }
     },
+    "Browse Files" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ফাইল ব্রাউজ করুন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Explorar archivos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parcourir les fichiers"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "फ़ाइलें ब्राउज़ करें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sfoglia file"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルを見る"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일 둘러보기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Explorar arquivos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обзор файлов"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bläddra bland filer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "瀏覽檔案"
+          }
+        }
+      }
+    },
+    "Choose one to see it here." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এখানে দেখতে একটি বেছে নিন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige uno para verlo aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez-en un pour le voir ici."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यहाँ देखने के लिए एक चुनें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegline uno per vederlo qui."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選ぶとここに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "하나를 선택하면 여기에 표시됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha um para vê-lo aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите его, чтобы увидеть здесь."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj en för att se den här."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择一个即可在这里查看。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇一個即可在這裡查看。"
+          }
+        }
+      }
+    },
+    "Choose Simulator" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "সিমুলেটর বেছে নিন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elegir simulador"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir un simulateur"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सिम्युलेटर चुनें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegli simulatore"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "シミュレータを選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시뮬레이터 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolher simulador"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбрать симулятор"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj simulator"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择模拟器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇模擬器"
+          }
+        }
+      }
+    },
+    "Edits in this worktree show here." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই ওয়ার্কট্রির সম্পাদনা এখানে দেখা যায়।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los cambios de este worktree aparecen aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les modifications de ce worktree s’affichent ici."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस वर्कट्री के बदलाव यहाँ दिखते हैं।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le modifiche in questo worktree appaiono qui."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このワークツリーの編集がここに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 워크트리의 편집 내용이 여기에 표시됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As edições deste worktree aparecem aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Здесь видны правки в этом рабочем дереве."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändringar i arbetsträdet visas här."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此工作树中的编辑会显示在这里。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此工作樹中的編輯會顯示在這裡。"
+          }
+        }
+      }
+    },
+    "It knows what this session has done." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই সেশন কী করেছে তা এটি জানে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sabe lo que ha hecho esta sesión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il sait ce que cette session a fait."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसे पता है कि इस सेशन ने क्या किया है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sa cosa ha fatto questa sessione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションが行ったことを把握しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 세션이 한 일을 알고 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele sabe o que esta sessão fez."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Он знает, что сделано в этом сеансе."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den vet vad sessionen har gjort."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它知道此会话做过什么。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它知道此工作階段做過什麼。"
+          }
+        }
+      }
+    },
+    "It works in this session’s worktree." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এটি এই সেশনের ওয়ার্কট্রিতে কাজ করে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trabaja en el worktree de esta sesión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il travaille dans le worktree de cette session."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह इस सेशन की वर्कट्री में काम करता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lavora nel worktree di questa sessione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションのワークツリーで作業します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 세션의 워크트리에서 작업합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele trabalha no worktree desta sessão."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Он работает в рабочем дереве этого сеанса."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den arbetar i sessionens arbetsträd."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它在此会话的工作树中工作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它在此工作階段的工作樹中工作。"
+          }
+        }
+      }
+    },
+    "New Terminal" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "নতুন টার্মিনাল"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nueva terminal"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouveau terminal"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया टर्मिनल"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuovo terminale"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新規ターミナル"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 터미널"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Novo terminal"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новый терминал"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ny terminal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建终端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增終端機"
+          }
+        }
+      }
+    },
+    "No changes" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কোনো পরিবর্তন নেই"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin cambios"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune modification"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई बदलाव नहीं"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuna modifica"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更はありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "변경 사항 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma alteração"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет изменений"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga ändringar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有更改"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有變更"
+          }
+        }
+      }
+    },
+    "No chat yet" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এখনো কোনো চ্যাট নেই"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no hay ningún chat"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun chat pour l’instant"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी कोई चैट नहीं है"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ancora nessuna chat"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "チャットはまだありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아직 채팅 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum chat ainda"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чата пока нет"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen chatt än"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有聊天"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還沒有聊天"
+          }
+        }
+      }
+    },
+    "No page open" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কোনো পৃষ্ঠা খোলা নেই"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ninguna página abierta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune page ouverte"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई पेज खुला नहीं है"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuna pagina aperta"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開いているページはありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "열린 페이지 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma página aberta"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет открытой страницы"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen sida öppen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有打开的网页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有打開的網頁"
+          }
+        }
+      }
+    },
+    "No simulator open" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কোনো সিমুলেটর খোলা নেই"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ningún simulador abierto"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun simulateur ouvert"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई सिम्युलेटर खुला नहीं है"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessun simulatore aperto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開いているシミュレータはありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "열린 시뮬레이터 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum simulador aberto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет открытого симулятора"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen simulator öppen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有打开的模拟器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有打開的模擬器"
+          }
+        }
+      }
+    },
+    "No terminal open" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "কোনো টার্মিনাল খোলা নেই"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ninguna terminal abierta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun terminal ouvert"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई टर्मिनल खुला नहीं है"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessun terminale aperto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開いているターミナルはありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "열린 터미널 없음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum terminal aberto"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет открытого терминала"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen terminal öppen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有打开的终端"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有打開的終端機"
+          }
+        }
+      }
+    },
+    "Open one to see it here." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এখানে দেখতে একটি খুলুন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre una para verla aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez-en une pour la voir ici."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यहाँ देखने के लिए एक खोलें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aprine una per vederla qui."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開くとここに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "하나를 열면 여기에 표시됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abra uma para vê-la aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Откройте её, чтобы увидеть здесь."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna en för att se den här."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开一个即可在这里查看。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟一個即可在這裡查看。"
+          }
+        }
+      }
+    },
+    "Opens a shell in %@." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@-এ একটি শেল খোলে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre un shell en %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvre un shell dans %@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ में शेल खोलता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apre una shell in %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ でシェルを開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에서 셸을 엽니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre um shell em %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает оболочку в %@."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppnar ett skal i %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 中打开 Shell。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 中打開 Shell。"
+          }
+        }
+      }
+    },
+    "Pick one from the worktree." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ওয়ার্কট্রি থেকে একটি ফাইল বেছে নিন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige uno del worktree."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez-en un dans le worktree."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "वर्कट्री से एक फ़ाइल चुनें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegline uno dal worktree."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークツリーからファイルを選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "워크트리에서 파일을 선택하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha um no worktree."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите файл в рабочем дереве."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj en från arbetsträdet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从工作树中选择一个文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "從工作樹中選擇一個檔案。"
+          }
+        }
+      }
+    },
+    "Search, or enter an address above." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "উপরে খুঁজুন বা একটি ঠিকানা লিখুন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca o escribe una dirección arriba."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherchez ou saisissez une adresse ci-dessus."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऊपर खोजें या पता लिखें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerca o inserisci un indirizzo qui sopra."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上で検索するか、アドレスを入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위에서 검색하거나 주소를 입력하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pesquise ou digite um endereço acima."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите запрос или адрес выше."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sök eller skriv en adress ovan."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在上方搜索或输入网址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在上方搜尋或輸入網址。"
+          }
+        }
+      }
+    },
+    "Show History" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ইতিহাস দেখান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar historial"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher l’historique"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इतिहास दिखाएँ"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra cronologia"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "履歴を表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기록 보기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar histórico"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать историю"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa historik"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示历史记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示歷史記錄"
+          }
+        }
+      }
+    },
     "—" : {
       "comment" : "Literal symbol or number with no linguistic content.",
       "extractionState" : "manual",
@@ -11235,82 +12527,6 @@
         }
       }
     },
-    "A shell in this worktree" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই ওয়ার্কট্রিতে একটি শেল"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una shell en este worktree"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un shell dans ce worktree"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस वर्कट्री में एक शेल"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una shell in questo worktree"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このワークツリーのシェル"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 워크트리의 셸"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um shell neste worktree"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оболочка в этом рабочем дереве"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ett skal i det här arbetsträdet"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此工作树中的 Shell"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此工作樹中的 Shell"
-          }
-        }
-      }
-    },
     "A shortcut needs ⌘, so it never takes a key from the CLI. It works while this window is in front; one a menu command holds is refused." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14146,6 +15362,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "代理程式"
+          }
+        }
+      }
+    },
+    "Agent Accounts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এজেন্টের অ্যাকাউন্ট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuentas de agentes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comptes des agents"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "एजेंट खाते"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account degli agenti"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントのアカウント"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 계정"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contas de agentes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Аккаунты агентов"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agentkonton"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能体账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理程式帳號"
           }
         }
       }
@@ -19362,82 +20655,6 @@
         }
       }
     },
-    "Ask an agent here" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এখানে একজন এজেন্টকে জিজ্ঞাসা করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pregunta a un agente aquí"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Interroger un agent ici"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यहाँ एजेंट से पूछें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chiedi qui a un agente"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここでエージェントに質問"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "여기서 에이전트에게 질문"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pergunte a um agente aqui"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Спросить агента здесь"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fråga en agent här"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此询问代理"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此詢問代理程式"
-          }
-        }
-      }
-    },
     "Ask anything" : {
       "localizations" : {
         "bn" : {
@@ -24578,82 +25795,6 @@
         }
       }
     },
-    "Browse the worktree" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ওয়ার্কট্রি ব্রাউজ করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Explora el worktree"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Parcourir le worktree"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वर्कट्री ब्राउज़ करें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sfoglia il worktree"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークツリーを閲覧"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "워크트리 탐색"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Explore o worktree"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Файлы рабочего дерева"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bläddra i arbetsträdet"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浏览工作树"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "瀏覽工作樹"
-          }
-        }
-      }
-    },
     "Browser" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27346,78 +28487,78 @@
         }
       }
     },
-    "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+    "Chats use built-in ACP by default. Enable codex-acp for the next session. Ask mode always uses built-in ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex-এর সঙ্গে চ্যাট codex-acp প্রোগ্রামের মাধ্যমে চলে। সবকিছুর আগে অনুমতি চায় এমন চ্যাট এখনও সরাসরি Codex ব্যবহার করে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+            "value" : "চ্যাটে ডিফল্টভাবে বিল্ট-ইন ACP ব্যবহৃত হয়। পরবর্তী সেশনের জন্য codex-acp চালু করুন। Ask মোডে সবসময় বিল্ট-ইন ACP ব্যবহৃত হয়।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los chats con Codex pasan por el programa codex-acp. Los chats que preguntan antes de todo siguen usando Codex directamente. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+            "value" : "Los chats usan el ACP integrado por defecto. Activa codex-acp para la próxima sesión. El modo Preguntar siempre usa el ACP integrado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les discussions avec Codex passent par le programme codex-acp. Les discussions qui demandent avant chaque action utilisent toujours Codex directement. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+            "value" : "Les discussions utilisent l’ACP intégré par défaut. Activez codex-acp pour la prochaine session. Le mode Demander utilise toujours l’ACP intégré."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex के साथ चैट codex-acp प्रोग्राम से होकर जाती हैं। हर काम से पहले पूछने वाली चैट अब भी सीधे Codex का उपयोग करती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+            "value" : "चैट में डिफ़ॉल्ट रूप से बिल्ट-इन ACP इस्तेमाल होता है। अगले सत्र के लिए codex-acp चालू करें। Ask मोड हमेशा बिल्ट-इन ACP इस्तेमाल करता है।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le chat con Codex passano per il programma codex-acp. Le chat che chiedono prima di ogni azione usano ancora Codex direttamente. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+            "value" : "Le chat usano l’ACP integrato per impostazione predefinita. Attiva codex-acp per la prossima sessione. La modalità Chiedi usa sempre l’ACP integrato."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexとのチャットはcodex-acpプログラムを経由します。すべての操作の前に確認するチャットは、引き続きCodexを直接使用します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+            "value" : "通常は内蔵 ACP を使用します。オンにすると次のセッションから codex-acp を使用します。 確認モードでは常に内蔵 ACP を使用します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex와의 채팅이 codex-acp 프로그램을 거칩니다. 모든 작업 전에 묻는 채팅은 계속 Codex를 직접 사용합니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+            "value" : "채팅은 기본적으로 내장 ACP를 사용합니다. 켜면 다음 세션부터 codex-acp 프로그램을 사용합니다. 묻기 모드에서는 항상 내장 ACP를 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As conversas com o Codex passam pelo programa codex-acp. As conversas que perguntam antes de tudo continuam usando o Codex diretamente. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+            "value" : "As conversas usam o ACP integrado por padrão. Ative codex-acp para a próxima sessão. O modo Perguntar sempre usa o ACP integrado."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Чаты с Codex идут через программу codex-acp. Чаты, которые спрашивают перед каждым действием, по-прежнему используют Codex напрямую. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+            "value" : "По умолчанию чаты используют встроенный ACP. Включите codex-acp для следующего сеанса. В режиме «Спрашивать» всегда используется встроенный ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chattar med Codex går via programmet codex-acp. Chattar som frågar före allt använder fortfarande Codex direkt. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+            "value" : "Chattar använder inbyggd ACP som standard. Aktivera codex-acp för nästa session. Frågeläget använder alltid inbyggd ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "与 Codex 的聊天会通过 codex-acp 程序进行。每步都先询问的聊天仍直接使用 Codex。在聊天的代理下次启动时生效；终端会话不受影响。"
+            "value" : "聊天默认使用内置 ACP。开启后，下次会话将使用 codex-acp。 询问模式始终使用内置 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "與 Codex 的聊天會透過 codex-acp 程式進行。每步都先詢問的聊天仍直接使用 Codex。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+            "value" : "聊天預設使用內建 ACP。開啟後，下次工作階段將使用 codex-acp。 詢問模式一律使用內建 ACP。"
           }
         }
       }
@@ -29960,6 +31101,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在設定中選擇外部 App。"
+          }
+        }
+      }
+    },
+    "Choose another account" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "অন্য অ্যাকাউন্ট বেছে নিন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige otra cuenta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir un autre compte"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दूसरा खाता चुनें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegli un altro account"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のアカウントを選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 계정 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha outra conta"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите другую учётную запись"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj ett annat konto"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择其他账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇其他帳號"
           }
         }
       }
@@ -46926,6 +48144,83 @@
         }
       }
     },
+    "Default login" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ডিফল্ট লগইন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicio de sesión predeterminado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion par défaut"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिफ़ॉल्ट लॉगिन"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accesso predefinito"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デフォルトのログイン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기본 로그인"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Login padrão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Основная учётная запись"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardinloggning"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认登录账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設登入帳號"
+          }
+        }
+      }
+    },
     "Default session agent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -53706,78 +55001,78 @@
         }
       }
     },
-    "Experimental. Chats with Claude go through the claude-agent-acp program. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+    "Chats use built-in ACP by default. Enable claude-agent-acp for the next session." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "পরীক্ষামূলক। Claude-এর সঙ্গে চ্যাট claude-agent-acp প্রোগ্রামের মাধ্যমে চলে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+            "value" : "চ্যাটে ডিফল্টভাবে বিল্ট-ইন ACP ব্যবহৃত হয়। পরবর্তী সেশনের জন্য claude-agent-acp চালু করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimental. Los chats con Claude pasan por el programa claude-agent-acp. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+            "value" : "Los chats usan el ACP integrado por defecto. Activa claude-agent-acp para la próxima sesión."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Expérimental. Les discussions avec Claude passent par le programme claude-agent-acp. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+            "value" : "Les discussions utilisent l’ACP intégré par défaut. Activez claude-agent-acp pour la prochaine session."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "प्रायोगिक। Claude के साथ चैट claude-agent-acp प्रोग्राम से होकर जाती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+            "value" : "चैट में डिफ़ॉल्ट रूप से बिल्ट-इन ACP इस्तेमाल होता है। अगले सत्र के लिए claude-agent-acp चालू करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sperimentale. Le chat con Claude passano per il programma claude-agent-acp. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+            "value" : "Le chat usano l’ACP integrato per impostazione predefinita. Attiva claude-agent-acp per la prossima sessione."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "試験的な機能です。Claudeとのチャットはclaude-agent-acpプログラムを経由します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+            "value" : "通常は内蔵 ACP を使用します。オンにすると次のセッションから claude-agent-acp を使用します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "실험적 기능입니다. Claude와의 채팅이 claude-agent-acp 프로그램을 거칩니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+            "value" : "채팅은 기본적으로 내장 ACP를 사용합니다. 켜면 다음 세션부터 claude-agent-acp 프로그램을 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimental. As conversas com o Claude passam pelo programa claude-agent-acp. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+            "value" : "As conversas usam o ACP integrado por padrão. Ative claude-agent-acp para a próxima sessão."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Экспериментально. Чаты с Claude идут через программу claude-agent-acp. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+            "value" : "По умолчанию чаты используют встроенный ACP. Включите claude-agent-acp для следующего сеанса."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimentellt. Chattar med Claude går via programmet claude-agent-acp. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+            "value" : "Chattar använder inbyggd ACP som standard. Aktivera claude-agent-acp för nästa session."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "实验性功能。与 Claude 的聊天会通过 claude-agent-acp 程序进行。在聊天的代理下次启动时生效；终端会话不受影响。"
+            "value" : "聊天默认使用内置 ACP。开启后，下次会话将使用 claude-agent-acp。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "實驗性功能。與 Claude 的聊天會透過 claude-agent-acp 程式進行。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+            "value" : "聊天預設使用內建 ACP。開啟後，下次工作階段將使用 claude-agent-acp。"
           }
         }
       }
@@ -65129,154 +66424,154 @@
         }
       }
     },
-    "Install claude-agent-acp, or Claude chats cannot start." : {
+    "Install claude-agent-acp or turn off external ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp ইনস্টল করুন, নইলে Claude চ্যাট শুরু হবে না।"
+            "value" : "claude-agent-acp ইনস্টল করুন বা বাহ্যিক ACP বন্ধ করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instala claude-agent-acp; sin él, los chats de Claude no pueden iniciarse."
+            "value" : "Instala claude-agent-acp o desactiva el ACP externo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installez claude-agent-acp, sinon les discussions Claude ne peuvent pas démarrer."
+            "value" : "Installez claude-agent-acp ou désactivez l’ACP externe."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp इंस्टॉल करें, नहीं तो Claude चैट शुरू नहीं हो सकतीं।"
+            "value" : "claude-agent-acp इंस्टॉल करें या बाहरी ACP बंद करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installa claude-agent-acp, altrimenti le chat di Claude non possono avviarsi."
+            "value" : "Installa claude-agent-acp o disattiva l’ACP esterno."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acpをインストールしてください。ないとClaudeのチャットを開始できません。"
+            "value" : "claude-agent-acp をインストールするか、外部 ACP をオフにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp를 설치하세요. 없으면 Claude 채팅을 시작할 수 없습니다."
+            "value" : "claude-agent-acp 프로그램을 설치하거나 외부 ACP를 끄세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale o claude-agent-acp; sem ele, as conversas do Claude não podem começar."
+            "value" : "Instale claude-agent-acp ou desative o ACP externo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите claude-agent-acp, иначе чаты Claude не запустятся."
+            "value" : "Установите claude-agent-acp или отключите внешний ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installera claude-agent-acp, annars kan Claude-chattar inte starta."
+            "value" : "Installera claude-agent-acp eller stäng av extern ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请安装 claude-agent-acp，否则 Claude 聊天无法启动。"
+            "value" : "请安装 claude-agent-acp 或关闭外部 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請安裝 claude-agent-acp，否則 Claude 聊天無法啟動。"
+            "value" : "請安裝 claude-agent-acp 或關閉外部 ACP。"
           }
         }
       }
     },
-    "Install codex-acp, or Codex chats cannot start." : {
+    "Install codex-acp or turn off external ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp ইনস্টল করুন, নইলে Codex চ্যাট শুরু হবে না।"
+            "value" : "codex-acp ইনস্টল করুন বা বাহ্যিক ACP বন্ধ করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instala codex-acp; sin él, los chats de Codex no pueden iniciarse."
+            "value" : "Instala codex-acp o desactiva el ACP externo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installez codex-acp, sinon les discussions Codex ne peuvent pas démarrer."
+            "value" : "Installez codex-acp ou désactivez l’ACP externe."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp इंस्टॉल करें, नहीं तो Codex चैट शुरू नहीं हो सकतीं।"
+            "value" : "codex-acp इंस्टॉल करें या बाहरी ACP बंद करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installa codex-acp, altrimenti le chat di Codex non possono avviarsi."
+            "value" : "Installa codex-acp o disattiva l’ACP esterno."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acpをインストールしてください。ないとCodexのチャットを開始できません。"
+            "value" : "codex-acp をインストールするか、外部 ACP をオフにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp를 설치하세요. 없으면 Codex 채팅을 시작할 수 없습니다."
+            "value" : "codex-acp 프로그램을 설치하거나 외부 ACP를 끄세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale o codex-acp; sem ele, as conversas do Codex não podem começar."
+            "value" : "Instale codex-acp ou desative o ACP externo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите codex-acp, иначе чаты Codex не запустятся."
+            "value" : "Установите codex-acp или отключите внешний ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installera codex-acp, annars kan Codex-chattar inte starta."
+            "value" : "Installera codex-acp eller stäng av extern ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请安装 codex-acp，否则 Codex 聊天无法启动。"
+            "value" : "请安装 codex-acp 或关闭外部 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請安裝 codex-acp，否則 Codex 聊天無法啟動。"
+            "value" : "請安裝 codex-acp 或關閉外部 ACP。"
           }
         }
       }
@@ -68584,78 +69879,154 @@
         }
       }
     },
-    "Keeps it reachable while you are away, on battery too. The display still turns off, and closing the lid still puts it to sleep." : {
+    "Keep the screen on too" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "আপনি দূরে থাকলেও, ব্যাটারিতে চললেও, এটির সঙ্গে সংযোগ করা যায়। ডিসপ্লে তবু বন্ধ হয়, আর ঢাকনা বন্ধ করলে এটি তবু স্লিপে যায়।"
+            "value" : "স্ক্রিনও চালু রাখুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se puede acceder a él mientras no estás, también con batería. La pantalla se sigue apagando y, al cerrar la tapa, sigue entrando en reposo."
+            "value" : "Mantener también la pantalla encendida"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il reste joignable en votre absence, même sur batterie. L’écran s’éteint toujours, et fermer le capot le met toujours en veille."
+            "value" : "Garder aussi l’écran allumé"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "आपके दूर रहने पर भी, बैटरी पर भी, इससे कनेक्ट किया जा सकता है। डिस्प्ले फिर भी बंद होता है, और ढक्कन बंद करने पर यह फिर भी स्लीप में चला जाता है।"
+            "value" : "स्क्रीन भी चालू रखें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Resta raggiungibile mentre non ci sei, anche a batteria. Lo schermo si spegne comunque e, chiudendo il coperchio, va comunque in stop."
+            "value" : "Tieni acceso anche lo schermo"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離れている間も、バッテリー使用時も接続できます。ディスプレイは通常どおりオフになり、蓋を閉じるとスリープします。"
+            "value" : "画面もオンのままにする"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "자리를 비운 동안에도, 배터리 사용 중에도 연결할 수 있습니다. 디스플레이는 그대로 꺼지고, 덮개를 닫으면 잠자기 상태가 됩니다."
+            "value" : "화면도 켜진 상태로 유지"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ele continua acessível enquanto você está fora, mesmo na bateria. A tela ainda se apaga, e fechar a tampa ainda o coloca em repouso."
+            "value" : "Manter a tela ligada também"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "К нему можно подключиться, пока вас нет, в том числе при работе от аккумулятора. Экран по-прежнему выключается, а при закрытии крышки Mac засыпает."
+            "value" : "Не выключать и экран"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Den går att nå när du är borta, även på batteri. Skärmen släcks fortfarande, och datorn går fortfarande i vila när locket stängs."
+            "value" : "Håll även skärmen på"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你离开时仍可连接到它，使用电池时也一样。显示器仍会关闭，合上盖子仍会进入睡眠。"
+            "value" : "同时保持屏幕开启"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你離開時仍可連線到它，使用電池時也一樣。顯示器仍會關閉，闔上螢幕仍會進入睡眠。"
+            "value" : "同時保持螢幕開啟"
+          }
+        }
+      }
+    },
+    "Keeps it reachable while you are away, on battery too. Closing the lid still puts it to sleep." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনি দূরে থাকলেও, ব্যাটারিতে চললেও, এটির সঙ্গে সংযোগ করা যায়। ঢাকনা বন্ধ করলে এটি তবু স্লিপে যায়।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo mantiene accesible mientras no estás, también con batería. Al cerrar la tapa, entra igualmente en reposo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il reste joignable en votre absence, même sur batterie. Fermer le capot le met toujours en veille."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके दूर रहने पर भी, बैटरी पर भी, इससे कनेक्ट किया जा सकता है। ढक्कन बंद करने पर यह फिर भी स्लीप में चला जाता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resta raggiungibile mentre non ci sei, anche a batteria. Chiudendo il coperchio va comunque in stop."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間も、バッテリー使用時でも接続できます。ふたを閉じるとスリープします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자리를 비운 동안에도, 배터리 사용 중에도 연결할 수 있습니다. 덮개를 닫으면 여전히 잠자기 상태가 됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantém o Mac acessível enquanto você está fora, mesmo na bateria. Fechar a tampa ainda o coloca em repouso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac остаётся доступен, пока вас нет, даже от аккумулятора. При закрытии крышки он всё равно засыпает."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den går att nå medan du är borta, även på batteri. Om du stänger locket försätts den ändå i vila."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你离开时也能连接到这台 Mac，使用电池时也一样。合上盖子仍会让它进入睡眠。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你離開時也能連線到這部 Mac，使用電池時也一樣。闔上上蓋仍會讓它進入睡眠。"
           }
         }
       }
@@ -84234,82 +85605,6 @@
         }
       }
     },
-    "No favorites or history yet" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এখনো কোনো পছন্দের বা ইতিহাস নেই"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aún no hay favoritos ni historial"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucun favori ni historique pour le moment"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अभी कोई पसंदीदा या इतिहास नहीं"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ancora nessun preferito né cronologia"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "お気に入りや履歴はまだありません"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "아직 즐겨찾기나 방문 기록 없음"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ainda não há favoritos nem histórico"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Пока нет избранного и истории"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inga favoriter eller ingen historik än"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没有个人收藏或历史记录"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚無喜好項目或瀏覽記錄"
-          }
-        }
-      }
-    },
     "no file matches" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -93812,160 +95107,8 @@
         }
       }
     },
-    "Open a tab in this panel" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই প্যানেলে একটি ট্যাব খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir una pestaña en este panel"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir un onglet dans ce panneau"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस पैनल में एक टैब खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri una scheda in questo pannello"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このパネルでタブを開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 패널에서 탭 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir uma aba neste painel"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть вкладку на этой панели"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna en flik i den här panelen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此面板中打开标签页"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此面板中打開標籤頁"
-          }
-        }
-      }
-    },
     "Open a tab in this task on the Mac." : {
 
-    },
-    "Open an address" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "একটি ঠিকানা খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abre una dirección"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir une adresse"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "कोई पता खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri un indirizzo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アドレスを開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "주소 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abra um endereço"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть адрес"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna en adress"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开网址"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打開網址"
-          }
-        }
-      }
     },
     "Open an interactive shell." : {
       "extractionState" : "manual",
@@ -95503,159 +96646,6 @@
         }
       }
     },
-    "Open this page in your default browser" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই পৃষ্ঠাটি আপনার ডিফল্ট ব্রাউজারে খুলুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir esta página en el navegador predeterminado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir cette page dans le navigateur par défaut"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस पेज को अपने डिफ़ॉल्ट ब्राउज़र में खोलें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri questa pagina nel browser predefinito"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このページをデフォルトのブラウザで開く"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "기본 브라우저에서 이 페이지 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir esta página no navegador padrão"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть эту страницу в браузере по умолчанию"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna den här sidan i din förvalda webbläsare"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在默认浏览器中打开此页面"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在預設瀏覽器中打開此頁面"
-          }
-        }
-      }
-    },
-    "Open this session’s shell in its worktree." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই সেশনের শেল তার ওয়ার্কট্রিতে খুলুন।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir la shell de esta sesión en su árbol de trabajo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir le shell de cette session dans son arbre de travail."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस सत्र का शेल उसकी वर्कट्री में खोलें।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apri la shell di questa sessione nel suo albero di lavoro."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションのワークツリーでシェルを開きます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 세션의 작업 트리에서 셸을 여세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir o shell desta sessão na árvore de trabalho dela."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Открыть оболочку сеанса в его рабочем дереве."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Öppna sessionens skal i dess arbetsträd."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此会话的工作树中打开 Shell。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在此工作階段的工作樹中開啟 Shell。"
-          }
-        }
-      }
-    },
     "Open VSX has no extension ‘%@’. Themes only on the VS Code Marketplace cannot be installed." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -96659,6 +97649,83 @@
         }
       }
     },
+    "Output" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আউটপুট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sortie"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आउटपुट"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Output"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出力"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "출력"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saída"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вывод"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utdata"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输出"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸出"
+          }
+        }
+      }
+    },
     "Over its hourly run limit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -97196,82 +98263,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "加入書籤或造訪過的頁面會顯示在此處。"
-          }
-        }
-      }
-    },
-    "Pages you bookmark or visit in this session appear here." : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এই সেশনে আপনার বুকমার্ক করা বা দেখা পৃষ্ঠাগুলি এখানে দেখা যাবে।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aquí aparecen las páginas que marques o visites en esta sesión."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les pages que vous ajoutez aux favoris ou visitez dans cette session apparaissent ici."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस सत्र में आपके बुकमार्क किए या देखे गए पेज यहाँ दिखते हैं।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Qui compaiono le pagine che aggiungi ai preferiti o visiti in questa sessione."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このセッションでブックマークしたページや訪問したページがここに表示されます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 세션에서 책갈피에 추가하거나 방문한 페이지가 여기에 표시됩니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "As páginas que você favoritar ou visitar nesta sessão aparecem aqui."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Здесь появятся страницы, которые Вы добавили в закладки или посетили в этой сессии."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sidor som du bokmärker eller besöker i den här sessionen visas här."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在此会话中加入书签或访问过的页面会显示在这里。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在此工作階段中加入書籤或造訪過的頁面會顯示在這裡。"
           }
         }
       }
@@ -115312,83 +116303,6 @@
         }
       }
     },
-    "Review section" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "পর্যালোচনা বিভাগ"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sección de revisión"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Section de revue"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "समीक्षा अनुभाग"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sezione di revisione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "レビューセクション"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "검토 섹션"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Seção de revisão"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Раздел проверки"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Granskningsavsnitt"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审查分区"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審查區段"
-          }
-        }
-      }
-    },
     "Review sound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -115462,82 +116376,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "審查提示音"
-          }
-        }
-      }
-    },
-    "Review your changes" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "আপনার পরিবর্তনগুলি পর্যালোচনা করুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisa tus cambios"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Relire vos modifications"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अपने बदलावों की समीक्षा करें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rivedi le tue modifiche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更内容をレビュー"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "변경 사항 검토"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revise suas alterações"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Просмотр изменений"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Granska dina ändringar"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审查你的更改"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審查你的變更"
           }
         }
       }
@@ -116155,82 +116993,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在專案工作區執行 zsh 指令稿（限時 60 秒）。事件存於 CASCADE_* 變數。"
-          }
-        }
-      }
-    },
-    "Run and watch the app" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "অ্যাপ চালান ও দেখুন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ejecuta y observa la app"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lancer et observer l’app"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ऐप चलाएँ और देखें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esegui e osserva l’app"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリを実行して確認"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "앱을 실행하고 확인"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Execute e acompanhe o app"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Запуск и просмотр приложения"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kör och följ appen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "运行并查看 App"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "執行並查看 App"
           }
         }
       }
@@ -119609,6 +120371,83 @@
         }
       }
     },
+    "Scheduled runs require an agent using the default login." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "নির্ধারিত কাজ চালাতে এজেন্টকে ডিফল্ট লগইন ব্যবহার করতে হবে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las ejecuciones programadas requieren un agente que use el inicio de sesión predeterminado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les exécutions planifiées nécessitent un agent utilisant la connexion par défaut."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शेड्यूल किए गए कामों के लिए एजेंट को डिफ़ॉल्ट लॉगिन का इस्तेमाल करना होगा।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le esecuzioni pianificate richiedono un agente che utilizzi l’accesso predefinito."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スケジュール実行には、デフォルトのログインを使用するエージェントが必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "예약 실행에는 기본 로그인을 사용하는 에이전트가 필요합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As execuções agendadas exigem um agente que use o login padrão."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для запуска по расписанию агент должен использовать основную учётную запись."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schemalagda körningar kräver en agent som använder standardinloggningen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定时运行需要使用默认登录账户的智能体。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排程執行需要使用預設登入帳號的代理程式。"
+          }
+        }
+      }
+    },
     "Scheduled Templates" : {
       "localizations" : {
         "bn" : {
@@ -121989,82 +122828,6 @@
         }
       }
     },
-    "Select a file from the workspace tree" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ওয়ার্কস্পেস ট্রি থেকে একটি ফাইল বেছে নিন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selecciona un archivo en el árbol del espacio de trabajo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sélectionnez un fichier dans l’arborescence de l’espace de travail"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वर्कस्पेस ट्री से कोई फ़ाइल चुनें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Seleziona un file dall’albero dell’area di lavoro"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークスペースのツリーからファイルを選択"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "작업 공간 트리에서 파일 선택"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selecione um arquivo na árvore do espaço de trabalho"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выберите файл в дереве рабочей области"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Markera en fil i arbetsytans träd"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从工作区树中选择文件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "從工作區樹狀結構中選取檔案"
-          }
-        }
-      }
-    },
     "Select a pull request" : {
       "localizations" : {
         "bn" : {
@@ -123132,6 +123895,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工作階段無法使用。"
+          }
+        }
+      }
+    },
+    "Session log" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "সেশনের লগ"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro de sesión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Journal de session"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सत्र लॉग"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro della sessione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションログ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "세션 로그"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro da sessão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Журнал сеанса"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sessionslogg"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作階段記錄"
           }
         }
       }
@@ -140966,9 +141806,6 @@
     "The Mac can’t verify the launched agent. Check Terminal." : {
 
     },
-    "The Mac draft changed. Review both drafts before sending." : {
-
-    },
     "The main checkout was moved to %@, but the worktree could not be created: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -149192,6 +150029,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目前還無法透過 iCloud 連接這部 Mac。請在 Mac 上更新 Cascade，登入同一個 Apple 帳號，並開啟「設定」→「遠端」→「從任何網路連接」。如果這部 Mac 不是你的，請向其擁有者索取邀請。"
+          }
+        }
+      }
+    },
+    "This Mac does not lock by itself while the screen is on, so anyone near it can use it." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "স্ক্রিন চালু থাকলে এই Mac নিজে থেকে লক হয় না, তাই কাছের যে কেউ এটি ব্যবহার করতে পারে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este Mac no se bloquea solo mientras la pantalla está encendida, así que cualquiera que esté cerca puede usarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Mac ne se verrouille pas tout seul tant que l’écran est allumé : toute personne à proximité peut l’utiliser."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्क्रीन चालू रहने पर यह Mac अपने आप लॉक नहीं होता, इसलिए पास का कोई भी व्यक्ति इसे इस्तेमाल कर सकता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo Mac non si blocca da solo mentre lo schermo è acceso, quindi chiunque sia vicino può usarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面がオンの間、このMacは自動でロックされないため、近くにいる人は誰でも使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면이 켜져 있는 동안 이 Mac은 저절로 잠기지 않으므로 근처에 있는 누구나 사용할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este Mac não se bloqueia sozinho enquanto a tela está ligada, então qualquer pessoa por perto pode usá-lo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пока экран включён, этот Mac не блокируется сам, поэтому им может воспользоваться любой, кто рядом."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här datorn låser sig inte själv medan skärmen är på, så vem som helst i närheten kan använda den."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕开启时，这台 Mac 不会自动锁定，附近的任何人都能使用它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕開啟時，這部 Mac 不會自動鎖定，附近的任何人都能使用它。"
           }
         }
       }
@@ -159029,82 +159942,6 @@
         }
       }
     },
-    "Use ＋ to open a web page or search this worktree's files." : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ওয়েব পৃষ্ঠা খুলতে বা এই ওয়ার্কট্রির ফাইল খুঁজতে ＋ ব্যবহার করুন।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usa ＋ para abrir una página web o buscar archivos de este árbol de trabajo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisez ＋ pour ouvrir une page web ou rechercher dans les fichiers de ce worktree."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वेब पेज खोलने या इस वर्कट्री की फ़ाइलें खोजने के लिए ＋ का उपयोग करें।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usa ＋ per aprire una pagina web o cercare nei file di questo worktree."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "＋ を使って Web ページを開くか、このワークツリーのファイルを検索します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "＋를 사용해 웹 페이지를 열거나 이 워크트리의 파일을 검색하세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use ＋ para abrir uma página da web ou pesquisar os arquivos desta worktree."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нажмите ＋, чтобы открыть веб-страницу или найти файлы в этом рабочем дереве."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Använd ＋ för att öppna en webbsida eller söka bland filerna i det här arbetsträdet."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用 ＋ 打开网页或搜索此工作树中的文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用 ＋ 開啟網頁或搜尋此工作樹中的檔案。"
-          }
-        }
-      }
-    },
     "Use ＋ to open a web page." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -159258,154 +160095,154 @@
         }
       }
     },
-    "Use ACP for Claude chats" : {
+    "Use external ACP for Claude chats" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude চ্যাটের জন্য ACP ব্যবহার করুন"
+            "value" : "Claude চ্যাটের জন্য বাহ্যিক ACP ব্যবহার করুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP para los chats de Claude"
+            "value" : "Usar ACP externo para los chats de Claude"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utiliser ACP pour les discussions Claude"
+            "value" : "Utiliser un ACP externe pour les discussions Claude"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude चैट के लिए ACP का उपयोग करें"
+            "value" : "Claude चैट के लिए बाहरी ACP इस्तेमाल करें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usa ACP per le chat di Claude"
+            "value" : "Usa ACP esterno per le chat di Claude"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ClaudeのチャットにACPを使用"
+            "value" : "Claude チャットで外部 ACP を使用"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 채팅에 ACP 사용"
+            "value" : "Claude 채팅에 외부 ACP 사용"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP nas conversas do Claude"
+            "value" : "Usar ACP externo nas conversas do Claude"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Использовать ACP для чатов Claude"
+            "value" : "Использовать внешний ACP для чатов Claude"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Använd ACP för Claude-chattar"
+            "value" : "Använd extern ACP för Claude-chattar"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 聊天使用 ACP"
+            "value" : "为 Claude 聊天使用外部 ACP"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 聊天使用 ACP"
+            "value" : "為 Claude 聊天使用外部 ACP"
           }
         }
       }
     },
-    "Use ACP for Codex chats" : {
+    "Use external ACP for Codex chats" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex চ্যাটের জন্য ACP ব্যবহার করুন"
+            "value" : "Codex চ্যাটের জন্য বাহ্যিক ACP ব্যবহার করুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP para los chats de Codex"
+            "value" : "Usar ACP externo para los chats de Codex"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utiliser ACP pour les discussions Codex"
+            "value" : "Utiliser un ACP externe pour les discussions Codex"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex चैट के लिए ACP का उपयोग करें"
+            "value" : "Codex चैट के लिए बाहरी ACP इस्तेमाल करें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usa ACP per le chat di Codex"
+            "value" : "Usa ACP esterno per le chat di Codex"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CodexのチャットにACPを使用"
+            "value" : "Codex チャットで外部 ACP を使用"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 채팅에 ACP 사용"
+            "value" : "Codex 채팅에 외부 ACP 사용"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP nas conversas do Codex"
+            "value" : "Usar ACP externo nas conversas do Codex"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Использовать ACP для чатов Codex"
+            "value" : "Использовать внешний ACP для чатов Codex"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Använd ACP för Codex-chattar"
+            "value" : "Använd extern ACP för Codex-chattar"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 聊天使用 ACP"
+            "value" : "为 Codex 聊天使用外部 ACP"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 聊天使用 ACP"
+            "value" : "為 Codex 聊天使用外部 ACP"
           }
         }
       }

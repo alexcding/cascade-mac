@@ -5,7 +5,25 @@ import Observation
 /// separate from raw PTY output, which may contain password prompts or menus.
 @Observable @MainActor final class SessionInput {
     var text = "" {
-        didSet { if oldValue != text { version = UUID(); fresh = false } }
+        didSet {
+            guard oldValue != text else { return }
+            (version, fresh, change, gone) = (UUID(), false, Self.after(change), text.isEmpty ? oldValue : nil)
+            if let kept { text.isEmpty ? kept.store.removeObject(forKey: kept.key) : kept.store.set(text, forKey: kept.key) }
+        }
+    }
+    /// Numbers the edits of `text`, for every screen to know the last. It is the time of each, so it grows over a start of the app too.
+    private(set) var change = SessionInput.after(0)
+    @ObservationIgnored private var gone: String?
+    var shared: SharedDraft { SharedDraft(text: text, n: change, gone: gone) }
+    private static func after(_ last: Double) -> Double { max(last + 1, (Date().timeIntervalSince1970 * 1000).rounded(.down)) }
+    @ObservationIgnored private var kept: (key: String, store: UserDefaults)?
+
+    /// The session's draft is kept under `key`, where its message box looks for it: it is here with no box on screen as well.
+    func keep(under key: String, in store: UserDefaults = .standard) {
+        kept = nil
+        if text.isEmpty { text = store.string(forKey: key) ?? "" }
+        commonDraft = text
+        kept = (key, store)
     }
     /// Nothing was ever written here: this app has just started, and the session may be older than it. An empty draft then
     /// says nothing of one a device still has.
@@ -105,7 +123,7 @@ import Observation
             }
             keepSharing()
         }
-        if let replacement = request.replacement, request.previous == text || fresh && request.target.mode == .chat {
+        if let replacement = request.replacement, request.previous == text || (fresh || request.numbered == true) && request.target.mode == .chat {
             guard replacement.utf8.count <= 64 * 1024, !replacement.utf8.contains(0) else {
                 throw DictationFailure("Draft is too large or contains invalid text.")
             }
@@ -114,17 +132,9 @@ import Observation
         return text
     }
 
-    /// Reconcile the first restored page just like a remount. If both sides
-    /// wrote independently, keep both passages in the editable draft.
-    func reconcile(_ restored: String) -> String {
-        if restored != commonDraft, restored != text {
-            if text == commonDraft || text.isEmpty {
-                text = restored
-            } else if !restored.isEmpty, !text.hasPrefix(restored) {
-                // One that goes on from it, a device's, has it already.
-                text = restored + "\n" + text
-            }
-        }
+    /// The box and the draft are made the same, by whichever changed since they last were: the box's, when both did.
+    func reconcile(_ page: String) -> String {
+        if page != commonDraft, page != text { text = page }
         commonDraft = text
         return text
     }
@@ -143,10 +153,13 @@ import Observation
         pending = nil
         version = UUID()
         expiry?.cancel()
-        commonDraft = ""
+        let kept = kept
+        self.kept = nil
         text = ""
         recording = nil
         connected = false
         fresh = true
+        commonDraft = ""
+        if let kept { keep(under: kept.key, in: kept.store) }
     }
 }

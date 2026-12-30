@@ -11,7 +11,7 @@
 #                                         replacing what it held; --enter presses Return after
 #   cascade-control session <id>          show a session            next-session, previous-session
 #   cascade-control tab <id>              show an open pane tab     next-tab, previous-tab
-#   cascade-control tool <name>           changes, simulator, files, live, terminal, chat
+#   cascade-control tool <name>           changes, simulator, files, live, terminal, chat, output
 #   cascade-control command <id>          a menu command that moves about or changes what is shown,
 #                                         e.g. newTab, nextSession, overview (never Run, Close, Clear)
 #   cascade-control open <url>            open a web page in the pane of the session on screen

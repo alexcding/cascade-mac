@@ -23,7 +23,7 @@ thread as Cascade's backend gives it, laid out as Alma lays out an agent's work 
 calls and thinking is a line that says what it did, the one at work keeps its last steps in view, and a turn ends in how long it
 took and what it changed. A message sent while a turn is at work stands after that turn (`in_turns`), and a subagent's row names its
 own chat, which the Mac app opens. Both apps call it through the same C functions (`thread.rs`) and the same Swift
-(`macos/Services/Chat/ChatRows.swift`).
+(`macos/Services/Chat/ChatRowsBridge.swift`).
 
 ## Conversation renderer
 

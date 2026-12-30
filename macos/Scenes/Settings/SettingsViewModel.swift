@@ -109,7 +109,10 @@ import Observation
         // Both tabs show a family picker, so the installed-font catalogue is read for either.
         if active && (section == .editor || section == .terminal) { fonts.refresh() } else { _ = fonts.cancelRead() }
         if active && section == .editor { Task { await fileIcons.refresh() } }
-        if active && section == .clis { clis.refresh(); webhooks.refresh(); claudeChat.refresh(); codexChat.refresh() } else { clis.cancelReads() }
+        if active && section.usesCLITools {
+            clis.refresh(includeHooks: section == .clis)
+            if section == .clis { webhooks.refresh(); claudeChat.refresh(); codexChat.refresh() }
+        } else { clis.cancelReads() }
         // Sessions come and go, and a folder can be deleted from under its worktree, so read each time.
         if active && section == .worktrees { worktrees.refresh(); refresh() }
         if active && section == .shortcuts { refreshAgentCatalogs() }
@@ -140,7 +143,7 @@ import Observation
         if value && active && section == .general { loginItem.refresh(); microphone.refresh() }
         if value && active && section == .editor { Task { await fileIcons.refresh() } }
         // A tool installed from a terminal shows up on return, without pressing Refresh.
-        if value && active && section == .clis { clis.refresh() }
+        if value && active && section.usesCLITools { clis.refresh(includeHooks: section == .clis) }
     }
     var canSave: Bool { !retired && loaded && dirty && !saving && service != nil && draft.validationError == nil }
     func connect(_ service: any SettingsService) {

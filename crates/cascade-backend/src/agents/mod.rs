@@ -16,7 +16,7 @@ use axum::{extract::Query, Json};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -137,9 +137,6 @@ pub struct Profile {
     /// The prompt that compacts its conversation, when a prompt can (`provider.compactThread`).
     #[serde(skip)]
     pub compact_prompt: Option<&'static str>,
-    /// The one that does when its chat is driven over ACP, for a CLI that has none of its own.
-    #[serde(skip)]
-    pub acp_compact_prompt: Option<&'static str>,
 }
 
 /// How a CLI takes Cascade's hooks (`integrations`).
@@ -471,6 +468,15 @@ pub struct TranscriptQuery {
     /// With `last` and no `from`: further back than that, until there are so many lines to read (`first_ask`).
     #[serde(default)]
     pub lines: Option<usize>,
+    /// With `format=thread`: the page of history that ends here, by itself (`transcript::page`), or the latest when empty.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// With `format=thread`: a short row for each call (`chat::steps`), for a reader that asks for what is in one as it is opened.
+    #[serde(default)]
+    pub brief: bool,
+    /// And that: one call alone, by its id, `{status, data}` with all there is of it, or null.
+    #[serde(default)]
+    pub step: Option<String>,
 }
 
 /// What is sent at most of a conversation the reader has no part of yet, or whose part is not in it any more.
@@ -587,15 +593,24 @@ pub(crate) fn transcript_in(home: &Path, query: &TranscriptQuery, changed: Optio
     let agent = Agent::of(&query.cli)?;
     let conversation = query.session.as_deref().filter(|id| !id.is_empty() && is_name(id));
     let detailed = query.format.as_deref() == Some("thread");
+    if let Some(before) = query.before.as_deref().filter(|_| detailed) {
+        let path = transcript::path(home, agent, &query.worktree, conversation);
+        let page = path.and_then(|path| transcript::page::read(&path, agent, &query.worktree, Some(before).filter(|before| !before.is_empty())));
+        return Some((agent, transcript::page::told(page)));
+    }
+    if let Some(step) = query.step.as_deref().filter(|_| detailed) {
+        let path = transcript::path(home, agent, &query.worktree, conversation);
+        return Some((agent, transcript::page::told(path.and_then(|path| transcript::page::step(&path, agent, &query.worktree, step)))));
+    }
     let since = match detailed {
         // One that has an older revision has the thread all the same, which a first read has not.
         // Nor is what is over a part it has, once that is not in the end (`enough`).
         true => query.since.as_deref().or(query.from.as_deref()).filter(|had| !had.is_empty()).map(|_| changed.and_then(|changed| query.thread_since(changed)).unwrap_or_default()),
         false => query.since.as_deref(),
     };
-    let enough = |turns: &[Value]| query.part(turns, false).is_some_and(|part| part.full);
-    let enough: Option<transcript::Enough> = if detailed && query.from.is_some() { Some(&enough) } else { None };
-    let mut found = transcript::read_part(home, agent, &query.worktree, since, conversation, detailed, enough);
+    let pick = |turns: &[Value], whole: bool| query.part(turns, whole);
+    let pick: Option<transcript::Pick> = if detailed { Some(&pick) } else { None };
+    let mut found = transcript::read_part(home, agent, &query.worktree, since, conversation, detailed, pick, query.from.is_some());
     found["agent"] = json!(agent.profile());
     Some((agent, found))
 }
@@ -631,7 +646,17 @@ pub(crate) async fn commands_in(agent: Agent, worktree: PathBuf) -> Value {
     found.unwrap_or_else(|| json!({"commands": []}))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The home folder of a test that goes through a route, on its own thread.
+    pub(crate) static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with_borrow(Clone::clone) {
+        return Some(home);
+    }
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
@@ -686,11 +711,7 @@ fn is_name(value: &str) -> bool {
 
 /// The end of a session file. They run to tens of megabytes, and the latest turn is at the end.
 fn tail(path: &Path) -> Option<String> {
-    tail_window(path, 512 * 1024)
-}
-
-fn tail_window(path: &Path, window: u64) -> Option<String> {
-    window_before(path, u64::MAX, window)
+    window_before(path, u64::MAX, 512 * 1024)
 }
 
 /// The `window` bytes of a file that end at `end`, or at its own end when that comes first.
@@ -701,16 +722,35 @@ fn window_before(path: &Path, end: u64, window: u64) -> Option<String> {
     let mut bytes = Vec::new();
     // With no `end` before it, to the file's own, what is written meanwhile included.
     file.take(end - start).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(String::from_utf8(bytes).unwrap_or_else(|broken| String::from_utf8_lossy(broken.as_bytes()).into_owned()))
 }
 
-/// At most `most` bytes of a file from `start` on.
-fn read_from(path: &Path, start: u64, most: u64) -> Option<Vec<u8>> {
+/// Gives `each` the lines of a file from byte `start` to byte `end`, or its own end when that comes first, and
+/// whether the line is whole, which the last may not be. Answers where the last whole one ends. One line is held at
+/// a time: an open chat reads megabytes of its transcript every second, and malloc keeps a buffer for them all
+/// on each thread that made one.
+fn lines_in(path: &Path, start: u64, end: u64, mut each: impl FnMut(&str, bool)) -> Option<u64> {
+    /// What the buffer keeps after a line longer than most: a picture's runs to megabytes.
+    const KEPT: usize = 256 * 1024;
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(most).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let mut file = BufReader::with_capacity(64 * 1024, file.take(end.saturating_sub(start)));
+    let (mut line, mut read) = (Vec::new(), start);
+    while let Ok(bytes @ 1..) = file.read_until(b'\n', &mut line) {
+        let whole = line.pop_if(|last| *last == b'\n').is_some();
+        if whole {
+            read += bytes as u64;
+            line.pop_if(|last| *last == b'\r');
+        }
+        each(&String::from_utf8_lossy(&line), whole);
+        // The rest of it may be written by now. Read on from here, that would pass for a line of its own, and both be lost.
+        if !whole {
+            break;
+        }
+        line.clear();
+        line.shrink_to(KEPT);
+    }
+    Some(read)
 }
 
 fn newest_jsonl(directory: &Path) -> Option<PathBuf> {
@@ -732,6 +772,48 @@ fn percent(tokens: u64, window: Option<u64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_read_a_line_at_a_time_and_says_where_the_last_whole_one_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        // One line longer than any buffer, and one that is still being written.
+        let long = "x".repeat(700 * 1024);
+        fs::write(&path, format!("one\r\n\n{long}\nh\u{e9}llo\nhalf")).unwrap();
+        let read = |start, end| {
+            let mut lines = Vec::new();
+            let at = lines_in(&path, start, end, |line, whole| lines.push((line.to_owned(), whole))).unwrap();
+            (lines, at)
+        };
+        let whole = |line: &str| (line.to_owned(), true);
+        let half = 6 + long.len() as u64 + 1 + 7;
+        assert_eq!(read(0, u64::MAX), (vec![whole("one"), whole(""), whole(&long), whole("h\u{e9}llo"), ("half".into(), false)], half));
+        assert_eq!(read(half, u64::MAX), (vec![("half".into(), false)], half));
+        // An end inside a line leaves that line for the next read, which starts where it does.
+        assert_eq!(read(0, 100), (vec![whole("one"), whole(""), ("x".repeat(94), false)], 6));
+        assert_eq!(read(6, half).1, half);
+        assert!(lines_in(&folder.path().join("gone"), 0, 1, |_, _| {}).is_none());
+    }
+
+    #[test]
+    fn a_line_finished_while_it_is_read_is_left_for_the_next_read() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        fs::write(&path, "one\nha").unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut told = Vec::new();
+        let at = lines_in(&path, 0, u64::MAX, |line, whole| {
+            told.push((line.to_owned(), whole));
+            if !whole {
+                file.write_all(b"lf\ntwo\n").unwrap();
+            }
+        });
+        assert_eq!((at, told), (Some(4), vec![("one".into(), true), ("ha".into(), false)]));
+        let mut rest = Vec::new();
+        lines_in(&path, 4, u64::MAX, |line, _| rest.push(line.to_owned()));
+        assert_eq!(rest, ["half", "two"]);
+    }
 
     #[test]
     fn each_cli_is_found_by_the_name_it_carries_and_no_other() {

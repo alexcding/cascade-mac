@@ -26,21 +26,23 @@ final class PillBar: NSView {
     /// The symbols once more, in the glass thumb. A toolbar draws its items' glass over all else in them and keeps only what the glass
     /// holds clear, so the symbol under the thumb is this one, and its button's own is not drawn. They stand still as the thumb goes by.
     private var inGlass: NSView?
-    private static let inset: CGFloat = 2
-    private let height: CGFloat, padding: CGFloat, fontSize: CGFloat, soft: Bool
+    private var copied: [String?] = []
+    private let height: CGFloat, inset: CGFloat, padding: CGFloat, fontSize: CGFloat, soft: Bool
 
-    /// `glass` draws the thumb as the pane strip's selected tab, in Liquid Glass. `soft` is for a menu: the parts share the bar's whole
+    /// `glass` draws the thumb in Liquid Glass: the toolbar's Terminal / Chat and the pane's kinds before macOS 27 (`IconSwitch`). `soft` is for a menu: the parts share the bar's whole
     /// width, and track and thumb only tint the menu's own material.
-    init(label: String, identifier: String, glass: Bool = false, height: CGFloat = Theme.Size.toolbarControl, padding: CGFloat = 12, fontSize: CGFloat = 13,
+    /// `inset` is how much of the track shows round the thumb.
+    init(label: String, identifier: String, glass: Bool = false, height: CGFloat = Theme.Size.toolbarControl, inset: CGFloat = 2, padding: CGFloat = 12, fontSize: CGFloat = 13,
          fill: NSColor = Theme.palette.surfaceHover.nsColor, soft: Bool = false) {
         name = identifier
         self.height = height
+        self.inset = inset
         self.padding = padding
         self.fontSize = fontSize
         self.soft = soft
         if glass {
             let raised = NSGlassEffectView()
-            raised.cornerRadius = (height - Self.inset * 2) / 2
+            raised.cornerRadius = (height - inset * 2) / 2
             raised.setAccessibilityElement(false)
             let content = NSView(), symbols = NSView()
             content.addSubview(symbols)
@@ -49,10 +51,10 @@ final class PillBar: NSView {
             thumb = raised
         } else if soft {
             let tint = PaintedView(.wash(0.12))
-            tint.radius = (height - Self.inset * 2) / 2
+            tint.radius = (height - inset * 2) / 2
             thumb = tint
         } else {
-            thumb = Thumb()
+            thumb = RaisedThumb()
         }
         super.init(frame: .zero)
         track.border = Theme.palette.border.nsColor
@@ -73,18 +75,23 @@ final class PillBar: NSView {
         let moved = self.selection != selection && !self.segments.isEmpty && window != nil && owner == self.owner
         self.owner = owner
         guard segments != self.segments || selection != self.selection else { return }
-        if segments.map(\.id) != self.segments.map(\.id) {
+        let same = segments.map(\.id) == self.segments.map(\.id)
+        if !same {
+            copied = []
             parts.forEach { $0.removeFromSuperview() }
             parts = segments.map { segment in Part { [weak self] in self?.select(segment.id) } }
             parts.forEach(addSubview)
         }
         self.segments = segments
         self.selection = selection
-        let sliding = moved && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // With a part come or gone the bar is given another width first, so there is no place to slide from.
+        let sliding = moved && same && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for (part, segment) in zip(parts, segments) {
             part.show(segment, size: fontSize, chosen: segment.id == selection, covered: inGlass != nil && !sliding && segment.id == selection, identifier: "\(name)-\(segment.id)")
         }
-        if let inGlass {
+        // The glass's own, made again only with the parts: a choice made is the thumb gone to another.
+        if let inGlass, copied != segments.map(\.symbol) {
+            copied = segments.map(\.symbol)
             inGlass.subviews = zip(parts, segments).filter { $0.1.symbol != nil }.map { part, _ in
                 let copy = Symbol(of: part)
                 copy.image = part.image
@@ -97,16 +104,18 @@ final class PillBar: NSView {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: parts.reduce(Self.inset * 2) { $0 + $1.textWidth + padding * 2 }, height: height)
+        NSSize(width: parts.reduce(inset * 2) { $0 + $1.textWidth + padding * 2 }, height: height)
     }
     override func layout() { super.layout(); if !sliding { place(sliding: false) } }
 
     private var sliding = false
     private func place(sliding: Bool) {
         track.frame = bounds
-        var x = Self.inset, chosen = NSRect.zero
+        var x = inset, chosen = NSRect.zero
+        // Short of room, the parts share what there is.
+        let shared = soft || bounds.width < intrinsicContentSize.width - 0.5
         for (part, segment) in zip(parts, segments) {
-            part.frame = NSRect(x: x, y: Self.inset, width: soft ? (bounds.width - Self.inset * 2) / CGFloat(parts.count) : part.textWidth + padding * 2, height: bounds.height - Self.inset * 2)
+            part.frame = NSRect(x: x, y: inset, width: shared ? max(0, bounds.width - inset * 2) / CGFloat(parts.count) : part.textWidth + padding * 2, height: bounds.height - inset * 2)
             if segment.id == selection { chosen = part.frame }
             x = part.frame.maxX
         }
@@ -130,7 +139,7 @@ final class PillBar: NSView {
                 guard self.sliding, slide == self.slide else { return }
                 self.sliding = false
                 // The symbol under the glass is the glass's own from here on.
-                if self.inGlass != nil { zip(self.parts, self.segments).first { $0.1.id == self.selection }?.0.contentTintColor = .clear }
+                if self.inGlass != nil { zip(self.parts, self.segments).first { $0.1.id == self.selection }?.0.cover() }
                 self.needsLayout = true
             }
         }
@@ -149,21 +158,6 @@ final class PillBar: NSView {
         key == "thumbFrame" ? CABasicAnimation() : super.defaultAnimation(forKey: key)
     }
 
-    private final class Thumb: PaintedView {
-        init() {
-            super.init(Theme.palette.segmentSelected.nsColor)
-            border = Theme.palette.border.nsColor
-        }
-        override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); radius = size.height / 2 }
-        override func updateLayer() {
-            super.updateLayer()
-            layer?.shadowColor = Theme.palette.segmentThumbShadow.nsColor.cgColor
-            layer?.shadowOpacity = 1
-            layer?.shadowRadius = 1
-            layer?.shadowOffset = CGSize(width: 0, height: 1)
-        }
-    }
-
     private final class Symbol: NSImageView {
         private(set) weak var part: Part?
         init(of part: Part) {
@@ -179,6 +173,7 @@ final class PillBar: NSView {
     private final class Part: NSButton {
         private let press: () -> Void
         private(set) var textWidth: CGFloat = 0
+        private var shown: (segment: Segment, chosen: Bool, covered: Bool)?
 
         init(press: @escaping () -> Void) {
             self.press = press
@@ -193,10 +188,15 @@ final class PillBar: NSView {
         override var focusRingMaskBounds: NSRect { bounds }
         override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill() }
 
+        func cover() { shown?.covered = true; contentTintColor = .clear }
+
         func show(_ segment: Segment, size: CGFloat, chosen: Bool, covered: Bool, identifier: String) {
+            if let shown, shown == (segment, chosen, covered) { return }
+            let drawn = shown?.segment.symbol
+            shown = (segment, chosen, covered)
             let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), ink = Theme.palette
             if let symbol = segment.symbol {
-                image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+                if symbol != drawn { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 16, weight: .regular)) }
                 imagePosition = .imageOnly
                 contentTintColor = covered ? .clear : chosen ? .labelColor : ink.textSecondary.nsColor
                 toolTip = segment.title
@@ -223,5 +223,21 @@ final class PillBar: NSView {
                 element.setAccessibilityValue(chosen ? 1 : 0)
             }
         }
+    }
+}
+
+/// The chosen part of a track, raised on it: a lighter plate with a line round it.
+final class RaisedThumb: PaintedView {
+    init() {
+        super.init(Theme.palette.segmentSelected.nsColor)
+        border = Theme.palette.border.nsColor
+    }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); radius = size.height / 2 }
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.shadowColor = Theme.palette.segmentThumbShadow.nsColor.cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 1
+        layer?.shadowOffset = CGSize(width: 0, height: 1)
     }
 }

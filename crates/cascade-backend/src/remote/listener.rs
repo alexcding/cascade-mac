@@ -160,6 +160,9 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/projects", get(projects))
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
+        .route("/api/session-sync", post(super::sync::session_sync))
+        .route("/api/session-step", get(super::sync::session_step))
+        .route("/api/session-page", get(super::sync::session_page))
         .route("/api/session-agent", get(session_agent))
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
@@ -471,7 +474,12 @@ async fn session_asks(State(state): State<AppState>, Query(asked): Query<Session
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0).min(HOLD));
     loop {
-        let asks = asks(&state, reported(&state, &asked.task, "runId").as_deref()).await;
+        let run = reported(&state, &asked.task, "runId");
+        // They are kept for as long as a paired device looks.
+        if let Some(run) = &run {
+            state.permissions.look(run);
+        }
+        let asks = asks(&state, run.as_deref()).await;
         let revision = asks.iter().filter_map(|ask| ask["id"].as_str()).collect::<Vec<_>>().join(",");
         if asked.since.as_ref() != Some(&revision) || tokio::time::Instant::now() + GLANCE > until {
             return Ok(Json(json!({ "revision": revision, "asks": asks })));
@@ -480,10 +488,9 @@ async fn session_asks(State(state): State<AppState>, Query(asked): Query<Session
     }
 }
 
-/// The prompts waiting in a terminal, for a paired device that shows them: they are kept for as long as it looks.
+/// The prompts waiting in a terminal.
 async fn asks(state: &AppState, run: Option<&str>) -> Vec<Value> {
     let Some(run) = run else { return Vec::new() };
-    state.permissions.look(run);
     state.permissions.waiting(run).await.0.into_iter().map(|offer| json!({ "id": offer.id, "request": offer.request })).collect()
 }
 
@@ -503,7 +510,7 @@ async fn answer_session(state: &AppState, client: &str, asked: SessionAnswer) ->
 }
 
 /// What this Mac's app last said of a session.
-fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
+pub(super) fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
     let statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     statuses.sessions.get(task).and_then(|told| told[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string)
 }
@@ -540,7 +547,7 @@ async fn session_completions(State(state): State<AppState>, Query(asked): Query<
 /// What a paired Mac names a session's transcript by: the session, never a folder, a CLI or a
 /// conversation, so it reads only its sessions' conversations.
 #[derive(serde::Deserialize)]
-struct SessionTranscript {
+pub(super) struct SessionTranscript {
     task: String,
     #[serde(default)]
     since: Option<String>,
@@ -558,15 +565,33 @@ struct SessionTranscript {
     from: Option<String>,
     #[serde(default)]
     lines: Option<usize>,
+    #[serde(default)]
+    pub(super) before: Option<String>,
+    /// A short row for each call (`chat::steps`), whose reader asks for what is in one as it is opened (`sync::session_step`).
+    #[serde(default)]
+    brief: bool,
+    /// One call alone.
+    #[serde(skip)]
+    pub(super) step: Option<String>,
     /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
     #[serde(default)]
     asks: bool,
+    /// It is not read for a paired device by itself: whoever reads for one says that it looks.
+    #[serde(skip)]
+    quiet: bool,
+}
+
+impl SessionTranscript {
+    /// The end of `task`'s conversation, with what its agent asks (`sync`).
+    pub(super) fn latest(task: &str, since: Option<String>) -> Self {
+        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, brief: false, step: None, asks: true, quiet: true }
+    }
 }
 
 /// The longest a read is held, well within what a reader waits for any answer (`client::EXCHANGE`).
-const HOLD: u64 = 10;
+pub(super) const HOLD: u64 = 10;
 /// How often the transcript is looked at meanwhile: its size and time alone.
-const GLANCE: Duration = Duration::from_millis(100);
+pub(super) const GLANCE: Duration = Duration::from_millis(100);
 
 /// A session's conversation, as its Chat mode reads it here (`routes::agent_transcript`): the
 /// folder and the CLI are the session's record's, the conversation and the terminal (for the
@@ -593,21 +618,21 @@ pub(super) async fn held<Read: std::future::Future<Output = Result<Value, ApiErr
     }
 }
 
-async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
+pub(super) async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
     let session = match state.db.task(&asked.task).await {
         Ok(Some(session)) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
-        Ok(_) => return Err(ApiError::not_found("No such session")),
+        Ok(_) => return Err(ApiError::not_found(super::sync::NO_SESSION)),
         Err(error) => return Err(error.into()),
     };
     let run = reported(state, &session.id, "runId");
-    if let Some(run) = run.as_deref().filter(|_| asked.asks) {
+    if let Some(run) = run.as_deref().filter(|_| asked.asks && !asked.quiet) {
         state.permissions.look(run);
     }
     let conversation = reported(state, &session.id, "conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
         "format": asked.format, "runId": run, "threadId": asked.thread_id, "projectId": session.project_id,
-        "last": asked.last, "from": asked.from, "lines": asked.lines,
+        "last": asked.last, "from": asked.from, "lines": asked.lines, "before": asked.before, "step": asked.step, "brief": asked.brief,
     }));
     let query = serde_json::Result::<crate::agents::TranscriptQuery>::map_err(query, |error| ApiError::bad_request(error.to_string()))?;
     let mut answer = routes::agent_transcript(State(state.clone()), Query(query)).await.0;

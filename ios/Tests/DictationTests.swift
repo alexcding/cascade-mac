@@ -224,7 +224,7 @@ import Testing
         try await reaches("Fix")
         composer.draft = "Fix the test"
         try await reaches("Fix the test")
-        #expect(composer.conflict == nil && composer.draft == "Fix the test" && composer.canSend)
+        #expect(composer.draft == "Fix the test" && composer.canSend)
 
         // Sent at once after another that was lost, it goes as written.
         await remote.loseAnswers(1)
@@ -233,21 +233,21 @@ import Testing
         composer.draft = "Fix the test now, please"
         await conversation.send(run: "live")
         #expect(await remote.messages == ["Fix the test now, please"])
-        #expect(conversation.sendError == nil && composer.draft.isEmpty && composer.conflict == nil)
+        #expect(conversation.sendError == nil && composer.draft.isEmpty)
 
-        // What was written on the Mac itself is still asked about.
-        #expect(composer.sync.lastSynced.isEmpty)
+        // Written on both, the last to come has it.
         await remote.setDraft("From the Mac")
         composer.draft = "From the phone"
-        // A while is waited after an answer that did not come.
-        for _ in 0..<500 where composer.conflict == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(composer.conflict == "From the Mac" && composer.draft == "From the phone")
+        try await reaches("From the phone")
+        #expect(composer.draft == "From the phone")
     }
 
     private func box(on remote: Remote) async throws -> (ConversationViewModel, ComposerViewModel) {
         let session = try #require(await remote.tasks.first)
         let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
         let conversation = ConversationViewModel(mac: mac, session: session, remote: remote)
+        // As its conversation's first read says of the Mac.
+        conversation.delivery.sync.hear(await remote.numbers ? remote.numbered : nil)
         return (conversation, ComposerViewModel(mac: mac, target: InputTarget(task: session.id, run: "live", mode: .chat), remote: remote,
                                                 suggestions: ComposerSuggestions(mac: mac, task: session.id, remote: remote),
                                                 conversation: conversation, voice: DictationCapture(microphone: Microphone())))
@@ -272,26 +272,31 @@ import Testing
         try await eventually { composer.draft == "Fix it on the Mac" }
         // On a timer it was half a second for each.
         #expect(ContinuousClock.now - started < .seconds(1))
-        #expect(composer.conflict == nil)
     }
 
-    @Test func editsInDifferentPlacesAreBothKept() {
-        let sync = DraftSync()
-        sync.resolveConflict(with: "Fix the test, please")
-        // The Mac wrote before the caret, and after it.
-        let before = sync.join("Fix the test, please 👍 now", caret: 27, with: "Do fix the test, please")
-        #expect(before?.text == "Do fix the test, please 👍 now")
-        #expect(before?.caret == before?.text.utf16.count)
-        let after = sync.join("Now fix the test, please", caret: 3, with: "Fix the test, please. Thanks")
-        #expect(after?.text == "Now fix the test, please. Thanks" && after?.caret == 3)
-        // The caret was in what the Mac took out.
-        sync.resolveConflict(with: "abcdefghij")
-        let inside = sync.join("Xabcdefghij", caret: 8, with: "abc")
-        #expect(inside?.text == "Xabc" && inside?.caret == 4)
-        sync.resolveConflict(with: "Fix the test, please")
-        #expect(sync.join("Fix the tests, please", caret: nil, with: "Fix the testing, please") == nil)
-        #expect(sync.join("Fix the test, please!", caret: nil, with: "Fix the test, please?") == nil)
-        #expect(sync.join("", caret: nil, with: "Fix the test, please?") == nil)
+    /// Told with the conversation, by a Mac that numbers its edits: nothing is asked of it for them.
+    @Test func theLastToWriteHasTheDraft() async throws {
+        let remote = Remote()
+        await remote.number()
+        await remote.setDraft("From the Mac")
+        let (_, composer) = try await box(on: remote), sync = composer.sync
+        let syncing = Task { await composer.synchronize() }
+        defer { syncing.cancel() }
+        try await eventually { composer.draft == "From the Mac" }
+        let old = await remote.numbered
+        // Another wrote there, which has not come here yet.
+        await remote.setDraft("From another")
+        composer.draft = "From the phone"
+        try await eventually { await remote.sharedDraft == "From the phone" }
+        // Read before that, and told late.
+        #expect(!sync.hear(old))
+        await remote.setDraft("The Mac again")
+        #expect(sync.hear(await remote.numbered))
+        try await eventually { composer.draft == "The Mac again" }
+        await remote.setDraft("")
+        sync.hear(await remote.numbered)
+        try await eventually { composer.draft.isEmpty }
+        #expect(await remote.edits == ["From the phone"])
     }
 
     /// Every edit tried while nothing gets through is one the Mac may have, and a message with all of them would be refused.
@@ -299,7 +304,7 @@ import Testing
         let sync = DraftSync(), target = InputTarget(task: "task", run: "live", mode: .chat)
         let long = String(repeating: "a", count: 6 * 1024)
         for edit in 0..<40 {
-            _ = try? await sync.exchange(.init(target: target, previous: "", replacement: "\(long)\(edit)")) { _ in throw RemoteError(message: "Lost", unreachable: true) }
+            try? await sync.write("\(long)\(edit)", target: target) { _ in throw RemoteError(message: "Lost", unreachable: true) }
         }
         let known = sync.known(beside: long)
         #expect(known.first == "" && known.dropFirst().first == "\(long)39" && known.count > 5)
@@ -311,61 +316,25 @@ import Testing
         await remote.update()
         await remote.setDraft("From the Mac")
         composer.draft = "From the phone"
-        let syncing = Task { await composer.synchronize() }
-        try await eventually { composer.conflict != nil }
-        composer.draft = "From the phone too"
-        #expect(composer.canSend && composer.draft == "From the phone too")
-        #expect(await remote.sharedDraft == "From the Mac")
-        composer.send()
-        try await eventually { await remote.messages.count == 1 && !conversation.sending }
-        #expect(await remote.edits.isEmpty && composer.conflict == nil)
-        syncing.cancel()
-        #expect(await remote.messages == ["From the phone too"])
+        #expect(composer.canSend)
+        await conversation.send(run: "live")
+        #expect(await remote.messages == ["From the phone"])
+        #expect(await remote.edits.isEmpty)
         #expect(await remote.sharedDraft == "From the Mac")
         #expect(conversation.sendError == nil)
-
-        // The Mac's own goes, and there is nothing left to choose.
-        composer.draft = "Another"
-        composer.sync.resolveConflict(with: "")
-        let again = Task { await composer.synchronize() }
-        defer { again.cancel() }
-        try await eventually { composer.conflict == "From the Mac" }
-        await remote.setDraft("")
-        try await eventually { await remote.sharedDraft == "Another" }
-        #expect(composer.conflict == nil && composer.draft == "Another")
-    }
-
-    /// Sent from the Mac while this device was away with more written: only that is left.
-    @Test func whatTheMacSentDoesNotComeBack() async throws {
-        let remote = Remote(), (_, composer) = try await box(on: remote)
-        await remote.update()
-        composer.sync.select("live")
-        composer.sync.lastSynced = "Fix the test"
-        composer.draft = "Fix the test and the docs"
-        let syncing = Task { await composer.synchronize() }
-        defer { syncing.cancel() }
-        try await eventually { await remote.sharedDraft == "and the docs" }
-        #expect(composer.draft == "and the docs" && composer.conflict == nil)
-        #expect(await remote.edits == ["and the docs"])
-        // One that was written anew stays whole, and so does one whose send failed.
-        composer.sync.resolveConflict(with: "Fix the test")
-        #expect(composer.sync.rest(of: "Fix a bug") == "Fix a bug")
-        composer.sync.chatSendFailed()
-        #expect(composer.sync.rest(of: "Fix the test and more") == "Fix the test and more")
     }
 
     /// Whether it was typed is not known, so its words are not written to the Mac again.
     @Test func filesWhoseAnswerIsLostAreNotSentAgain() async throws {
         let remote = Remote(), (conversation, composer) = try await box(on: remote)
         await remote.update()
-        composer.sync.select("live")
-        composer.sync.lastSynced = "something else"
+        try await composer.sync.write("something else", target: composer.target, using: remote.draft(on: PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")))
         let file = DraftFile(name: "a.txt") { Data("a".utf8) }
         conversation.attach([file])
         await remote.loseSends(1)
         await conversation.send(run: "live")
         #expect(await remote.messages == [""])
-        #expect(await remote.edits.isEmpty)
+        #expect(await remote.edits == ["something else"])
         #expect(conversation.sendError != nil && composer.files.count == 1)
     }
 
@@ -377,7 +346,7 @@ import Testing
         let syncing = Task { await composer.synchronize() }
         defer { syncing.cancel() }
         try await eventually { await remote.sharedDraft == "Fix the test" }
-        try await eventually { composer.sync.lastSynced == "Fix the test" }
+        try await eventually { composer.sync.synced == "Fix the test" }
         let gate = await remote.pauseSends()
         let send = Task { await conversation.send(run: "live") }
         try await Task.sleep(for: .milliseconds(100))
@@ -386,22 +355,6 @@ import Testing
         await send.value
         #expect(await remote.messages == ["Fix the test"])
         #expect(conversation.sendError == nil && composer.draft.isEmpty)
-    }
-
-    @Test func theDraftThatIsKeptGoesAtOnce() async throws {
-        let remote = Remote(), (_, composer) = try await box(on: remote)
-        await remote.update()
-        await remote.setDraft("From the Mac")
-        composer.draft = "From the phone"
-        let syncing = Task { await composer.synchronize() }
-        defer { syncing.cancel() }
-        try await eventually { composer.conflict != nil }
-        // Its read is held for ten seconds by then.
-        try await Task.sleep(for: .milliseconds(50))
-        let started = ContinuousClock.now
-        composer.resolveConflict(keepingThis: true)
-        try await eventually { await remote.sharedDraft == "From the phone" }
-        #expect(ContinuousClock.now - started < .seconds(2))
     }
 
     @Test func aMessageWhoseAnswerIsLostIsTypedOnce() async throws {
@@ -575,22 +528,18 @@ import Testing
     }
 }
 
-@MainActor @Test func editsDuringASyncCannotSilentlyReplaceNewMacText() {
+@MainActor @Test func whatIsWrittenHereGoesOverWhatWasTold() {
     let sync = DraftSync()
-    sync.select("run")
-    let first = sync.merge(sent: "", current: "", remote: "start")
-    #expect(first)
-    let race = sync.merge(sent: "start", current: "typing", remote: "Mac changed")
-    #expect(!race)
-    #expect(sync.lastSynced == "start")
-    let ack = sync.merge(sent: "typing", current: "typing more", remote: "typing")
-    #expect(ack)
-    sync.select("run")
-    #expect(sync.lastSynced == "typing")
-    let collision = sync.merge(sent: "typing more", current: "typing more", remote: "concurrent")
-    #expect(!collision)
-    sync.select("new run")
-    #expect(sync.lastSynced.isEmpty)
+    #expect(sync.hear(.init(text: "start", n: 1)) && sync.take(over: "") == "start" && sync.synced == "start")
+    #expect(!sync.hear(.init(text: "start", n: 1)) && sync.take(over: "start") == nil)
+    sync.hear(.init(text: "Mac changed", n: 2))
+    #expect(sync.take(over: "typing") == nil && sync.synced == "Mac changed", "and is written next")
+    #expect(sync.apart == false)
+    // Written there with its answer lost, and sent from the Mac since: it does not come back.
+    sync.hear(.init(text: "", n: 3, gone: "typing"))
+    #expect(sync.take(over: "typing") == "" && sync.synced.isEmpty)
+    sync.hear(.init(text: "", n: 4, gone: "another"))
+    #expect(sync.take(over: "typing") == nil)
 }
 
 @Test func correctedSpeechKeepsTheContinuationAcrossChangedBoundaries() {
@@ -612,7 +561,6 @@ import Testing
 @MainActor @Test func chatSendWaitsForAnEditAlreadyOnTheWire() async throws {
     let target = InputTarget(task: "task", run: "live", mode: .chat)
     let sync = DraftSync()
-    sync.select(target.run)
     let gate = AsyncStream<Void>.makeStream()
     var started = false
     var shared = ""
@@ -624,27 +572,14 @@ import Testing
         if let text = request.replacement, request.previous == shared { shared = text }
         return shared
     }
-    let edit = Task {
-        try await sync.exchange(.init(target: target, previous: "", replacement: "part"), using: input)
-    }
+    let edit = Task { try await sync.write("part", target: target, using: input) }
     while !started { await Task.yield() }
     edit.cancel()
-    let flush = Task { try await sync.flushChat("part two", target: target, using: input) }
+    let flush = Task {
+        await sync.settle()
+        try await sync.write("part two", target: target, using: input)
+    }
     gate.continuation.finish()
     try await flush.value
-    #expect(shared == "part two" && sync.lastSynced == shared)
-}
-
-@MainActor @Test func dictatedSendRequiresTheUnderlyingSharedDraftToStillMatch() async throws {
-    let target = InputTarget(task: "task", run: "run", mode: .chat)
-    let sync = DraftSync()
-    sync.select(target.run)
-    sync.lastSynced = "old draft"
-    for value in ["", "Mac edit", "old draft"] {
-        let conflict = try await sync.checkBeforeSending("old draft", target: target) { request in
-            #expect(request.recording == nil && request.replacement == nil && request.previous == nil)
-            return value
-        }
-        #expect(conflict == (value == "old draft" ? nil : value))
-    }
+    #expect(shared == "part two" && sync.synced == shared)
 }

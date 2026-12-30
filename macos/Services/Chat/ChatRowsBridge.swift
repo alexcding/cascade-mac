@@ -23,6 +23,8 @@ struct ChatPart: Equatable, Sendable {
     static let first = ChatPart(last: 2, lines: 100)
     /// The next read of one that has the part from `from` on: more of it once the reader nears its top.
     static func next(from: String?, older: Bool) -> ChatPart { from == nil ? first : ChatPart(last: older ? 10 : 0, from: from) }
+    /// It has more than the reader has: what is before the first message there.
+    var older: Bool { from != nil && last > 0 }
     /// As a read's query has it.
     var query: [String: String] {
         var query = ["last": String(last)]
@@ -32,10 +34,10 @@ struct ChatPart: Equatable, Sendable {
     }
 }
 
-/// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the
-/// main thread. It keeps the last few, with what the reader opened in each, so going back to one shows it at once.
-actor ChatRows {
-    static let shared = ChatRows()
+/// Bridges thread snapshots to Rust (`crates/cascade-chat-view/src/output.rs`), which builds rows off the main thread.
+/// Cached threads keep their expanded steps when the reader switches chats.
+actor ChatRowsBridge {
+    static let shared = ChatRowsBridge()
 
     /// Rows for the view, which takes them once.
     final class Rows: @unchecked Sendable {
@@ -100,6 +102,27 @@ actor ChatRows {
         return rows(of: thread)
     }
 
+    /// The steps that were opened and are not here, each told once: what is in them is asked for (`ChatSteps`).
+    func wants(_ id: String) -> [String] {
+        guard let thread = threads.last(where: { $0.id == id })?.thread else { return [] }
+        var steps: [String] = []
+        while let step = thread.library.wants(thread.pointer) { steps.append(step) }
+        return steps
+    }
+    /// The rows once one of them says that it is on its way; nil when nothing changed, as when it is here or was closed.
+    func late(_ step: String, of id: String) -> Rows? {
+        guard let thread = threads.last(where: { $0.id == id })?.thread else { return nil }
+        var step = step
+        return step.withUTF8 { thread.library.late(thread.pointer, $0.baseAddress, $0.count) } ? rows(of: thread) : nil
+    }
+    /// And once what is in it came, or did not (nil).
+    func told(_ inside: String?, in step: String, of id: String) -> Rows? {
+        guard let thread = threads.last(where: { $0.id == id })?.thread else { return nil }
+        var step = step, inside = inside ?? ""
+        let changed = step.withUTF8 { step in inside.withUTF8 { thread.library.told(thread.pointer, step.baseAddress, step.count, $0.baseAddress, $0.count) } }
+        return changed ? rows(of: thread) : nil
+    }
+
     /// A chat that is gone.
     func forget(_ id: String) { threads.removeAll { $0.id == id } }
 
@@ -120,6 +143,35 @@ actor ChatRows {
     }
 }
 
+/// What is in the steps a reader opens, asked for as they are opened. It is in the rows alone, for as long as a step is open: never in a
+/// file, and never told to another screen.
+@MainActor struct ChatSteps {
+    /// `{status, data}` of the call of that id, as JSON.
+    let read: @MainActor (_ step: String) async throws -> String
+    /// Most are here sooner than anyone would read that they are on their way.
+    static let late = Duration.milliseconds(200)
+
+    /// Asks for what is open in `chat` and not here. `change` is given what makes the new rows, for its host to show in their turn.
+    func ask(for chat: String, change: @escaping @MainActor (@escaping @Sendable () async -> ChatRowsBridge.Rows?) -> Void) async {
+        for step in await ChatRowsBridge.shared.wants(chat) {
+            let waits = Task {
+                try await Task.sleep(for: Self.late)
+                change { await ChatRowsBridge.shared.late(step, of: chat) }
+            }
+            Task {
+                let inside = try? await read(step)
+                waits.cancel()
+                change {
+                    let rows = await ChatRowsBridge.shared.told(inside, in: step, of: chat)
+                    // One that ended while it was read is asked for once more.
+                    if rows != nil, inside != nil { Task { await ask(for: chat, change: change) } }
+                    return rows
+                }
+            }
+        }
+    }
+}
+
 /// The chat view's library (the iPhone app's is a framework), loaded when a chat is first shown or, on the Mac, behind the launch, and those of its functions that any
 /// thread may call (`crates/cascade-chat-view/src/thread.rs`).
 final class ChatLibrary: @unchecked Sendable {
@@ -134,6 +186,9 @@ final class ChatLibrary: @unchecked Sendable {
     let read: @convention(c) (Pointer, Bytes?, Int) -> Bool
     let sending: @convention(c) (Pointer, Bytes?, Int) -> Void
     let toggle: @convention(c) (Pointer, Bytes?, Int) -> Void
+    private let nextWanted: @convention(c) (Pointer, UnsafeMutablePointer<UInt8>?, Int) -> Int
+    let late: @convention(c) (Pointer, Bytes?, Int) -> Bool
+    let told: @convention(c) (Pointer, Bytes?, Int, Bytes?, Int) -> Bool
     let items: @convention(c) (Pointer, @convention(c) (Double, UnsafeMutablePointer<UInt8>?, Int) -> Int) -> Pointer?
     let freeItems: Free
 
@@ -144,11 +199,21 @@ final class ChatLibrary: @unchecked Sendable {
               let read: @convention(c) (Pointer, Bytes?, Int) -> Bool = function("thread_read"),
               let sending: @convention(c) (Pointer, Bytes?, Int) -> Void = function("thread_sending"),
               let toggle: @convention(c) (Pointer, Bytes?, Int) -> Void = function("thread_toggle"),
+              let wants: @convention(c) (Pointer, UnsafeMutablePointer<UInt8>?, Int) -> Int = function("thread_wants"),
+              let late: @convention(c) (Pointer, Bytes?, Int) -> Bool = function("thread_late"),
+              let told: @convention(c) (Pointer, Bytes?, Int, Bytes?, Int) -> Bool = function("thread_told"),
               let items: @convention(c) (Pointer, @convention(c) (Double, UnsafeMutablePointer<UInt8>?, Int) -> Int) -> Pointer? = function("thread_items"),
               let freeItems: Free = function("items_free") else { return nil }
         self.handle = handle
         self.new = new; self.free = free; self.read = read; self.sending = sending; self.toggle = toggle
+        nextWanted = wants; self.late = late; self.told = told
         self.items = items; self.freeItems = freeItems
+    }
+
+    func wants(_ thread: Pointer) -> String? {
+        var room = [UInt8](repeating: 0, count: 512)
+        let count = nextWanted(thread, &room, room.count)
+        return count > 0 ? String(decoding: room[..<count], as: UTF8.self) : nil
     }
 
     #if os(iOS)

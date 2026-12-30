@@ -5,14 +5,17 @@
 //! A turn is one bubble: a person's prompt, or everything the agent did until the next prompt —
 //! its text, its thinking, and each tool call with that call's output attached.
 
-use super::Agent;
+mod follow;
+pub(crate) mod page;
+
+use super::{Agent, Part};
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -23,10 +26,8 @@ const MAX_TURNS: usize = 200;
 const WINDOW: u64 = 4 * 1024 * 1024;
 /// How far the start of that end moves at a time, so that not every read moves it.
 const STEP: u64 = 1024 * 1024;
-/// How much of the older part is read at once.
+/// The most of the older part a first read goes through.
 const PIECE: u64 = 8 * 1024 * 1024;
-/// How many conversations' older parts are kept.
-const KEPT: usize = 8;
 /// Tool output and file contents are shown collapsed; this bounds what one poll carries.
 const MAX_OUTPUT: usize = 6_000;
 const MAX_FILE_TEXT: usize = 20_000;
@@ -83,6 +84,7 @@ pub fn read(home: &Path, agent: Agent, worktree: &str, since: Option<&str>, conv
 /// when its result came (`endedAt`). It is the whole conversation, its older part without tools and
 /// thinking (`Earlier`). A first read (`since` is None) that would wait for that part tells only
 /// the end, marked `partial`, with a revision of its own: the next read has it all.
+#[cfg(test)]
 pub fn read_with(
     home: &Path,
     agent: Agent,
@@ -91,14 +93,14 @@ pub fn read_with(
     conversation: Option<&str>,
     detailed: bool,
 ) -> Value {
-    read_part(home, agent, worktree, since, conversation, detailed, None)
+    read_part(home, agent, worktree, since, conversation, detailed, None, false)
 }
 
-/// Whether the turns in a conversation's end are all a reader asked for.
-pub type Enough<'a> = &'a dyn Fn(&[Value]) -> bool;
+/// The part of the turns a reader asked for, given them and whether they are the whole conversation.
+pub type Pick<'a> = &'a dyn Fn(&[Value], bool) -> Option<Part>;
 
-/// [`read_with`], for one who may be told the end alone (`partial`), and what is before it only once they ask
-/// for more than is `enough`.
+/// [`read_with`], for one who shows a part of it: `turns` are that part's alone, and `part` says where it starts and
+/// whether there is more before it. One who says where theirs starts (`from`) is told the end (`partial`) for as long as it has all of it.
 pub fn read_part(
     home: &Path,
     agent: Agent,
@@ -106,12 +108,13 @@ pub fn read_part(
     since: Option<&str>,
     conversation: Option<&str>,
     detailed: bool,
-    enough: Option<Enough>,
+    pick: Option<Pick>,
+    from: bool,
 ) -> Value {
     let Some(path) = locate(home, agent, worktree, conversation) else {
         return json!({"revision": "", "turns": []});
     };
-    read_path(&path, agent, worktree, since, detailed, enough)
+    read_path(&path, agent, worktree, since, detailed, pick, from)
 }
 
 /// The worktree's transcript, as the chat view finds it.
@@ -146,7 +149,9 @@ pub fn one_line(text: &str) -> String {
 pub fn latest(path: &Path, agent: Agent, worktree: &str) -> Option<(String, Value)> {
     let size = fs::metadata(path).ok()?.len();
     for window in [WINDOW / 16, WINDOW] {
-        let turns = turns_of(agent, worktree, &super::tail_window(path, window)?);
+        let mut builder = Builder::new(worktree);
+        builder.file(agent, path, size.saturating_sub(window))?;
+        let turns = builder.turns;
         let said = turns.iter().rev().find_map(|turn| {
             let text = turn["blocks"].as_array()?.iter().rev().find(|block| block["type"] == "text")?["text"].as_str()?;
             let at = if turn["ended"].is_null() { &turn["timestamp"] } else { &turn["ended"] };
@@ -175,12 +180,11 @@ pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
 /// [`read_with`] of the transcript at `path`.
 #[cfg(test)]
 pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool) -> Value {
-    read_path(path, agent, worktree, since, detailed, None)
+    read_path(path, agent, worktree, since, detailed, None, false)
 }
 
-fn read_path(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool, enough: Option<Enough>) -> Value {
-    let path = path.to_path_buf();
-    let revision = fs::metadata(&path)
+fn read_path(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool, pick: Option<Pick>, from: bool) -> Value {
+    let revision = fs::metadata(path)
         .ok()
         .map(|meta| {
             let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
@@ -190,31 +194,18 @@ fn read_path(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, det
     if since == Some(revision.as_str()) && !revision.is_empty() {
         return json!({"revision": revision});
     }
-    let long = || fs::metadata(&path).is_ok_and(|meta| meta.len() > WINDOW);
-    let end = enough.filter(|_| long()).and_then(|enough| end_of(&path, agent, worktree, true).filter(|end| enough(&end.turns)));
-    let read = if let Some(end) = end { Some((end, true)) } else if detailed { Earlier::with_end(&path, agent, worktree, since.is_none()) } else { end_of(&path, agent, worktree, false).map(|end| (end, false)) };
-    let Some((mut builder, partial)) = read else {
+    let ask = follow::Ask { detailed, first: since.is_none(), pick, from };
+    let Some(told) = follow::read(path, agent, worktree, &ask) else {
         return json!({"revision": revision, "turns": []});
     };
-    let mut turns = std::mem::take(&mut builder.turns);
-    if !detailed {
-        turns.drain(..turns.len().saturating_sub(MAX_TURNS));
+    let revision = if told.partial { format!("end-{revision}") } else { revision };
+    let activity = activity(&told.turns);
+    let mut answer = json!({"revision": revision, "partial": told.partial, "atPrompt": told.at_prompt, "asking": told.asking, "activity": activity});
+    answer["turns"] = Value::Array(told.turns);
+    if let Some(part) = told.part {
+        answer["part"] = json!({"from": part.from, "earlier": part.earlier});
     }
-    let revision = if partial { format!("end-{revision}") } else { revision };
-    let activity = activity(&turns);
-    json!({"revision": revision, "partial": partial, "turns": turns, "atPrompt": builder.at_prompt, "asking": builder.question.is_some(), "activity": activity})
-}
-
-/// The turns in the end of the transcript at `path`, and for a fork in what it was given before it.
-fn end_of(path: &Path, agent: Agent, worktree: &str, detailed: bool) -> Option<Builder> {
-    let mut text = super::tail_window(path, WINDOW)?;
-    let left = WINDOW.saturating_sub(text.len() as u64);
-    if left > 0 {
-        text.insert_str(0, &agent.inherited_transcript(path, left));
-    }
-    let mut builder = Builder { detailed, ..Builder::new(worktree) };
-    builder.lines(agent, &text);
-    Some(builder)
+    answer
 }
 
 /// A conversation up to the end that is read each time: what was said, without its tools and
@@ -222,57 +213,15 @@ fn end_of(path: &Path, agent: Agent, worktree: &str, detailed: bool) -> Option<B
 #[derive(Clone)]
 struct Earlier {
     builder: Builder,
-    /// Where in the file it ends, at a line's start.
-    read: u64,
+    /// Where in the file it ends.
+    read: follow::Mark,
+    /// What a fork was given is in it.
+    given: bool,
 }
 
 impl Earlier {
     fn new(worktree: &str) -> Self {
-        Self { builder: Builder { detailed: true, ..Builder::new(worktree) }, read: 0 }
-    }
-
-    /// The turns of the transcript at `path`. A `first` read that would have to go through more than
-    /// `PIECE` for them is answered with its end alone, and true.
-    fn with_end(path: &Path, agent: Agent, worktree: &str, first: bool) -> Option<(Builder, bool)> {
-        type Key = (PathBuf, Agent, String);
-        static KEPT_PARTS: Mutex<Vec<(Key, Arc<Mutex<Earlier>>)>> = Mutex::new(Vec::new());
-        let key = (path.to_path_buf(), agent, worktree.to_owned());
-        // The one lock is held for the lookup alone: another conversation is not kept waiting by a long read.
-        let earlier = {
-            let mut kept = KEPT_PARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let found = kept.iter().position(|(known, _)| *known == key).map(|at| kept.remove(at));
-            let entry = found.unwrap_or_else(|| {
-                (key, Arc::new(Mutex::new(Earlier::new(worktree))))
-            });
-            let earlier = entry.1.clone();
-            kept.insert(0, entry);
-            kept.truncate(KEPT);
-            earlier
-        };
-        let size = fs::metadata(path).ok()?.len();
-        let until = size.saturating_sub(WINDOW) / STEP * STEP;
-        // Not waited for while another read goes through it.
-        let ready = earlier.try_lock().is_ok_and(|earlier| until <= earlier.read + PIECE);
-        if first && !ready {
-            return Some((end_of(path, agent, worktree, true)?, true));
-        }
-        let mut earlier = earlier.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if size < earlier.read {
-            *earlier = Earlier::new(worktree);
-        }
-        if earlier.read == 0 && earlier.builder.turns.is_empty() {
-            let given = agent.inherited_transcript(path, HANDOFF_WINDOW);
-            let start = given.len().saturating_sub(WINDOW as usize);
-            let start = given.as_bytes()[start..].iter().position(|byte| *byte == b'\n').filter(|_| start > 0).map_or(0, |line| start + line + 1);
-            earlier.said(agent, &given[..start]);
-            earlier.builder.lines(agent, &given[start..]);
-        }
-        earlier.advance(path, agent, until)?;
-        let end = super::read_from(path, earlier.read, u64::MAX)?;
-        let mut builder = earlier.builder.clone();
-        drop(earlier);
-        builder.lines(agent, &String::from_utf8_lossy(&end));
-        Some((builder, false))
+        Self { builder: Builder { detailed: true, ..Builder::new(worktree) }, read: follow::Mark::default(), given: false }
     }
 
     fn said(&mut self, agent: Agent, lines: &str) {
@@ -283,20 +232,26 @@ impl Earlier {
 
     /// Reads on to the last line that ends before `until`.
     fn advance(&mut self, path: &Path, agent: Agent, until: u64) -> Option<()> {
-        let mut piece = PIECE;
-        while self.read < until {
-            let bytes = super::read_from(path, self.read, piece.min(until - self.read))?;
-            match bytes.iter().rposition(|byte| *byte == b'\n') {
-                Some(end) => {
-                    self.said(agent, &String::from_utf8_lossy(&bytes[..=end]));
-                    self.read += end as u64 + 1;
-                    piece = PIECE;
-                }
-                None if self.read + piece >= until => break,
-                // A line longer than that: a picture's.
-                None => piece *= 2,
-            }
+        if !std::mem::replace(&mut self.given, true) {
+            let given = agent.inherited_transcript(path, HANDOFF_WINDOW);
+            let start = given.len().saturating_sub(WINDOW as usize);
+            let start = given.as_bytes()[start..].iter().position(|byte| *byte == b'\n').filter(|_| start > 0).map_or(0, |line| start + line + 1);
+            self.said(agent, &given[..start]);
+            self.builder.lines(agent, &given[start..]);
         }
+        let Self { builder, read, .. } = self;
+        if until <= read.at {
+            return Some(());
+        }
+        builder.said_only = true;
+        let gone = super::lines_in(path, read.at, until, |line, whole| {
+            // One that goes on past `until`, a picture's say, is read once the end has moved over it.
+            if whole {
+                builder.line(agent, line);
+            }
+        });
+        builder.said_only = false;
+        *read = follow::Mark::new(path, gone?);
         Some(())
     }
 }
@@ -317,15 +272,10 @@ pub(crate) const HANDOFF_NOW: &str = "# Now\n";
 /// session that had one) is kept as a turn marked `handoff`: it is all that conversation knows
 /// of what came before it.
 pub(crate) fn turns_since(path: &Path, agent: Agent, worktree: &str, since: Option<&str>) -> Vec<Value> {
-    let Some(mut text) = super::tail_window(path, HANDOFF_WINDOW) else { return Vec::new() };
-    let left = HANDOFF_WINDOW.saturating_sub(text.len() as u64);
-    if left > 0 {
-        text.insert_str(0, &agent.inherited_transcript(path, left));
-    }
     let mut builder = Builder::new(worktree);
     builder.detailed = true;
     builder.handoffs = Some(since.unwrap_or_default().to_owned());
-    builder.lines(agent, &text);
+    builder.end(agent, path, HANDOFF_WINDOW);
     builder.turns
 }
 
@@ -365,24 +315,43 @@ struct Builder {
     apart: bool,
     /// Tools and thinking leave only their place, so what is said keeps its number in its turn.
     said_only: bool,
+    /// How many blocks the line being read has given so far.
+    given: usize,
 }
 
 impl Builder {
     fn new(worktree: &str) -> Self {
-        Self { worktree: worktree.to_owned(), turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None, apart: false, said_only: false }
+        Self { worktree: worktree.to_owned(), turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None, apart: false, said_only: false, given: 0 }
     }
 
     /// Goes on with the turns in transcript lines. A piece that starts mid-line has that fragment
     /// skipped, as any line that does not parse is.
     fn lines(&mut self, agent: Agent, lines: &str) {
-        for line in lines.lines() {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                match agent {
-                    Agent::Claude => self.claude(&value, line_id(line)),
-                    Agent::Codex => self.codex(&value, line_id(line)),
-                }
+        lines.lines().for_each(|line| self.line(agent, line));
+    }
+
+    fn line(&mut self, agent: Agent, line: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            match agent {
+                Agent::Claude => self.claude(&value, line_id(line)),
+                Agent::Codex => self.codex(&value, line_id(line)),
             }
         }
+    }
+
+    /// Goes on with the lines of the transcript at `path` from byte `start` on.
+    fn file(&mut self, agent: Agent, path: &Path, start: u64) -> Option<()> {
+        super::lines_in(path, start, u64::MAX, |line, _| self.line(agent, line)).map(|_| ())
+    }
+
+    /// Goes on with the last `window` bytes of the transcript at `path`, and for a fork, where the file is shorter
+    /// than that, with what it was given before it.
+    fn end(&mut self, agent: Agent, path: &Path, window: u64) -> Option<()> {
+        let size = fs::metadata(path).ok()?.len();
+        if size < window {
+            self.lines(agent, &agent.inherited_transcript(path, window - size));
+        }
+        self.file(agent, path, size.saturating_sub(window))
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
@@ -412,10 +381,18 @@ impl Builder {
         turn["blocks"].as_array_mut().expect("blocks is an array")
     }
 
+    /// A block's own name, from its line and its place in it. It is the same wherever a read of the file starts,
+    /// which its number in its turn is not.
+    fn key(&mut self, id: &str) -> String {
+        self.given += 1;
+        format!("{id}:{}", self.given - 1)
+    }
+
     fn push_text(&mut self, id: &str, timestamp: &Value, model: &Value, kind: &str, text: &str) {
         if text.trim().is_empty() {
             return;
         }
+        let key = self.key(id);
         if self.said_only && kind != "text" {
             self.assistant(id, timestamp, model).push(json!({"type": "omitted"}));
             return;
@@ -423,17 +400,20 @@ impl Builder {
         let mut block = json!({"type": kind, "text": text.trim()});
         if self.detailed {
             block["at"] = timestamp.clone();
+            block["key"] = json!(key);
         }
         self.assistant(id, timestamp, model).push(block);
     }
 
     fn push_tool(&mut self, id: &str, timestamp: &Value, mut tool: Map<String, Value>) {
+        let key = self.key(id);
         if self.said_only {
             self.assistant(id, timestamp, &Value::Null).push(json!({"type": "omitted"}));
             return;
         }
         if self.detailed {
             tool.insert("at".into(), timestamp.clone());
+            tool.insert("key".into(), json!(key));
         } else {
             tool.remove("input");
         }
@@ -470,6 +450,7 @@ impl Builder {
     }
 
     fn claude(&mut self, value: &Value, fallback: String) {
+        self.given = 0;
         // A compaction's summary is written as a prompt, but nobody typed it.
         if value["isSidechain"] == true || value["isMeta"] == true || value["isCompactSummary"] == true {
             return;
@@ -628,6 +609,7 @@ impl Builder {
     }
 
     fn codex(&mut self, value: &Value, fallback: String) {
+        self.given = 0;
         // A session starts, and each turn ends or is aborted, at the prompt; a turn's start leaves it.
         match (value["type"].as_str(), value["payload"]["type"].as_str()) {
             (Some("session_meta"), _) | (Some("event_msg"), Some("task_complete" | "turn_aborted")) => {
@@ -807,6 +789,22 @@ mod tests {
                 format!("{} [{}]", turn["role"].as_str().unwrap(), blocks.join(", "))
             })
             .collect()
+    }
+
+    #[test]
+    fn both_agents_keep_image_markdown_for_the_chat_renderer() {
+        let reply = "Usage\n\n![Account usage](macos/.build/usage%20preview.png)";
+        let mut claude = Builder::new("/w");
+        claude.claude(&json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"text","text":reply}
+        ]}}), "a".into());
+        let mut codex = Builder::new("/w");
+        codex.codex(&json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[
+            {"type":"output_text","text":reply}
+        ]}}), "b".into());
+        for builder in [claude, codex] {
+            assert_eq!(builder.turns[0]["blocks"][0]["text"], reply);
+        }
     }
 
     #[test]

@@ -3,7 +3,6 @@
 
 use super::*;
 use cascade_chat::contracts::orchestration::ProviderUserInputAnswer;
-use cascade_chat::provider::claude_driver::ClaudeDriver;
 
 const TURNS: &str = include_str!("../fixtures/claude-acp-turns.jsonl");
 
@@ -17,7 +16,7 @@ fn case(name: &str) -> Vec<Value> {
 fn start(input: ProviderSessionStartInput) -> Chat {
     let spawner = ScriptedSpawner::new();
     let (sink, events) = mpsc::channel(4096);
-    let driver = ClaudeDriver::new(std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
+    let driver = ChatDriver::new(AcpAgent::Claude, std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
     Chat { handle: driver.start_session(input, sink, Arc::new(spawner.clone())), events, spawner }
 }
 
@@ -513,7 +512,7 @@ async fn a_recorded_subagent_has_a_thread_of_its_own() {
     let spawner = ScriptedSpawner::new();
     let config = ChatEngineConfig {
         spawner: Arc::new(spawner.clone()),
-        over_acp: OverAcp { claude: Arc::new(AtomicBool::new(true)), ..OverAcp::default() },
+        external_acp: ExternalAcp { claude: Arc::new(AtomicBool::new(true)), ..ExternalAcp::default() },
         ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();
@@ -587,8 +586,8 @@ async fn live_claude_through_both_drivers() {
     }
     let napping = || std::process::Command::new("pgrep").args(["-qf", "^sleep 612$"]).status().unwrap().success();
     assert!(!napping(), "one is there from an earlier run");
-    let over_acp = OverAcp::default();
-    let config = ChatEngineConfig { spawner: Arc::new(ProcessSpawner), over_acp: over_acp.clone(), ..ChatEngineConfig::new(data, Arc::new(|_| {})) };
+    let external_acp = ExternalAcp::default();
+    let config = ChatEngineConfig { spawner: Arc::new(ProcessSpawner), external_acp: external_acp.clone(), ..ChatEngineConfig::new(data, Arc::new(|_| {})) };
     let engine = ChatEngine::start(config).await.unwrap();
     let mut made = serde_json::to_value(create(&workspace)).unwrap();
     made["modelSelection"] = json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" });
@@ -642,13 +641,13 @@ async fn live_claude_through_both_drivers() {
     send(1, "hello", false).await.unwrap();
     ended(1, "completed").await;
     said("today's driver: a first turn");
-    over_acp.claude.store(true, Ordering::Relaxed);
+    external_acp.claude.store(true, Ordering::Relaxed);
     stop(1).await.unwrap();
     send(2, "please RUN it", false).await.unwrap();
     allow(asked("approval.requested", 0).await).await.unwrap();
     ended(2, "completed").await;
     assert!(workspace.join("made.txt").exists());
-    assert_eq!(engine.over_acp(ThreadId::new(THREAD)).await.unwrap(), Some(true));
+    assert_eq!(engine.external_acp(ThreadId::new(THREAD)).await.unwrap(), Some(true));
     said("over ACP on the same conversation: the command ran");
 
     send(3, "now NAP", false).await.unwrap();
@@ -702,11 +701,11 @@ async fn live_claude_through_both_drivers() {
     until("its turn stopped", Box::new(|thread| thread["session"]["activeTurnId"].is_null() && thread["latestTurn"]["state"] == "interrupted")).await;
     said("a turn Claude began by itself, and Stop in it");
 
-    over_acp.claude.store(false, Ordering::Relaxed);
+    external_acp.claude.store(false, Ordering::Relaxed);
     stop(2).await.unwrap();
     send(9, "hello again", false).await.unwrap();
     let thread = ended(9, "completed").await;
-    assert_eq!(engine.over_acp(ThreadId::new(THREAD)).await.unwrap(), Some(false));
+    assert_eq!(engine.external_acp(ThreadId::new(THREAD)).await.unwrap(), Some(false));
     said("today's driver again, on what ACP left");
     let failures: Vec<&Value> = thread["activities"].as_array().unwrap().iter().filter(|row| row["tone"] == "error").collect();
     assert!(failures.is_empty(), "{failures:#?}");

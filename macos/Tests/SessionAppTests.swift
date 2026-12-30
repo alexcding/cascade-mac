@@ -135,6 +135,7 @@ private actor SessionBackend: BackendTransport {
 /// `conversation-<id>` in a stub agent.
 @MainActor private final class SessionHarness {
     let fixture: DaemonFixture
+    let defaults = TestDefaults.store("session-app")
     let runtime: SessionRuntime
     let model: AppViewModel
     private let ids: [String]
@@ -149,7 +150,7 @@ private actor SessionBackend: BackendTransport {
         self.ids = ids
         runtime = SessionRuntime(worktree: fixture.directory.path, ids: ids, unreserved: unreserved, missing: missingOnDisk)
         model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }), backendRuntime: runtime,
-            shellFactory: NativeShellFeatureFactory(preferences: TestDefaults.store("session-app"), fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
+            shellFactory: NativeShellFeatureFactory(preferences: defaults, fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
             welcomeStore: TransientWelcomeStore(shown: true),
             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     }
@@ -207,6 +208,28 @@ private actor SessionBackend: BackendTransport {
         control.close()
         if let daemon { kill(daemon, SIGTERM) }
         fixture.remove()
+    }
+}
+
+@MainActor struct ScheduledAccountTests {
+    @Test(.timeLimit(.minutes(1))) func scheduledPromptRefusesAnAlreadyRunningManagedAgent() async throws {
+        let app = try SessionHarness(sessions: ["scheduled"])
+        defer { app.tearDown() }
+        let bin = app.fixture.directory.appendingPathComponent("bin")
+        try FileManager.default.copyItem(at: bin.appendingPathComponent("claude"), to: bin.appendingPathComponent("cswap"))
+        AccountProvider.claude.store(.saved("work"), in: app.defaults)
+        try await app.start()
+        try await app.openAll()
+        let terminal = try #require(app.terminal("scheduled"))
+        #expect(terminal.launchedAccount == .saved("work"))
+        #expect(app.launches().first?.contains("run work --") == true)
+        AccountProvider.claude.store(.standard, in: app.defaults)
+        app.model.automationLaunch(.init(taskID: "scheduled", prompt: "scheduled prompt", fresh: false,
+                                         automation: "Daily", automationID: "daily", key: "run"))
+        let reason = String(localized: "Scheduled runs require an agent using the default login.")
+        try await sessionEventually { app.model.error?.contains(reason) == true }
+        #expect(app.launches().count == 1)
+        try await app.finish()
     }
 }
 
@@ -714,6 +737,34 @@ private actor SessionBackend: BackendTransport {
     try await app.finish()
 }
 
+/// A pane's shell that outlived the app, a crash's, is its tab's again: shown, told of to paired devices, and there to be closed.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPaneShellThatOutlivedTheAppIsItsTabsAgain() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    let key = AppViewModel.shellKey(.terminal, contextID: "task:a")
+    let before = TerminalSession(pairKey: key, cwd: app.fixture.directory.path, paired: true, configuration: app.fixture.config, shellPath: app.fixture.shell)
+    let window = mountOffscreen(before)
+    defer { window.close() }
+    await before.start()
+    try await sessionEventually { before.termID != nil }
+    before.disconnect()
+    let host = PtydHost(configuration: app.fixture.config)
+    let shell = try #require(try await host.pairedShells()[key])
+    try await app.start()
+    let context = app.model.viewer.restore(id: "task:a", url: "", title: "a")
+    context.openTool(.terminal)
+    try await sessionEventually { !context.isBlank(.tool(.terminal)) }
+    #expect(BrowserViewport.shared(context).map(\.id) == [WorkspaceToolTab.terminal.id])
+    await context.workspaceViewModel?.prepareShell(.terminal)
+    #expect(app.model.workspaceShell(.terminal, in: context) != nil)
+    #expect(try await host.pairedShells()[key] == shell, "the same one")
+    context.closeByHand(.tool(.terminal))
+    #expect(context.isBlank(.tool(.terminal)))
+    for _ in 0..<200 where try await host.pairedShells()[key] != nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(try await host.pairedShells()[key] == nil, "ended with its tab")
+    try await app.finish()
+}
+
 /// A link a background session's CLI opens goes in that session's own panel, and the person stays in
 /// the session they are working in. A link they click still shows the session it is in.
 @MainActor @Test(.timeLimit(.minutes(1))) func aLinkABackgroundSessionOpensDoesNotSwitchToIt() async throws {
@@ -757,4 +808,78 @@ private actor SessionBackend: BackendTransport {
     for screen in ["❯", "────────────\n❯ host draft\n────────────", "esc to interrupt\n────────────\n❯\n────────────"] {
         #expect(!RemoteAgentPrompt.canLeave(driver: ClaudeDriver(), screen: screen))
     }
+}
+
+/// A paired Mac works a session's panel here with nothing of it on this Mac's screen: a terminal opened, typed in and
+/// closed, and a page opened by what was typed for an address.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPairedMacOpensTypesInAndClosesASessionsTabs() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    let model = app.model, session = try #require(model.sessions.first { $0.id == "a" })
+    #expect(model.tabKinds(for: session) == ["changes", "page", "terminal"], "no simulator for what is no Xcode project")
+    func change(_ op: String, _ args: JSONValue) async throws -> JSONValue? { try await model.changeRemoteTab(op, task: "a", args: args) }
+    func open(_ args: JSONValue) async throws -> RemoteBrowserFrame.Tab { try #require(try await change("open-tab", args)).decode(RemoteBrowserFrame.Tab.self) }
+
+    let tab = try await open(["kind": "terminal"])
+    let context = try #require(model.viewer.contexts["task:a"])
+    #expect(tab.kind == "terminal" && context.activeID == tab.id)
+    let tool = try #require(WorkspaceToolTab(id: tab.id)), shell = try #require(model.workspaceShell(tool, in: context))
+    var request = RemoteBrowserRequest(task: "a", tab: tab.id, width: 640, height: 400), frame = try await BrowserViewport.frame(in: context, viewer: "mac", request: request)
+    func look(_ typed: [RemoteStroke]? = nil) async throws {
+        request.cursor = frame.cursor
+        request.input = typed.map { .init(x: 0.5, y: 0.5, typed: $0) }
+        frame = try await BrowserViewport.frame(in: context, viewer: "mac", request: request)
+    }
+    // It starts because it is looked at, and says when it can be typed in.
+    try await sessionEventually { if frame.types != true { try await look() }; return frame.types == true }
+    #expect(!frame.acceptsInput && frame.page == nil, "typed in, and not clicked")
+    let made = app.fixture.directory.appendingPathComponent("typed")
+    // The wrong word is taken back by ⌘⌫ there, as here.
+    try await look([.words("wrong"), .key(.delete, [.command]), .words("printf 'né%s' 1x > '\(made.path)'"), .key(.left), .key(.right), .key(.enter)])
+    try await sessionEventually { (try? String(contentsOf: made, encoding: .utf8)) == "né1x" }
+    // Control-C ends what runs: the line after it is run.
+    let after = app.fixture.directory.appendingPathComponent("after")
+    try await look([.words("sleep 50"), .key(.enter)])
+    try await Task.sleep(for: .milliseconds(300))
+    try await look([.letter("c", [.control]), .words("touch '\(after.path)'"), .key(.enter)])
+    try await sessionEventually { FileManager.default.fileExists(atPath: after.path) }
+
+    _ = try await change("close-tab", ["tab": .string(tab.id)])
+    // The empty tab is left here, which that Mac is told nothing of, and the next one asked for is opened in it.
+    #expect(context.tabs.map(\.id) == [tab.id] && context.isBlank(.tool(tool)) && context.remotePanel == nil && model.workspaceShell(tool, in: context) == nil)
+    #expect(BrowserViewport.shared(context).isEmpty)
+    let again = try await open(["kind": "terminal"]), other = try #require(model.workspaceShell(tool, in: context))
+    #expect(again.id == tab.id && other !== shell && context.tabs.count == 1)
+    _ = try await change("close-tab", ["tab": .string(tab.id)])
+    #expect(try await change("close-tab", ["tab": .string(tab.id)]) == nil, "closed already is what was asked for")
+
+    // As this Mac's own field reads it.
+    let page = try await open(["kind": "page", "address": "localhost:1"])
+    #expect(page.kind == "page" && context.tabs.map(\.id) == [tab.id, page.id])
+    #expect(context.activePage?.url == "http://localhost:1")
+    #expect(try AppViewModel.remoteAddress("two words").host == "www.google.com")
+    for refused: JSONValue in [["kind": "page", "address": "file:///etc/passwd"], ["kind": "page"], ["kind": "chat"], ["kind": "files"], [:]] {
+        await #expect(throws: BackendError.self) { _ = try await change("open-tab", refused) }
+    }
+    #expect(context.tabs.map(\.id) == [tab.id, page.id])
+    await #expect(throws: BackendError.self) { _ = try await model.changeRemoteTab("open-tab", task: "gone", args: ["kind": "terminal"]) }
+}
+
+/// A session a paired Mac started, or one open here, takes the size that Mac has room for, until it is opened here.
+@MainActor @Test(.timeLimit(.minutes(1))) func aSessionIsAsLargeAsThePairedMacUsingItUntilItIsOpenedHere() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    func fit(_ cols: Double, _ rows: Double) async throws { _ = try await app.model.performRemoteCommand(op: "fit-terminal", task: "a", project: nil, args: ["cols": .number(cols), "rows": .number(rows)]) }
+    await #expect(throws: BackendError.self, "not running") { try await fit(150, 60) }
+    try await app.model.startUnseen("a")
+    let terminal = try #require(app.terminal("a")), first = try #require(terminal.sharedGrid)
+    try await fit(150, 60)
+    try await sessionEventually { terminal.sharedGrid == PtyGrid(cols: 150, rows: 60) }
+    for (cols, rows) in [(5.0, 60.0), (150, 2), (9000, 60), (99.5, 60), (-3, 60)] { await #expect(throws: BackendError.self) { try await fit(cols, rows) } }
+    #expect(first != PtyGrid(cols: 150, rows: 60) && terminal.surface.fitted?.cols == 150)
+    try await app.open("a")
+    try await sessionEventually { terminal.sharedGrid.map { $0.cols != 150 && $0.rows != 60 } == true }
+    #expect(terminal.surface.fitted == nil)
 }

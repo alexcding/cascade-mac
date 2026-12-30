@@ -33,12 +33,6 @@ pub async fn get_config(State(state): State<AppState>) -> ApiResult<Value> {
     // Read-only session count. The settings draft saves only editable keys.
     config["xcode_packages_reused"] = json!(state.warmup.reused_packages().to_string());
     config["xcode_package_result"] = json!(state.warmup.package_result());
-    // Said as it is, so the app has no default of its own for it.
-    for (setting, agent) in crate::chat::OVER_ACP {
-        if config.get(setting).is_none() && crate::chat::over_acp_unasked(agent) {
-            config[setting] = json!("true");
-        }
-    }
     Ok(Json(config))
 }
 
@@ -67,9 +61,9 @@ pub async fn set_config(
     if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
         state.worker_stops.cancel_matching(None);
     }
-    for (setting, agent) in crate::chat::OVER_ACP {
+    for (setting, agent) in crate::chat::EXTERNAL_ACP {
         if let Some(on) = object.get(setting) {
-            state.chat.set_over_acp(agent, on == true || on == "true");
+            state.chat.set_external_acp(agent, on == true || on == "true");
         }
     }
     for key in object.keys() {
@@ -150,6 +144,7 @@ pub async fn delete_task(
         let task = state.db.task(&id).await.ok().flatten();
         crate::handoff::forget(&state, &id).await;
         state.db.delete_task(&id).await?;
+        state.remote.forget_session(&state.db.data_dir, &id).await;
         took.step("record");
         let (worktree, made_sim) = task.map(|task| (task.worktree, task.made_sim)).unwrap_or_default();
         // A pane's chats are the worktree's, so they go once no session works there.
@@ -386,9 +381,13 @@ pub async fn delete_project(
     state.poller.invalidate(&id).await;
     let made: Vec<_> = state.db.tasks().await?.into_iter()
         .filter(|task| task.project_id == id)
-        .map(|task| task.made_sim)
+        .map(|task| (task.id, task.made_sim))
         .collect();
     state.db.delete_project(&id).await?;
+    let (sessions, made): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+    for session in sessions {
+        state.remote.forget_session(&state.db.data_dir, &session).await;
+    }
     crate::chat::delete_project_chats(&state, &id).await;
     discard_simulators(&state, made).await;
     state.publish(crate::Event::Sync { scope: None, project_id: Some(id.to_string()) });

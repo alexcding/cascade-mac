@@ -93,7 +93,7 @@ final class RuneChat {
     }
 
     /// The chat's rows; `fresh` opens it at its end, else what changed is drawn again.
-    func show(_ rows: ChatRows.Rows, fresh: Bool) { if let items = rows.take() { setItems(items, fresh) } }
+    func show(_ rows: ChatRowsBridge.Rows, fresh: Bool) { if let items = rows.take() { setItems(items, fresh) } }
 
     /// Where the selected text is in the view, while some of it is in sight.
     var selectionFrame: CGRect? {

@@ -1,20 +1,28 @@
 import AppKit
 
 /// The tabs of a pane, as Raycast Agents' side panel draws them: capsules sharing one grey track equally, the selected one raised
-/// in Liquid Glass, each icon and title centred with Close at the leading edge under the pointer. A tab opens out from its leading
+/// on a plate of its own, each icon and title centred with Close at the leading edge under the pointer. A tab opens out from its leading
 /// edge and folds back into it as it closes, the others moving with its edge; one dragged along the track takes each place it
 /// passes. Short of room the others go to their icons (`CompactTabLayout`); it never scrolls.
+///
+/// `flat`, as the pane's second row has it: the same tabs in the address bar's own shape, an outlined capsule on the pane's
+/// colour, the selected one on a plain plate while there are others. Where not even the icons fit, it scrolls to the rest.
 final class TabTrack: NSView {
     struct Tab: Equatable {
         enum Sound { case playing, muted }
         let id: String
         let title: String
+        var identifier: String?
         var icon: NSImage?
         var tint: NSColor? = Theme.palette.textTertiary.nsColor
         /// Its page sleeps, and loads again once picked.
         var asleep = false
         var sound: Sound?
         var closable = true
+        /// Its title only says what to type.
+        var hint = false
+        /// How many buttons stand at its trailing end, and how many more come under the pointer. They are drawn over the tab by its owner.
+        var buttons = 0, hoverButtons = 0
     }
 
     var select: (String) -> Void = { _ in }
@@ -24,28 +32,63 @@ final class TabTrack: NSView {
     var move: ((String, String?) -> Void)?
     var tabMenu: (String) -> NSMenu? = { _ in nil }
 
-    private let track = PaintedView(Theme.palette.surfaceHover.nsColor)
-    private let raised = NSGlassEffectView()
+    private let track: PaintedView
+    private let tall: CGFloat
+    private let raised: NSView
+    fileprivate let flat: Bool
+    /// Whether the selected tab holds an address, which needs more room than a name.
+    var addressed = false { didSet { if addressed != oldValue { settle(sliding: nil) } } }
+    /// Told as the tabs are put in their places, each frame of a slide.
+    var placed: () -> Void = {}
+    /// Where the selected tab stands.
+    private(set) var activeFrame: NSRect?
+    var pointsAtActive: Bool { hovered != nil && hovered == active }
     private var slots: [TabSlot] = []
     private var active: String?
     private var scope: AnyHashable?
     private var edits = 0
     private var hovered: String?
+    /// The plate of a flat row's selected tab, and of a grey track's under the pointer.
+    fileprivate static let grey = Theme.palette.border.nsColor.withAlphaComponent(0.5)
     private var iconOnly = false
     private var drag: (id: String, grab: CGFloat, x: CGFloat)?
     private var picked: String?
     private var sliding: (link: CADisplayLink, start: CFTimeInterval, length: CFTimeInterval)?
     private var laidWidth: CGFloat = -1
+    /// What holds the tabs. Where not even the icons fit a flat row it scrolls sideways under the capsule, with no scroll bar, so none is ever
+    /// out of reach.
+    private let shelf = Shelf()
+    /// How far it is scrolled, where from and to while it slides, and how wide its tabs are together.
+    private var offset: CGFloat = 0, glide: (from: CGFloat, to: CGFloat) = (0, 0), extent: CGFloat = 0
+    /// The selected tab is to be brought into view: it was picked, or the tabs or the room changed.
+    private var follows = true
+    /// The selected tab is typed in: it stays in view.
+    var held = false { didSet { if held, !oldValue { follows = true; settle(sliding: nil) } } }
+    private final class Shelf: NSView {
+        override var isFlipped: Bool { true }
+    }
 
-    init() {
+    init(flat: Bool = false) {
+        self.flat = flat
+        tall = flat ? CompactTabMetrics.pillHeight : CompactTabMetrics.trackHeight
+        if flat {
+            track = BarCapsule()
+            let plate = PaintedView(TabTrack.grey)
+            plate.radius = CompactTabMetrics.pillHeight / 2 - CompactTabMetrics.pillInset
+            raised = plate
+        } else {
+            raised = RaisedThumb()
+            track = PaintedView(Theme.palette.surfaceHover.nsColor)
+            track.border = Theme.palette.border.nsColor
+            track.fine = true
+        }
         super.init(frame: .zero)
         wantsLayer = true
-        track.border = Theme.palette.border.nsColor
-        track.fine = true
-        raised.style = .regular
-        raised.cornerRadius = CompactTabMetrics.trackTabHeight / 2
         raised.setAccessibilityElement(false)
-        [track, raised].forEach(addSubview)
+        [track, shelf].forEach(addSubview)
+        shelf.wantsLayer = true
+        shelf.layer?.masksToBounds = flat
+        shelf.addSubview(raised)
         raised.isHidden = true
         track.isHidden = true
     }
@@ -57,6 +100,8 @@ final class TabTrack: NSView {
     func show(_ tabs: [Tab], active: String?, scope: AnyHashable, edits: Int) {
         let edited = scope == self.scope && edits != self.edits && window != nil && slots.contains { !$0.leaving }
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if scope != self.scope { offset = 0 }
+        if scope != self.scope || edits != self.edits || active != self.active { follows = true }
         self.scope = scope
         self.edits = edits
         self.active = active
@@ -83,19 +128,20 @@ final class TabTrack: NSView {
     private func make(_ tab: Tab) -> TabSlot {
         let slot = TabSlot(id: tab.id), id = tab.id
         slot.view.track = self
+        slot.view.flat = flat
         // Weakly: the view holds this, and would never go.
         slot.view.press = { [weak self, weak view = slot.view] in
             if NSEvent.modifierFlags.contains(.option), view?.tab?.closable == true { self?.close(id) } else { self?.select(id) }
         }
         slot.view.close = { [weak self] in self?.close(id) }
         slot.view.toggleSound = { [weak self] in self?.toggleSound(id) }
-        addSubview(slot.view)
-        addSubview(slot.rule)
+        shelf.addSubview(slot.view)
+        shelf.addSubview(slot.rule)
         return slot
     }
 
     /// Where each tab is drawn now, for tests.
-    var places: [(id: String, frame: NSRect)] { slots.filter { !$0.view.isHidden }.map { ($0.id, $0.view.frame) } }
+    var places: [(id: String, frame: NSRect)] { slots.filter { !$0.view.isHidden }.map { ($0.id, $0.view.frame.offsetBy(dx: -offset, dy: 0)) } }
 
     /// Its tabs' views, for tests.
     var cells: [NSView] { slots.map(\.view) }
@@ -108,18 +154,26 @@ final class TabTrack: NSView {
     private func settle(sliding length: CFTimeInterval?) {
         let stay = slots.filter { !$0.leaving }
         let room = max(0, bounds.width - 2 * Self.inset)
-        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: CompactTabMetrics.minTrackTitledTabWidth)
+        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: CompactTabMetrics.minTrackTitledTabWidth,
+                                      minActive: flat && !addressed ? CompactTabMetrics.minTrackTitledTabWidth : CompactTabMetrics.minActiveTabWidth,
+                                      squeezed: flat ? CompactTabMetrics.minTrackTitledTabWidth : nil)
         iconOnly = layout.iconOnly
-        let count = CGFloat(layout.visible.count)
-        let share = count == 0 ? 0 : max(0, (room - Self.gap * (count - 1)) / count)
+        // What the grey track leaves out, a flat row scrolls to.
+        let visible = flat ? stay.map(\.id) : layout.visible, scrolls = visible.count > layout.visible.count
+        let count = CGFloat(visible.count)
+        let even = count == 0 ? 0 : max(0, (room - Self.gap * (count - 1)) / count)
+        // An address keeps what it needs to be typed in, and the others share what is left.
+        let selected = addressed && count > 1 ? max(even, min(CompactTabMetrics.minActiveTabWidth, room)) : even
+        let share = count > 1 ? max(0, (room - selected - Self.gap * (count - 1)) / (count - 1)) : even
         let icon = CompactTabMetrics.iconTabWidth
-        let rest = max(0, room - (count - 1) * (icon + Self.gap))
-        let hasTitled = layout.visible.contains { $0 == active }
+        let rest = scrolls ? min(addressed ? CompactTabMetrics.minActiveTabWidth : CompactTabMetrics.minTrackTitledTabWidth, room)
+            : max(0, room - (count - 1) * (icon + Self.gap))
+        let hasTitled = visible.contains { $0 == active }
         var x = Self.inset
         for slot in slots {
-            let shown = !slot.leaving && layout.visible.contains(slot.id)
+            let shown = !slot.leaving && visible.contains(slot.id)
             slot.view.isHidden = !shown && !slot.leaving
-            let width = !shown ? 0 : !iconOnly ? share : slot.id == active ? rest : hasTitled ? icon : min(share, icon)
+            let width = !shown ? 0 : !iconOnly ? (slot.id == active ? selected : share) : slot.id == active ? rest : hasTitled ? icon : min(share, icon)
             // One just made starts with no width, at the end of the tab before it.
             slot.from = slot.placed ? (slot.x, slot.width) : (0, 0)
             slot.to = (x, width)
@@ -127,6 +181,9 @@ final class TabTrack: NSView {
             if shown { slot.full = width }
             if shown { x += width + Self.gap }
         }
+        extent = x - Self.gap + Self.inset
+        glide = (offset, scrollable(follows ? revealed() : offset))
+        follows = false
         if length != nil {
             var edge = Self.inset
             for slot in slots {
@@ -141,6 +198,49 @@ final class TabTrack: NSView {
         sliding = (link, clock(), length)
         place(0)
         link.add(to: .main, forMode: .common)
+    }
+
+    /// The nearest the row can be scrolled to `x`.
+    private func scrollable(_ x: CGFloat) -> CGFloat { flat ? max(0, min(x, extent - bounds.width)) : 0 }
+    /// Where the selected tab is whole in view, a little of the next one beside it.
+    private func revealed() -> CGFloat {
+        guard let slot = slots.first(where: { $0.id == active && !$0.leaving }) else { return offset }
+        let peek = min(Self.fade, max(0, (bounds.width - slot.to.width) / 2))
+        return min(max(offset, slot.to.x + slot.to.width + peek - bounds.width), slot.to.x - peek)
+    }
+    private static let fade: CGFloat = 20
+
+    override func scrollWheel(with event: NSEvent) {
+        guard flat, extent > bounds.width + 0.5 else { return super.scrollWheel(with: event) }
+        guard !held, drag == nil, sliding == nil else { return }
+        // A wheel that only goes up and down turns it too.
+        let turn = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+        scroll(by: -turn * (event.hasPreciseScrollingDeltas ? 1 : 12))
+    }
+    func scroll(by distance: CGFloat) {
+        offset = scrollable(offset + distance)
+        glide = (offset, offset)
+        place(1)
+        findHovered()
+    }
+
+    /// The tabs fade out at an end with more beyond it.
+    private func fadeEnds() {
+        guard flat, let layer = shelf.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        layer.cornerRadius = tall / 2
+        let before = offset > 0.5, after = offset < extent - bounds.width - 0.5
+        guard before || after, bounds.width > 0 else { layer.mask = nil; return }
+        let mask = layer.mask as? CAGradientLayer ?? CAGradientLayer()
+        mask.startPoint = CGPoint(x: 0, y: 0.5)
+        mask.endPoint = CGPoint(x: 1, y: 0.5)
+        let clear = CGColor(gray: 0, alpha: 0), full = CGColor(gray: 0, alpha: 1), part = NSNumber(value: Self.fade / bounds.width)
+        mask.colors = [before ? clear : full, full, full, after ? clear : full]
+        mask.locations = [0, part, NSNumber(value: 1 - part.doubleValue), 1]
+        mask.frame = layer.bounds
+        layer.mask = mask
     }
 
     /// The time a slide goes by, which a test moves on by itself.
@@ -161,9 +261,14 @@ final class TabTrack: NSView {
     }
 
     private func place(_ fraction: CGFloat) {
-        let height = CompactTabMetrics.trackTabHeight, y = (bounds.height - height) / 2
-        track.frame = NSRect(x: 0, y: (bounds.height - CompactTabMetrics.trackHeight) / 2, width: bounds.width, height: CompactTabMetrics.trackHeight)
-        track.radius = CompactTabMetrics.trackHeight / 2
+        let height = tall - 2 * Self.inset, y = (bounds.height - height) / 2
+        track.frame = NSRect(x: 0, y: (bounds.height - tall) / 2, width: bounds.width, height: tall)
+        track.radius = tall / 2
+        offset = glide.from + (glide.to - glide.from) * fraction
+        shelf.frame = track.frame
+        // Its tabs keep the row's own places, but for how far it is scrolled.
+        shelf.setBoundsOrigin(NSPoint(x: offset, y: track.frame.minY))
+        fadeEnds()
         var raisedFrame: NSRect?
         var before: TabSlot?
         for slot in slots {
@@ -176,19 +281,23 @@ final class TabTrack: NSView {
             slot.view.iconOnly = iconOnly && slot.id != active && !slot.leaving
             if slot.id == active, !slot.view.isHidden { raisedFrame = slot.view.frame }
             guard !slot.view.isHidden else { slot.rule.isHidden = true; continue }
-            let lit = [active, hovered]
+            let lit = flat ? [active] : [active, hovered]
             slot.rule.isHidden = before == nil || drag != nil || lit.contains(slot.id) || lit.contains(before?.id)
             slot.rule.frame = NSRect(x: x - (Self.gap + 1) / 2, y: (bounds.height - 16) / 2, width: 1, height: 16)
             before = slot
         }
-        raised.isHidden = raisedFrame == nil
+        // Alone in the address bar's shape, it is the whole of it.
+        raised.isHidden = raisedFrame == nil || flat && slots.count == 1
         if let raisedFrame { raised.frame = raisedFrame }
+        // Partly scrolled away, it has no place to put anything over.
+        activeFrame = raisedFrame.map { $0.offsetBy(dx: -offset, dy: 0) }.flatMap { !flat || $0.minX >= -0.5 && $0.maxX <= bounds.width + 0.5 ? $0 : nil }
+        placed()
     }
 
     override func layout() {
         super.layout()
         // Its own width changing stands the tabs where they belong; a slide goes on by itself.
-        if laidWidth != bounds.width { settle(sliding: nil) } else if sliding == nil { place(1) }
+        if laidWidth != bounds.width { follows = true; settle(sliding: nil) } else if sliding == nil { place(1) }
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -207,7 +316,7 @@ final class TabTrack: NSView {
     private func findHovered() {
         guard let window else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let under = NSApp.isActive && window.isVisible && bounds.contains(point) ? slots.first { !$0.view.isHidden && $0.view.frame.contains(point) } : nil
+        let under = NSApp.isActive && window.isVisible && bounds.contains(point) ? slots.first { !$0.view.isHidden && $0.view.frame.contains(shelf.convert(point, from: self)) } : nil
         guard under?.id != hovered else { return }
         hovered = under?.id
         slots.forEach { $0.view.hovering = $0.id == hovered }
@@ -217,12 +326,13 @@ final class TabTrack: NSView {
     /// The pointer pulls `id`, which took hold `grab` points into it.
     fileprivate func pull(_ id: String, grab: CGFloat, to point: NSPoint) {
         guard let move else { return }
+        let point = NSPoint(x: point.x + offset, y: point.y)
         // A dragged tab is the selected one; asked once, and held only when it is.
         guard id == active else {
             if picked != id { picked = id; select(id) }
             return
         }
-        // Over its neighbours, and its glass with it.
+        // Over its neighbours, and its plate with it.
         raised.layer?.zPosition = 1
         slots.forEach { $0.view.layer?.zPosition = $0.id == id ? 2 : 0 }
         drag = (id, grab, point.x - grab)
@@ -267,10 +377,12 @@ private final class TabCell: NSView {
     var toggleSound: () -> Void = {}
     private(set) var tab: TabTrack.Tab?
     private var active = false
-    var hovering = false { didSet { if hovering != oldValue { showHover() } } }
+    var hovering = false { didSet { if hovering != oldValue { showHover(); needsLayout = true } } }
     var iconOnly = false { didSet { if iconOnly != oldValue { showHover(); needsLayout = true } } }
     var contentWidth: CGFloat = 0 { didSet { if contentWidth != oldValue { needsLayout = true } } }
     var leaving = false
+    /// Set once, as it is made.
+    var flat = false { didSet { title.font = .systemFont(ofSize: flat ? 15 : 13) } }
 
     private let plate = PaintedView()
     private let face = TabFace()
@@ -311,9 +423,9 @@ private final class TabCell: NSView {
         icon.alphaValue = tab.asleep ? 0.55 : 1
         leaf.isHidden = !tab.asleep
         title.stringValue = tab.title
-        title.textColor = active ? .labelColor : Theme.palette.textSecondary.nsColor
+        title.textColor = tab.hint ? Theme.palette.textTertiary.nsColor : active ? .labelColor : Theme.palette.textSecondary.nsColor
         face.toolTip = tab.title
-        face.describe(tab.title)
+        if let identifier = tab.identifier { face.describe(tab.title, identifier: identifier) } else { face.describe(tab.title) }
         for element in [face, face.cell].compactMap({ $0 as? any NSAccessibilityProtocol }) {
             element.setAccessibilityRole(.radioButton)
             element.setAccessibilityValue(active ? 1 : 0)
@@ -335,10 +447,11 @@ private final class TabCell: NSView {
     }
 
     private func showHover() {
-        // The selected one has its glass; the others a grey plate under the pointer.
-        plate.color = hovering && !active ? Theme.palette.border.nsColor.withAlphaComponent(0.5) : nil
+        // The selected one has its own plate; the others one under the pointer, but for a flat row's, where only the selected one has any.
+        plate.color = hovering && !active && !flat ? TabTrack.grey : nil
         // One shrunk to its icon has no Close: it would cover the only place to click.
-        closer.isHidden = !(hovering && tab?.closable == true && !iconOnly)
+        // In the pane's second row the selected one always shows its own.
+        closer.isHidden = !((hovering || flat && active) && tab?.closable == true && !iconOnly)
         title.isHidden = iconOnly
     }
 
@@ -356,8 +469,10 @@ private final class TabCell: NSView {
         } else {
             let inset = tab?.closable == true ? CompactTabMetrics.trackTitleInset : 10, sound: CGFloat = speaker.isHidden ? 0 : 22 + 6
             let size = title.fittingSize, lead = iconWidth == 0 ? 0 : iconWidth + 6
-            let words = max(0, min(ceil(size.width), contentWidth - 2 * inset - lead - sound))
-            var x = max(inset, (contentWidth - lead - words - sound) / 2)
+            // Centred, but clear of what is at its end.
+            let end = max(inset, CompactTabMetrics.buttons((tab?.buttons ?? 0) + (hovering ? tab?.hoverButtons ?? 0 : 0)))
+            let words = max(0, min(ceil(size.width), contentWidth - inset - end - lead - sound))
+            var x = max(inset, min((contentWidth - lead - words - sound) / 2, contentWidth - end - lead - words - sound))
             icon.frame = NSRect(x: x, y: mid - side / 2, width: iconWidth, height: side)
             x += lead
             title.frame = NSRect(x: x, y: mid - ceil(size.height) / 2, width: words, height: ceil(size.height))
@@ -436,7 +551,7 @@ private final class TabCloser: NSButton {
     override func layout() {
         super.layout()
         let side = CompactTabMetrics.trackCloseSize
-        disc.frame = NSRect(x: CompactTabMetrics.trackCloseInset, y: (bounds.height - side) / 2, width: side, height: side)
+        disc.frame = NSRect(x: (bounds.height - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
         cross.frame = disc.frame
     }
 }

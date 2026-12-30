@@ -52,7 +52,7 @@ import Testing
     }
 
     /// Held strongly by what it builds: a send can finish after the test that started it.
-    func model(remoteDriver: (any AgentDriver)? = nil) -> TranscriptChatModel {
+    func model(remoteDriver: (any AgentDriver)? = nil, hand: ((String) async throws -> Bool)? = nil) -> TranscriptChatModel {
         TranscriptChatModel(
             agentName: "Claude",
             load: { _ in
@@ -69,6 +69,7 @@ import Testing
                 self.entered.append(text)
                 self.submitted.append(submit)
             },
+            hand: hand,
             interrupt: { self.interrupts += 1 },
             commands: { self.commands },
             menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
@@ -185,8 +186,11 @@ import Testing
         let service = DictationService(), idle = SessionInput()
         service.resolve = { _ in idle }
         #expect(try await service.read(.init(target: target, seen: "long message", wait: 0), client: "phone") == "long message")
-        let written = SessionInput()
+        let written = SessionInput(), store = TestDefaults.store("kept-draft")
+        store.set("long message", forKey: "draft")
+        written.keep(under: "draft", in: store)
         #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "long message more")
+        #expect(store.string(forKey: "draft") == "long message more", "with no box here to keep it")
         // The box here comes back with what it had kept of it.
         #expect(written.reconcile("long message") == "long message more")
         // Once it held one, an empty draft is one that was sent or thrown away.
@@ -326,6 +330,8 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
     await chat.send("c")
+    // At work on it: one back at its prompt lets go of the bubble after three seconds, which a busy Mac may take to get here.
+    chat.setAgentState(busy: true, idle: false)
     fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("a", at: Date().addingTimeInterval(-600))], hooks: "installed")
     await chat.refresh()
     #expect(chat.pendingPrompts == ["c"])
@@ -826,6 +832,33 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     fixture.watcher?.show(asked)
     try await chat.decide(asked, "accept")
     #expect(fixture.answers.last! == ("p6", "allow") && fixture.terminalShown == 1 && chat.permission == nil)
+}
+
+/// Claude suggests something in grey at an empty prompt, which reads here as a draft. The Mac it is on knows better, and types the message.
+@MainActor @Test func aPairedMacsMessageIsTypedByThatMacWhateverItsPromptLooksLikeHere() async {
+    let rule = String(repeating: "─", count: 60), fixture = ChatFixture()
+    fixture.screen = ["", rule, "❯ now run the tests", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    var handed: [String] = [], refused = false
+    let chat = fixture.model(remoteDriver: ClaudeDriver()) { text in
+        if refused { throw BackendError.operation("Claude is asking something in the terminal.") }
+        handed.append(text)
+        return true
+    }
+    defer { chat.retire() }
+    await chat.send("one")
+    #expect(handed == ["one"] && fixture.typed.isEmpty && chat.error == nil && chat.returned == nil)
+    // What that Mac says against it is told, with the message back in the box.
+    refused = true
+    await chat.send("two")
+    #expect(handed == ["one"] && fixture.typed.isEmpty)
+    #expect(chat.returned?.text == "two" && chat.error == "Claude is asking something in the terminal.")
+
+    // One with an older Cascade takes none: it is typed from here, and only at a prompt that looks empty.
+    let older = fixture.model(remoteDriver: ClaudeDriver()) { _ in false }
+    defer { older.retire() }
+    fixture.screen = ["", rule, "❯ ", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    await older.send("three")
+    #expect(fixture.entered == ["three"] && older.error == nil)
 }
 
 @MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {

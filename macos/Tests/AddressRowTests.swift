@@ -9,6 +9,12 @@ import Testing
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
 }
 
+@MainActor private func find<V: NSView>(_ type: V.Type, in view: NSView, where fits: (V) -> Bool = { _ in true }) -> V? {
+    if let found = view as? V, fits(found) { return found }
+    for part in view.subviews { if let found = find(type, in: part, where: fits) { return found } }
+    return nil
+}
+
 /// The row over a web page, in a window: asked to edit, its field takes the keyboard; Escape, or another tab, gives it back.
 @MainActor @Test func theAddressIsTypedAndLetGo() async throws {
     _ = NSApplication.shared
@@ -42,10 +48,19 @@ import Testing
     }
 
     #expect(row.field.isHidden)
+    row.layoutSubtreeIfNeeded()
+    let star = try #require(find(GlyphButton.self, in: row, where: { $0.accessibilityIdentifier() == "bookmark-page" }))
+    let strip = try #require(find(TabTrack.self, in: row)), own = row.convert(try #require(strip.activeFrame), from: strip)
+    #expect(star.isHidden == (context.bookmarks?.canBookmark(page.url) != true) && own.contains(star.frame), "in the tab, as Safari's is")
     page.controls.setEditingAddress(true)
     try await turn { row.field.currentEditor() != nil }
     #expect(row.field.currentEditor() != nil && !row.field.isHidden)
     #expect(row.field.stringValue == "https://example.com/one", "the page's own address, to type over")
+    row.layoutSubtreeIfNeeded()
+    let track = try #require(find(TabTrack.self, in: row)), tab = row.convert(try #require(track.activeFrame), from: track)
+    #expect(tab.contains(row.field.frame) && track.places.map(\.id) == [page.id], "the selected tab is the address")
+    let middle = NSPoint(x: row.field.frame.midX, y: row.field.frame.midY)
+    #expect(row.hitTest(row.convert(middle, to: row.superview))?.isDescendant(of: row.field) == true, "over the tab, not under it")
 
     type("example.org")
     #expect(page.controls.address == "example.org")
@@ -67,6 +82,8 @@ import Testing
     let blank = context.openBlankPage()
     try await turn { row.field.currentEditor() == nil }
     #expect(!page.controls.editingAddress && !blank.controls.editingAddress && list.isHidden)
+    #expect(track.places.map(\.id) == [page.id, blank.id], "in the same row")
+    #expect(track.places.last?.frame == track.activeFrame && !PaneTabRow.shows(context), "and in no other")
 
     // Clicking away lets go too.
     blank.controls.active = true

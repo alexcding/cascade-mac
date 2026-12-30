@@ -341,13 +341,16 @@ impl Host {
             !data.is_empty() && data.len() <= 1024 * 1024,
             "invalid input length"
         );
-        let pid = reserved.then(|| shell.info["pid"].as_i64().unwrap() as i32);
+        // Keys only for the program `foregroundPgid` leads, with no Return to follow: nothing is held for one.
+        let only = req["foregroundPgid"].as_i64();
+        let pid = (reserved || only.is_some()).then(|| shell.info["pid"].as_i64().unwrap() as i32);
+        let group = agent.or(only);
         let data = Arc::new(data);
         input.in_flight = Arc::downgrade(&data);
         let deadline = Instant::now() + Duration::from_secs(2);
         self.service
             .with_writer(shell.id, deadline, move |writer, fd| {
-                submit_input(writer, fd, pid, agent, deadline, &data)
+                submit_input(writer, fd, pid, group, deadline, &data)
             })?;
         shell.has_context.store(true, Ordering::Release);
         input.reservation = (reserved && !finish).then(|| Reservation {
@@ -553,6 +556,12 @@ impl Client {
                     .lines
                     .join("\n")
             ),
+            // The same rows with the cursor's place, which tells what is written at a prompt from a suggestion shown there.
+            "activeScreen" => {
+                let rows = host.service.read_rows(host.shell(name)?.id, None)?;
+                let cols = rows.process.pty.as_ref().map(|pty| pty.cols);
+                json!({ "lines": rows.lines, "cursorX": rows.cursor_x, "cursorY": rows.cursor_y, "cols": cols })
+            }
             "snapshotBegin" => self.snapshot(name)?,
             "snapshotRead" => {
                 let (token, buf) = self

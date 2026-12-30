@@ -51,28 +51,17 @@ struct PermissionWatcher {
     let movedToTerminal: () -> Void
 }
 
-/// What names a terminal session's conversation as a chat thread (`GET /api/agent/transcript`
-/// with `format=thread`).
-struct TranscriptThreadQuery: Equatable, Sendable {
-    let cli: String
-    let worktree: String
-    /// The conversation the agent is in, when known.
-    var conversation: String?
-    /// The terminal the agent runs in, whose waiting approvals the thread shows.
-    var runID: String?
-    let threadID: String
-    let projectID: String
-}
-
 @MainActor protocol WorkspaceServing: AnyObject {
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState
     func agentCatalog(cli: String) async -> AgentCatalog?
     func agentStatus(cli: String, worktree: String, task: String) async -> AgentStatus?
     /// `conversation` is the one the agent is in, when known: its transcript alone is read.
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript
-    /// The same conversation as a read-only chat thread, `{revision, snapshot}`:
-    /// under `threadID` and `projectID`, with the approvals the terminal `runID` waits on.
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue
+    /// The conversation of a session as this Mac's screen has it (`GET /api/session-chat`), `{revision, snapshot, from, earlier}`:
+    /// synced with the backend as an iPhone's is. `older`: with what is before the first message there.
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue
+    /// What is in one of its steps, `{status, data}`: the thread has a short row for each.
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue
     /// The CLI's slash commands in this worktree, for the chat's `/` suggestions.
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand]
     func watchPermissions(runID: String, _ watcher: PermissionWatcher)
@@ -81,6 +70,8 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     func answerPermission(_ id: String, reply: AgentPromptReply) async throws
     /// A pane Terminal tab's shell, once it has been prepared.
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession?
+    /// Its shell still runs from before this launch, to be attached to again.
+    func shellRuns(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> Bool
     /// Starts a pane Terminal tab's shell in the session's worktree, if it has none.
     func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async
 
@@ -117,6 +108,7 @@ struct TranscriptThreadQuery: Equatable, Sendable {
 }
 extension WorkspaceServing {
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { nil }
+    func shellRuns(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> Bool { false }
     func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async {}
     func watchPermissions(runID: String, _ watcher: PermissionWatcher) {}
     func unwatchPermissions(runID: String, watcher: UUID) {}
@@ -128,9 +120,8 @@ extension WorkspaceServing {
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
         AgentTranscript(revision: "", turns: [], hooks: nil)
     }
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
-        ["revision": "", "snapshot": nil]
-    }
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue { ["revision": "", "snapshot": nil] }
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue { throw TranscriptChatModel.unavailable }
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] { [] }
     var paneChatsConnected: Bool { false }
     var paneChatsLoaded: Bool { false }
@@ -222,7 +213,7 @@ extension WorkspaceServing {
         return context?.activeDocument?.title ?? context?.activePage?.title ?? String(localized: "Workspace")
     }
     var terminalPrompt: String {
-        context?.id == "scratch" ? String(localized: "Open an interactive shell.") : String(localized: "Open this session’s shell in its worktree.")
+        context?.id == "scratch" ? String(localized: "Open an interactive shell.") : String(localized: "Opens a shell in \(shellFolder).")
     }
     var showsTerminal: Bool { session != nil || context?.id == "scratch" }
     var showsChanges: Bool { session != nil && context?.pane == .diff }
@@ -285,6 +276,7 @@ extension WorkspaceServing {
     private var reportedSelection: AgentSelection? {
         agentStatus.flatMap { status in status.model.map { AgentSelection(model: $0, effort: status.effort) } }
     }
+    var accountUsage: [AccountProvider: AgentAccountUsage] = [:]
     /// What the agent is running, as far as anyone can tell: a pending switch, else its status.
     var agentSelection: AgentSelection? { pendingSelection ?? reportedSelection }
     /// Changes whenever the agent finishes a turn, which is when the readout goes stale.
@@ -345,26 +337,17 @@ extension WorkspaceServing {
         if case .tool(.changes) = tab, !showsChanges, canShowChanges { toggleChanges(); return }
         onAction(.selectTab(tab.id))
     }
-    /// As Raycast Agents' panel closes a tab: the pane's last tab, a New Tab, shuts the pane; any
-    /// other last tab gives way to a New Tab, which the strip opens in its place.
-    func closeTab(_ tab: WorkspaceTab) {
-        if showsInspector, let context, context.tabs.count == 1, case .page(let page) = tab, page.controls.isBlank {
-            setContextPresented(false)
-            return
-        }
-        onAction(.closeTab(tab.id))
-    }
+    /// The last of a kind leaves its empty tab (`WorkspaceContext.closeByHand`).
+    func closeTab(_ tab: WorkspaceTab) { onAction(.closeTab(tab.id)) }
     func moveTab(_ id: String, before target: String?) { onAction(.moveTab(id, before: target)) }
     /// Only the workspace on screen may open tabs.
     var canOpenTab: Bool { active && state.canPresent }
-    /// Whether a page's tab shows its close button, which lets the page and its web view go. Closing
-    /// a panel's last tab leaves its empty state, a blank page. A lone blank page is that empty
-    /// state: closing it would only make another. The context pane's can close: closing its last
-    /// New Tab shuts the pane, as Raycast's does.
-    func offersClose(_ page: BrowserPage) -> Bool {
+    /// Whether a tab shows its close button. The only one of its kind with nothing in it is the kind's empty state: closing it would only make another.
+    func offersClose(_ tab: WorkspaceTab) -> Bool {
         guard let context else { return false }
-        return context.tabs.count > 1 || !page.controls.isBlank || showsInspector
+        return context.tabs(of: PaneKind(tab)).count > 1 || !context.isBlank(tab)
     }
+    func canBookmark(_ page: BrowserPage) -> Bool { context?.bookmarks?.canBookmark(page.url) == true }
     /// Whether the workspace on screen is visible to the user, for taking keyboard focus.
     var isActive: Bool { active }
     func newTab() { guard canOpenTab else { return }; onAction(.newTab) }
@@ -425,71 +408,142 @@ extension WorkspaceServing {
     }
     /// A Terminal tab goes by its worktree's folder, numbered past the first: `app`, `app 2`.
     func shellTitle(_ tab: WorkspaceToolTab) -> String {
-        let folder = session.map { URL(fileURLWithPath: $0.worktree).lastPathComponent } ?? ""
-        let name = folder.isEmpty ? WorkspaceTool.terminal.title : folder
-        return tab.number == 1 ? name : "\(name) \(tab.number)"
+        tab.number == 1 ? shellFolder : "\(shellFolder) \(tab.number)"
+    }
+    /// Where a shell opens, by name.
+    var shellFolder: String { WorkspaceTool.shellFolder(in: session?.worktree) }
+    /// The Terminal tabs whose shell was asked for: by "+", or by the button of the empty tab (`PaneNote.terminal`). Coming to one, or back to one at the next launch,
+    /// starts none by itself, but one that still runs is gone back to.
+    private var askedShells: Set<WorkspaceToolTab> = []
+    func startsShell(_ tab: WorkspaceToolTab) -> Bool {
+        askedShells.contains(tab) || tab.tool == .terminal && context.map { service?.shellRuns(tab, in: $0) == true } == true
+    }
+    func startShell(_ tab: WorkspaceToolTab) { if tab.tool == .terminal { askedShells.insert(tab) } }
+    /// What an empty tab's button does, for one asked for in words.
+    func begin(_ tab: WorkspaceToolTab) {
+        guard canOpenTab, let context, context.tools.contains(tab), context.isBlank(.tool(tab)) else { return }
+        switch tab.tool {
+        case .files: context.worktreeFiles(for: tab).treeShown = true
+        case .terminal: startShell(tab)
+        case .chat: preparePaneChat(tab)
+        case .simulator: simulator?.choose()
+        case .changes, .output: break
+        }
+    }
+    /// The number's next tab asks anew.
+    func shellTabClosed(_ tab: WorkspaceToolTab) { askedShells.remove(tab) }
+    /// A shell in a new Terminal tab.
+    private func openShell(replacingBlank: Bool = false) {
+        guard let context else { return }
+        context.openTool(.terminal, replacingBlank: replacingBlank, another: true)
+        if case .tool(let tab)? = context.activeID.flatMap(context.tab) { startShell(tab) }
     }
     func prepareShell(_ tab: WorkspaceToolTab) async {
-        guard let context, let service else { return }
+        guard let context, let service, startsShell(tab) else { return }
         await service.prepareWorkspaceShell(tab, in: context)
     }
     func openEditor() { if canOpenExternal && editorLabel != nil { perform(.openEditor) } }
     func openFile() { perform(.openFile) }
     func toggleChanges() { if canShowChanges { perform(.changes) } }
-    /// What a session's blank tab offers to open: its worktree's Files explorer, a shell in its
-    /// worktree, its changes, its agent's Live diagram, and the Simulator for an Xcode project or a
-    /// session whose agent attached one. A web page is the blank tab itself.
-    /// With `includingOpen`, as the strip's "+" lists them, a tool with one tab already open is still
-    /// offered, and picking it selects that tab.
-    func startPageTools(includingOpen: Bool = false) -> [StartPageTool] {
+    /// The tools voice control may open beside the tabs there are: Files, Terminal and Chat every time, as each pick opens another,
+    /// the others while they have no tab.
+    func startPageTools() -> [StartPageTool] {
         guard let context, listsWorktree else { return [] }
-        // One tab of each tool: one already open is in the strip, not offered again. But for Files,
-        // offered every time: each pick opens another tab of it, as a web page gets another.
-        let open = Set(context.tools)
-        func reselect(_ tool: WorkspaceToolTab) -> StartPageTool {
-            .init(id: tool.tool.rawValue, title: tool.tool.title, detail: tool.tool.detail, symbol: tool.tool.symbol) { [weak self] in self?.selectTab(.tool(tool)) }
-        }
-        var tools: [StartPageTool] = []
-        tools.append(.init(id: "files", title: String(localized: "Files"), detail: WorkspaceTool.files.detail, symbol: "folder") { [weak context] in
-            context?.openTool(.files, replacingBlank: true, another: true)
-        })
-        // Offered every time too: each pick opens another shell in the worktree.
-        tools.append(.init(id: "terminal", title: WorkspaceTool.terminal.title, detail: WorkspaceTool.terminal.detail, symbol: WorkspaceTool.terminal.symbol) { [weak context] in
-            context?.openTool(.terminal, replacingBlank: true, another: true)
-        })
-        if canShowChanges, open.contains(.changes), includingOpen { tools.append(reselect(.changes)) }
-        if canShowChanges, !open.contains(.changes) {
-            tools.append(.init(id: "diff", title: WorkspaceTool.changes.title, detail: WorkspaceTool.changes.detail, symbol: WorkspaceTool.changes.symbol) { [weak self, weak context] in
-                // As the other tools do, Diff takes the blank tab's place once it opens.
-                guard let context else { return }
-                let blank = context.replaceableBlank
-                context.inPlace {
-                    self?.toggleChanges()
-                    if let blank, context.activeTool == .changes { context.close(.page(blank)) }
-                }
-            })
-        }
-        // As Files, offered every time: each pick opens another Chat tab, with a chat of its own.
-        tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, detail: WorkspaceTool.chat.detail, symbol: WorkspaceTool.chat.symbol) { [weak context] in
-            context?.openChat(replacingBlank: true)
-        })
-        if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
-           open.contains(.simulator), includingOpen { tools.append(reselect(.simulator)) }
-        else if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
-           !open.contains(.simulator) {
-            tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, detail: WorkspaceTool.simulator.detail, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
-                context?.openTool(.simulator, replacingBlank: true)
-            })
+        func offer(_ kind: PaneKind, _ perform: @escaping () -> Void) -> StartPageTool { .init(id: kind.rawValue, perform: perform) }
+        var tools = [offer(.files) { [weak context] in context?.openTool(.files, replacingBlank: true, another: true) },
+                     offer(.terminal) { [weak self] in self?.openShell(replacingBlank: true) }]
+        if canShowChanges, !context.tools.contains(.changes) { tools.append(offer(.diff) { [weak self] in self?.toggleChanges() }) }
+        tools.append(offer(.chat) { [weak self] in self?.openNewChat(replacingBlank: true) })
+        for kind in [PaneKind.simulator, .output] where paneKinds.contains(kind) && context.tabs(of: kind).isEmpty {
+            tools.append(offer(kind) { [weak self] in self?.showKind(kind) })
         }
         return tools
     }
-    /// What the strip's "+" opens, as Raycast's plus menu lists it: each tool, then a web page.
-    func newTabItems() -> [CompactTabNewItem] { newTabChoices { [weak self] in self?.openWebPage() } }
 
-    // MARK: The chat's glass menu (`SessionQuickMenu`)
+    // MARK: The pane's kinds (`PaneTabStrip`)
+
+    /// The kinds the strip lists: those this workspace has something to show for, and any with a tab open.
+    var paneKinds: [PaneKind] {
+        guard let context else { return [] }
+        let open = Set(context.tabs.map(PaneKind.init))
+        return reading {
+            PaneKind.allCases.filter { kind in
+                switch kind {
+                case .web: true
+                case .diff, .files, .terminal, .chat: listsWorktree || open.contains(kind)
+                case .simulator: open.contains(kind) || simulator.map { state.project?.ide == "xcode" || $0.attachedDeviceUdid != nil } == true
+                case .output: buildTerminal != nil
+                }
+            }
+        }
+    }
+    /// The kind's tab shown last, or its first one, opened.
+    func showKind(_ kind: PaneKind) {
+        guard canOpenTab, let context else { return }
+        if context.kind == kind, showsPage { return }
+        if let tab = context.lastTab(of: kind) { return selectTab(tab) }
+        switch kind {
+        case .diff: toggleChanges()
+        case .web: newBlankPage()
+        case .chat: context.openChat()
+        case .files, .terminal, .simulator, .output: kind.tool.map { context.openTool($0) }
+        }
+    }
+    /// Another tab of the kind, from the "+" beside its tabs.
+    func addTab(_ kind: PaneKind) {
+        guard canOpenTab, let context else { return }
+        switch kind {
+        case .web:
+            // Always one more, empty ones beside it or not, but for the empty page, which becomes the first.
+            if context.emptyPage == nil { context.fillerPageID = nil }
+            newTab()
+            context.replaceableBlank?.controls.setEditingAddress(true)
+        case .files: context.openTool(.files, another: true)
+        case .terminal: openShell()
+        case .chat: openNewChat()
+        case .diff, .simulator, .output: showKind(kind)
+        }
+    }
+    /// A pane brought in with no tab shows the changes, the strip's first, or where there are none a web page of the pane's own.
+    func fillPane() {
+        guard let context, context.activeID == nil else { return }
+        if canShowChanges, listsWorktree { toggleChanges() }
+        guard context.activeID == nil else { return }
+        newBlankPage()
+    }
+    /// The web pages' empty page.
+    private func newBlankPage() {
+        guard let context else { return }
+        newTab()
+        if let page = context.activePage, page.controls.isBlank { context.fillerPageID = page.id }
+    }
+    /// The build's terminal, once it may be shown: a viewer and a build that both found no shell would each create one.
+    var buildOutput: TerminalSession? { buildTerminal.flatMap { $0.ready || build?.starting != true ? $0 : nil } }
+
+    // MARK: The chat's quick menu (`SessionQuickMenu`)
 
     /// Changes in the pane, which it brings in. Asked for again, the app would put them away.
     func openChanges() { if canOpenTab, listsWorktree, !showsChanges { toggleChanges() } }
+    /// The kinds the pane has something open of, by its strip's order: an empty tab is nothing to go to, and Changes has its own icon.
+    var openKinds: [PaneKind] {
+        guard let context else { return [] }
+        return PaneKind.allCases.filter { $0 != .diff && !filled(of: $0, in: context).isEmpty }
+    }
+    /// Shows the kind's tab shown last that has something in it, bringing in the pane.
+    func showOpen(_ kind: PaneKind) {
+        guard canOpenTab, let context else { return }
+        let open = filled(of: kind, in: context), last = context.lastTab(of: kind)
+        if let tab = open.first(where: { $0.id == last?.id }) ?? open.last { selectTab(tab) }
+    }
+    private func filled(of kind: PaneKind, in context: WorkspaceContext) -> [WorkspaceTab] {
+        context.tabs(of: kind).filter { tab in
+            switch tab {
+            case .page(let page): !page.controls.isBlank
+            case .tool(let tool) where tool.tool == .chat: context.chatThread(for: tool) != nil
+            case .tool, .file: !context.isBlank(tab)
+            }
+        }
+    }
     /// "#482" for a session started from a pull request.
     var pullRequestNumber: String? {
         guard let parts = session.flatMap({ URL(string: $0.url) })?.pathComponents,
@@ -501,41 +555,25 @@ extension WorkspaceServing {
         _ = openInBrowser(url)
     }
 
-    /// Web Page from the "+": the new tab shown becomes one, else a new tab is opened as one, its
+    /// Another web page: the new one on show, else one opened, its
     /// address field ready to type in.
     func openWebPage() {
         guard canOpenTab, let context else { return }
-        if let blank = context.replaceableBlank { blank.controls.setEditingAddress(true); return }
+        if let blank = context.replaceableBlank, context.emptyPage == nil { blank.controls.setEditingAddress(true); return }
         newTab()
         context.replaceableBlank?.controls.setEditingAddress(true)
     }
 
-    /// The tools, a tool with one tab already open selecting that tab, then a web page, made by `webPage`:
-    /// what both the "+" and a new tab offer.
-    func newTabChoices(webPage: @escaping () -> Void) -> [CompactTabNewItem] {
-        Self.newTabOrder(startPageTools(includingOpen: true).map {
-            CompactTabNewItem(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol, action: $0.perform)
-        } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), detail: String(localized: "Open an address"), symbol: "globe", action: webPage)])
-    }
-    /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, and
-    /// the Simulator last. An open tool picked again ("changes") goes as Diff.
-    static let newTabRank = ["diff", "files", "page", "terminal", "chat", "simulator"]
-    static func newTabOrder(_ choices: [CompactTabNewItem]) -> [CompactTabNewItem] {
-        func rank(_ item: CompactTabNewItem) -> Int {
-            newTabRank.firstIndex(of: item.id == WorkspaceTool.changes.rawValue ? "diff" : item.id) ?? newTabRank.count
-        }
-        return choices.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
-    }
     /// Whether there is a worktree for the Files picker to list. The scratch Terminal has none, but
     /// can still open files, from the terminal's links.
     var listsWorktree: Bool { session?.worktree.isEmpty == false }
-    /// The Simulator's model went (the backend changed, the session closed): its tab has nothing
+    /// What the Simulator or Output shows went (the backend changed, the session closed): its tab has nothing
     /// left to show, so the pane goes back to the page or file shown before it rather than sitting
     /// blank with no tabs.
-    func leaveEndedSimulator() {
-        guard let context, simulator == nil, context.tools.contains(.simulator) else { return }
-        if context.activeTool == .simulator { context.showPages() }
-        context.close(.tool(.simulator))
+    func leaveEnded(_ tool: WorkspaceTool) {
+        guard let context, tool == .simulator ? simulator == nil : buildTerminal == nil, context.tools.contains(where: { $0.tool == tool }) else { return }
+        if context.activeTool == tool, let last = context.lastShownID.flatMap(context.tab) { context.select(last) }
+        context.close(.tool(WorkspaceToolTab(tool)))
     }
     /// A link from elsewhere in the window (a Today menu row) opens in this session's browser, as
     /// the chat's links do.
@@ -772,7 +810,7 @@ extension WorkspaceServing {
         if chatCLI != cli { left = chat; chat = nil; chatCLI = cli }
         defer { left?.retire() }
         if shown || left?.hasUnsent == true, chat == nil {
-            let worktree = session.worktree
+            let worktree = session.worktree, id = session.id
             chat = TranscriptChatModel(
                 agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
                 load: { [weak self] since in
@@ -806,15 +844,19 @@ extension WorkspaceServing {
                         try await service.answerPermission(id, reply: reply)
                     }),
                 thread: .init(
-                    context: ChatPageContext(threadId: "transcript-\(session.id)", projectId: session.projectId, cwd: worktree,
+                    context: ChatPageContext(threadId: "transcript-\(id)", projectId: session.projectId, cwd: worktree,
                                              projectName: state.project?.name ?? "", readOnly: true),
                     read: { [weak self] since, part in
-                        guard let self, let service = self.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
-                        // Read on every poll, as the transcript is: a restart or `/clear` changes them.
-                        let query = TranscriptThreadQuery(cli: cli, worktree: worktree, conversation: agentConversation,
-                                                          runID: terminal?.termID, threadID: "transcript-\(session.id)",
-                                                          projectID: session.projectId)
-                        return try await service.agentTranscriptThread(query, since: since, part: part)
+                        guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                        return try await service.sessionChat(id, since: since, older: part.older)
+                    },
+                    next: { [weak self] since, _ in
+                        guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                        return try await service.sessionChat(id, since: since, older: false)
+                    },
+                    step: { [weak self] call in
+                        guard let service = self?.service else { throw TranscriptChatModel.unavailable }
+                        return try await service.sessionStep(id, step: call)
                     },
                     files: { @MainActor [weak self] method, params in
                         guard let service = self?.service else { throw TranscriptChatModel.unavailable }
@@ -862,12 +904,22 @@ extension WorkspaceServing {
 
     func paneChat(for tab: WorkspaceToolTab) -> PaneChatModel? { paneChats[tab] }
 
-    enum PaneChatPhase { case loading, offline, missing }
+    /// A new chat's form in a tab of its own.
+    private func openNewChat(replacingBlank: Bool = false) {
+        guard let context else { return }
+        preparePaneChat(context.openChat(replacingBlank: replacingBlank))
+    }
+    /// What an empty Chat tab says one started there would know: the session's agent's work, where it has an agent.
+    var paneChatHint: String {
+        session?.cli?.isEmpty == false ? String(localized: "It knows what this session has done.") : String(localized: "It works in this session’s worktree.")
+    }
+
+    enum PaneChatPhase { case loading, offline, missing, empty }
     /// What a tab with neither form nor page is waiting on.
     func paneChatPhase(_ tab: WorkspaceToolTab) -> PaneChatPhase {
         guard let service, service.paneChatsConnected else { return .offline }
         if let thread = context?.chatThread(for: tab), service.paneChatsLoaded, service.paneChatShell(thread) == nil { return .missing }
-        return .loading
+        return context?.chatThread(for: tab) == nil ? .empty : .loading
     }
     /// Changes when a tab can be made, or made again: the backend comes, a restored tab's chat is
     /// heard of, a chat is started in it.
@@ -887,6 +939,10 @@ extension WorkspaceServing {
         return paneChats[tab]?.form?.agent ?? session?.cli
     }
 
+    /// As its tab comes on screen, or what it waited on arrives: the chat it is bound to. A form is made once a new chat is asked for.
+    func resumePaneChat(_ tab: WorkspaceToolTab) {
+        if context?.chatThread(for: tab) != nil || paneChats[tab]?.form != nil { preparePaneChat(tab) }
+    }
     /// Makes the tab's model, and in it the form or the chat the tab is bound to.
     func preparePaneChat(_ tab: WorkspaceToolTab) {
         guard !paneChatsRetired, tab.tool == .chat, let context, context.tools.contains(tab), let service else { return }

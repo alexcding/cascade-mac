@@ -31,6 +31,14 @@ final class UsagePanel: NSView {
         }
         if let error = shell.usageError { column.add(words(error, font: .preferredFont(forTextStyle: .caption1), color: .systemOrange)) }
         let agent = shell.usage?.usage(of: shell.usageAgent), limits = shell.usage?.limits(of: shell.usageAgent)
+        let accounts = shell.accountUsage(for: shell.usageAgent)
+        if let accounts {
+            column.add(AccountUsageTable(accounts))
+            if let limits {
+                column.add(NSView.rule())
+                column.add(NSTextField.line(limits.fromSessionLog ? String(localized: "Session log") : String(localized: "Default login"), font: .systemFont(ofSize: 12, weight: .semibold)))
+            }
+        }
         if let session = limits?.session {
             column.add(UsageBar(title: String(localized: "Session"), window: session, duration: UsageWindowMath.session, countsSessions: false, accent: accent, now: now))
         }
@@ -41,8 +49,14 @@ final class UsagePanel: NSView {
             column.add(UsageBar(title: String(localized: "\(window.label ?? String(localized: "Model")) weekly"), window: window, duration: UsageWindowMath.week,
                                 countsSessions: false, accent: accent, now: now))
         }
-        if let agent { stats(agent, accent) }
-        if agent == nil && limits == nil && !shell.usageLoading {
+        if let agent {
+            if accounts != nil {
+                column.add(NSView.rule())
+                column.add(NSTextField.line(String(localized: "All accounts"), font: .systemFont(ofSize: 12, weight: .semibold)))
+            }
+            stats(agent, accent)
+        }
+        if accounts == nil && agent == nil && limits == nil && !shell.usageLoading {
             column.add(words(String(localized: "Usage is unavailable"), font: .preferredFont(forTextStyle: .callout), color: .secondaryLabelColor))
         }
     }

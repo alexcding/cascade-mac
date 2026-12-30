@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 // A paired Mac's session terminal, opened here (`TerminalSession.remote`): it attaches to the
-// terminal the other Mac's app made and types into it, and never creates one or changes its size.
+// terminal the other Mac's app made and types into it, and never creates one; its size is asked of that app.
 // The relay between the Macs is the backend's (tested there); here the socket is the daemon's own.
 
 @MainActor @Test(.timeLimit(.minutes(1))) func aRemoteTerminalAttachesToTheSessionsTerminalAtItsSizeAndTypesIntoIt() async throws {
@@ -43,6 +43,45 @@ import Testing
     // The wider view did not resize the terminal: it keeps the other Mac's size.
     try await Task.sleep(for: .milliseconds(300))
     #expect(try await grid(of: try #require(remote.termID)) == before)
+
+    // Asked for, that Mac's app makes it as large as there is room for here, both screens drawing it so.
+    let model = RemoteTerminalModel(peer: "ab", session: WorkspaceSession(id: "session-r", projectId: "p", workspace: "/w", worktree: "/elsewhere", title: "R",
+                                                                          branch: "b", url: "", createdAt: nil), macName: "Mac mini", terminal: remote)
+    let room = try #require(remote.roomFor)
+    #expect([room.cols, room.rows] != before)
+    var asked = [PtyGrid]()
+    func settles(_ size: PtyGrid) async throws {
+        for _ in 0..<300 where remote.sharedGrid != size || local.sharedGrid != size { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(remote.sharedGrid == size && local.sharedGrid == size)
+        #expect(try await grid(of: try #require(remote.termID)) == [size.cols, size.rows])
+    }
+    model.askFit = { asked.append($0); local.fit($0) }
+    remote.wantsFit()
+    try await settles(room)
+    // Used here again, it is that size already: nothing is asked.
+    remote.wantsFit()
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(asked == [room])
+    // Someone at that Mac types in it, and has it at their window's size; a click here, and it is this one's.
+    let there = PtyGrid(cols: before[0], rows: before[1])
+    let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                            characters: "\u{F702}", charactersIgnoringModifiers: "\u{F702}", isARepeat: false, keyCode: 123))
+    localWindow.contentView.map { ($0 as? WorkspaceTerminalView)?.keyDown(with: key) }
+    try await settles(there)
+    view.keyDown(with: key)
+    try await settles(room)
+    // A window made larger here.
+    remoteWindow.setContentSize(NSSize(width: 1000, height: 900))
+    view.layoutSubtreeIfNeeded()
+    let taller = try #require(remote.roomFor)
+    #expect(taller.rows > room.rows && taller.cols < room.cols)
+    try await settles(taller)
+    // An older Cascade there refuses, and is not asked at each key.
+    asked = []
+    model.askFit = { asked.append($0); throw BackendError.operation("no") }
+    local.surface.fitted = nil
+    for _ in 0..<3 { view.keyDown(with: key); try await Task.sleep(for: .milliseconds(300)) }
+    #expect(asked.count == 1)
 
     // Typed here, run there.
     try await remote.writeAgentInput("echo REMOTE_$((40+2))\r")

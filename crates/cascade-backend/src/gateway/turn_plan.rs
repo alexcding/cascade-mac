@@ -218,7 +218,7 @@ mod end_to_end {
             data_dir: dir.path().join("chat"),
             spawner: Arc::new(spawner.clone()),
             adapters: None,
-            over_acp: Default::default(),
+            external_acp: Default::default(),
             publish: crate::chat::publisher(state.events.clone()),
             git: None,
             text_generation: None,

@@ -28,9 +28,9 @@ use cascade_chat::{
         provider_runtime::ProviderRuntimeEvent,
     },
     provider::{
-        acp::OverAcp,
+        acp::{AcpAgent, ExternalAcp},
         adapter::{ProviderAdapter, ProviderSessionHandle},
-        codex_driver::CodexDriver,
+        driver::ChatDriver,
         process::{ChildProcess, ProcessSpawner, ScriptedSpawner, SpawnSpec, Spawner},
     },
     ChatEngine, ChatEngineConfig,
@@ -52,8 +52,8 @@ fn recorded() -> Vec<Value> {
     FIXTURE.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
-fn codex(codex: Arc<AtomicBool>) -> OverAcp {
-    OverAcp { codex, ..OverAcp::default() }
+fn codex(codex: Arc<AtomicBool>) -> ExternalAcp {
+    ExternalAcp { codex, ..ExternalAcp::default() }
 }
 
 fn start_input(runtime_mode: RuntimeMode) -> ProviderSessionStartInput {
@@ -205,7 +205,7 @@ impl Chat {
     fn start(input: ProviderSessionStartInput) -> Self {
         let spawner = ScriptedSpawner::new();
         let (sink, events) = mpsc::channel(4096);
-        let driver = CodexDriver::new(std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
+        let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
         Self { handle: driver.start_session(input, sink, Arc::new(spawner.clone())), events, spawner }
     }
 
@@ -670,7 +670,7 @@ async fn over_acp_engine(data: &Path) -> (ChatEngine, ScriptedSpawner) {
     let spawner = ScriptedSpawner::new();
     let config = ChatEngineConfig {
         spawner: Arc::new(spawner.clone()),
-        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        external_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data.to_path_buf(), Arc::new(|_| {}))
     };
     (ChatEngine::start(config).await.unwrap(), spawner)
@@ -818,10 +818,10 @@ async fn a_missing_adapter_says_how_to_go_on() {
         }
     }
     let (sink, mut events) = mpsc::channel(64);
-    let driver = CodexDriver::new(std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
+    let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), Arc::new(AtomicBool::new(true)));
     let handle = driver.start_session(start_input(RuntimeMode::Auto), sink, Arc::new(Missing));
     let error = handle.send_turn(message("go")).await.unwrap_err().to_string();
-    for part in ["codex-acp is not installed", "npm install -g @agentclientprotocol/codex-acp", "Use ACP for Codex chats"] {
+    for part in ["codex-acp is not installed", "npm install -g @agentclientprotocol/codex-acp", "Use external ACP for Codex chats"] {
         assert!(error.contains(part), "{error}");
     }
     let mut last = None;
@@ -892,7 +892,7 @@ async fn recorded_subagents_have_threads_of_their_own() {
     let spawner = ScriptedSpawner::new();
     let config = ChatEngineConfig {
         spawner: Arc::new(spawner.clone()),
-        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        external_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();
@@ -1139,7 +1139,7 @@ async fn what_acp_does_not_do_never_starts_it() {
     for (on, mode) in [(false, RuntimeMode::Auto), (false, RuntimeMode::FullAccess), (true, RuntimeMode::ApprovalRequired)] {
         let spawner = ScriptedSpawner::new();
         let (sink, _events) = mpsc::channel(64);
-        let driver = CodexDriver::new(std::env::temp_dir(), Arc::new(AtomicBool::new(on)));
+        let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), Arc::new(AtomicBool::new(on)));
         // Started at once, with nothing sent yet, as today.
         let _handle = driver.start_session(start_input(mode), sink, Arc::new(spawner.clone()));
         let agent = Agent::spawned(&spawner).await;
@@ -1153,16 +1153,16 @@ async fn what_acp_does_not_do_never_starts_it() {
 #[tokio::test]
 async fn a_chat_goes_from_one_driver_to_the_other_and_back() {
     let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let over_acp = Arc::new(AtomicBool::new(false));
+    let external_acp = Arc::new(AtomicBool::new(false));
     let started = |spawner: ScriptedSpawner| {
-        let (dir, over_acp) = (data.path().to_path_buf(), over_acp.clone());
+        let (dir, external_acp) = (data.path().to_path_buf(), external_acp.clone());
         async move {
-            let config = ChatEngineConfig { over_acp: codex(over_acp), ..ChatEngineConfig::new(dir, Arc::new(|_| {})) };
+            let config = ChatEngineConfig { external_acp: codex(external_acp), ..ChatEngineConfig::new(dir, Arc::new(|_| {})) };
             ChatEngine::start(ChatEngineConfig { spawner: Arc::new(spawner), ..config }).await.unwrap()
         }
     };
     for (turn, acp) in [(1, false), (2, true), (3, false)] {
-        over_acp.store(acp, Ordering::Relaxed);
+        external_acp.store(acp, Ordering::Relaxed);
         // A new engine each time, as after the app was quit.
         let spawner = ScriptedSpawner::new();
         let engine = started(spawner.clone()).await;
@@ -1210,7 +1210,7 @@ async fn compacting_goes_bare_to_a_conversation_that_lacks_the_history() {
     let spawner = ScriptedSpawner::new();
     let config = ChatEngineConfig {
         spawner: Arc::new(spawner.clone()),
-        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        external_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();
@@ -1337,7 +1337,16 @@ impl Agent {
 fn replied(thread: &Value, id: usize, state: &str) -> bool {
     let messages = thread["messages"].as_array().unwrap();
     let at = messages.iter().position(|message| message["id"] == format!("msg-{id}"));
-    state != "completed" || at.is_some_and(|at| messages[at..].iter().any(|message| message["role"] == "assistant"))
+    state != "completed" || at.is_some_and(|at| {
+        if messages[at]["text"] == "/compact" {
+            // Native compaction produces an activity and no assistant text.
+            return thread["activities"].as_array().unwrap().iter().any(|row| {
+                row["kind"] == "context-compaction" && row["payload"]["status"] == "completed"
+                    && row["turnId"] == thread["latestTurn"]["turnId"]
+            });
+        }
+        messages[at..].iter().any(|message| message["role"] == "assistant")
+    })
 }
 
 fn command(value: Value) -> ClientThreadCommand {
@@ -1367,18 +1376,17 @@ fn turn_start(turn: usize) -> ClientThreadCommand {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_a_command_left_running_keeps_its_agent() {
-    use cascade_chat::provider::claude_driver::ClaudeDriver;
     let root = std::path::PathBuf::from(std::env::var("CASCADE_ACP_LIVE").expect("set CASCADE_ACP_LIVE"));
-    let (work, over_acp) = (root.join("work"), Arc::new(AtomicBool::new(true)));
+    let (work, external_acp) = (root.join("work"), Arc::new(AtomicBool::new(true)));
     std::fs::create_dir_all(&work).unwrap();
     let mut input = start_input(RuntimeMode::FullAccess);
     input.cwd = Some(work.to_string_lossy().into_owned());
     let (driver, nap): (Box<dyn ProviderAdapter>, _) = match std::env::var("CASCADE_ACP_LIVE_AGENT").as_deref() {
         Ok("claude") => {
             input.model_selection = Some(serde_json::from_value(json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" })).unwrap());
-            (Box::new(ClaudeDriver::new(std::env::temp_dir(), over_acp)), "sleep 614")
+            (Box::new(ChatDriver::new(AcpAgent::Claude, std::env::temp_dir(), external_acp)), "sleep 614")
         }
-        _ => (Box::new(CodexDriver::new(std::env::temp_dir(), over_acp)), "sleep 613"),
+        _ => (Box::new(ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), external_acp)), "sleep 613"),
     };
     let (sink, events) = mpsc::channel(4096);
     let mut chat = Chat { handle: driver.start_session(input, sink, Arc::new(ProcessSpawner)), events, spawner: ScriptedSpawner::new() };
@@ -1418,7 +1426,7 @@ async fn live_chat_through_both_drivers() {
     for dir in [&data, &workspace] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let over_acp = Arc::new(AtomicBool::new(false));
+    let external_acp = Arc::new(AtomicBool::new(false));
     struct Tools(String);
     impl AgentGateway for Tools {
         fn connection(&self, _: &ThreadId, _: ProviderKind) -> Option<GatewayConnection> {
@@ -1437,7 +1445,7 @@ async fn live_chat_through_both_drivers() {
     let started = Arc::new(std::sync::Mutex::new(Vec::new()));
     let config = ChatEngineConfig {
         spawner: Arc::new(Noted(started.clone())),
-        over_acp: codex(over_acp.clone()),
+        external_acp: codex(external_acp.clone()),
         agent_gateway: Some(Arc::new(Tools(tools))),
         ..ChatEngineConfig::new(data, Arc::new(|_| {}))
     };
@@ -1490,7 +1498,7 @@ async fn live_chat_through_both_drivers() {
     send(1, "hello", quiet.clone()).await.unwrap();
     ended(1, "completed").await;
     said("1 today's driver: a first turn");
-    over_acp.store(true, Ordering::Relaxed);
+    external_acp.store(true, Ordering::Relaxed);
     // The setting is heard when a session starts: end this one, as quitting does.
     let stop = |n: usize| engine.dispatch(command(json!({ "type": "thread.session.stop", "commandId": format!("stop-{n}"), "threadId": THREAD, "createdAt": "2026-12-26T10:00:00.000Z" })));
     stop(1).await.unwrap();
@@ -1543,8 +1551,12 @@ async fn live_chat_through_both_drivers() {
     ended(8, "completed").await;
     said("7 over ACP again");
     send(9, "and in ask mode", json!({ "runtimeMode": "approval-required" })).await.unwrap();
-    let thread = ended(9, "completed").await;
-    said("8 'ask', by today's driver, at once after ACP");
+    ended(9, "completed").await;
+    said("8 strict Ask immediately after an external ACP turn");
+    send(11, "/compact", json!({ "runtimeMode": "approval-required" })).await.unwrap();
+    let thread = ended(11, "completed").await;
+    assert!(thread["activities"].as_array().unwrap().iter().any(|row| row["kind"] == "context-compaction"));
+    said("9 compacting in built-in Ask");
     let failures: Vec<&Value> = thread["activities"].as_array().unwrap().iter().filter(|a| a["tone"] == "error").collect();
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(*started.lock().unwrap(), ["codex", "codex-acp", "codex-acp", "codex"]);
@@ -1567,7 +1579,7 @@ async fn live_the_rest_of_codex_over_acp() {
     assert!(std::process::Command::new("sh").args(["-c", git]).current_dir(&workspace).status().unwrap().success());
     let config = ChatEngineConfig {
         spawner: Arc::new(ProcessSpawner),
-        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        external_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data, Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();
@@ -1637,7 +1649,7 @@ async fn live_the_rest_of_codex_over_acp() {
     let thread = until(THREAD.into(), "a review", over).await;
     assert_eq!(thread["latestTurn"]["state"], "completed");
     said("a review");
-    assert_eq!(engine.over_acp(ThreadId::new(THREAD)).await.unwrap(), Some(true));
+    assert_eq!(engine.external_acp(ThreadId::new(THREAD)).await.unwrap(), Some(true));
     send(6, "/compact", "default").await;
     let thread = until(THREAD.into(), "compacting", over).await;
     assert!(thread["activities"].as_array().unwrap().iter().any(|row| row["kind"] == "context-compaction" && row["summary"] == "Context compacted"));

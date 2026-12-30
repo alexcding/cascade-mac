@@ -251,8 +251,21 @@ impl CanUseToolRequest {
         let permission_suggestions = request
             .get("permission_suggestions")
             .and_then(Value::as_array)
-            .filter(|suggestions| !suggestions.is_empty())
-            .cloned();
+            // Only a grant for this tool can back the session button.
+            // Never forward a mode change, directory grant or a mixed bundle.
+            .map(|updates| updates.iter().filter(|update| {
+                update["destination"] == "session" && update["type"] == "addRules" && update["behavior"] == "allow"
+                    && update["rules"].as_array().is_some_and(|rules| !rules.is_empty() && rules.iter().all(|rule| {
+                        if rule["toolName"] != tool_name || tool_name.contains('*') { return false; }
+                        let scope = rule.get("ruleContent");
+                        if matches!(tool_name.as_str(), "Bash" | "PowerShell") {
+                            return scope.and_then(Value::as_str).is_some_and(|command| !command.is_empty()
+                                && !command.contains('*') && input.get("command").and_then(Value::as_str) == Some(command));
+                        }
+                        scope.is_none_or(|value| value.as_str().is_some_and(|text| !text.is_empty() && !text.contains('*')))
+                    }))
+            }).cloned().collect::<Vec<_>>())
+            .filter(|suggestions| !suggestions.is_empty());
         Ok(Self {
             tool_name,
             input,
@@ -313,6 +326,27 @@ pub fn parse_line(line: &str) -> Result<Option<CliLine>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_grant_is_only_for_the_requested_tool() {
+        let parse = |rules: Value| CanUseToolRequest::parse(&json!({
+            "tool_name":"Bash", "input":{"command":"ls"}, "permission_suggestions":rules
+        })).unwrap().permission_suggestions;
+        let grant = json!({"destination":"session","type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls"}]});
+        let mut unsafe_rules = vec![
+            json!({"destination":"session","type":"setMode","mode":"bypassPermissions"}),
+            json!({"destination":"session","type":"addDirectories","directories":["/"]}),
+        ];
+        for (path, value) in [("/destination","localSettings"),("/rules/0/toolName","Write"),("/rules/0/ruleContent","ls *"),
+            ("/rules/0/ruleContent","pwd"),("/behavior","deny")] {
+            let mut update = grant.clone();
+            *update.pointer_mut(path).unwrap() = json!(value);
+            unsafe_rules.push(update);
+        }
+        assert!(parse(json!(unsafe_rules)).is_none());
+        unsafe_rules.push(grant.clone());
+        assert_eq!(parse(json!(unsafe_rules)), Some(vec![grant]));
+    }
+
     use super::*;
 
     #[test]

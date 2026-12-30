@@ -147,6 +147,7 @@ enum ChatDemo {
             stopped.remove(target.task)
             Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append((files.indices.map { "[Image #\($0 + 1)]" } + [text]).joined(separator: " ")) }
         }
+        func step(on mac: PairedMac, task: String, step: String) async throws -> String { throw RemoteError(message: "No such step") }
         /// Held until there is something new, as a Mac holds it.
         func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript {
             // As long as a Mac over mobile data takes.

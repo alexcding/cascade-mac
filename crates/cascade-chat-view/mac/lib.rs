@@ -6,7 +6,7 @@ use cascade_chat_view::{
     editor::Editor,
     native::Mounted,
     review::Review,
-    rune_chat::Surface,
+    rune_chat::{Older, Surface},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +18,7 @@ use std::{
 /// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
 /// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`),
 /// 7 wake the canvas (can come from an image decoder thread), 8 near the first row,
-/// 9 first settled chat frame, 10 a wake in so many seconds, 11 an editor's text changed.
+/// 9 first settled chat frame, 10 a wake in so many seconds, 11 an editor's text changed, 12 preview a rendered image.
 type Told = extern "C" fn(u32, u8, *const u8, usize);
 
 enum Shown {
@@ -161,6 +161,11 @@ cascade_chat_view::thread_functions!();
 pub unsafe extern "C" fn cascade_chat_show(id: u32, items: *mut Page, fresh: bool) {
     let items = *unsafe { Box::from_raw(items) };
     chat(id, |s| s.set(items, fresh))
+}
+/// What is before its first message: 0 nothing, 1 more, 2 on its way, 3 it could not be had, and a press asks for it again (8).
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_older(id: u32, older: u8) {
+    chat(id, |s| s.older(Older::of(older)))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_folder(id: u32, p: *const u8, n: usize) {

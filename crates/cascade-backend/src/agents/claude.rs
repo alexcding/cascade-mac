@@ -27,7 +27,6 @@ impl AgentProbe for Claude {
         id: "claude", command: "claude", queues_mid_turn: true, queue_key: "\r", chat_provider: "claudeAgent",
         display_name: "Claude Code",
         compact_prompt: Some("/compact"),
-        acp_compact_prompt: None,
     };
     /// Checked against Claude Code 2.1.278: it reports `SessionStart` at launch, `/resume` and
     /// `/clear`, and a nested `claude -p` fires the session's hooks from outside the terminal's

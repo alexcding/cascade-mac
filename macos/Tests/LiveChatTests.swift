@@ -89,8 +89,8 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         try await eventually("read") { live.thread != nil && live.error == nil }
     }
 
-    /// Older messages that could not be read are asked for again, with nobody scrolling.
-    @Test func olderMessagesAreAskedForUntilTheyCome() async throws {
+    /// Older messages that could not be read are asked for again when the reader asks, and the chat is read on meanwhile.
+    @Test func olderMessagesThatDidNotComeAreAskedForAgain() async throws {
         let backend = ThreadBackend()
         backend.earlier = true
         let live = try await open(backend)
@@ -100,6 +100,12 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         live.chat.onNearTop()
         try await eventually("asked") { backend.parts.last?.last == 10 }
         backend.away = false
+        try await Task.sleep(for: .milliseconds(200))
+        live.changed()
+        try await eventually("read on") { backend.parts.last == ChatPart(last: 0, from: "q0") }
+        #expect(backend.parts.filter { $0.last == 10 }.count == 1, "not by itself")
+        try await Task.sleep(for: .milliseconds(200))
+        live.chat.onNearTop()
         try await eventually("asked again") { backend.parts.filter { $0.last == 10 }.count == 2 }
         // They came: the next read is of the part there is.
         try await Task.sleep(for: .milliseconds(200))

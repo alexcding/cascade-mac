@@ -12,6 +12,7 @@
 mod flight;
 pub(crate) mod knowledge;
 pub(crate) mod titles;
+pub(crate) mod steps;
 mod transcript;
 mod workspace;
 
@@ -43,7 +44,7 @@ use cascade_chat::{
             ThreadTurnDiff, PROVIDER_SEND_TURN_MAX_FILE_BYTES, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
         },
     },
-    provider::acp::{AcpAgent, OverAcp},
+    provider::acp::{AcpAgent, ExternalAcp},
     provider::attachment_projection::is_attachment_id,
     provider::process::{ChildProcess, ProcessSpawner, SpawnSpec, Spawner},
     ChatEngine, ChatEngineConfig, ChatEngineEvent, ChatError,
@@ -55,6 +56,8 @@ use tokio::sync::broadcast;
 use crate::{agents::{self, Agent}, cli, AppState, Event};
 
 pub(crate) use transcript::transcript_thread;
+#[cfg(test)]
+pub(crate) use transcript::transcript_thread_in;
 
 /// The engine, once started, and what the RPCs keep between calls.
 pub struct Chat {
@@ -68,13 +71,13 @@ pub struct Chat {
     /// The engine's attachments root, `<data>/chat/attachments`, under which the agent gateway
     /// keeps inline visuals (`gateway/visuals/store.rs`).
     attachments: OnceLock<PathBuf>,
-    /// `OVER_ACP`, as the engine reads it.
-    over_acp: OverAcp,
+    /// `EXTERNAL_ACP`, as the engine reads it.
+    external_acp: ExternalAcp,
 }
 
 impl Default for Chat {
     fn default() -> Self {
-        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), over_acp: OverAcp::default() }
+        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), external_acp: ExternalAcp::default() }
     }
 }
 
@@ -93,16 +96,9 @@ const STATUS_TTL: Duration = Duration::from_secs(120);
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The settings that have an agent's chats driven over ACP: "true", or anything else, which is off.
-/// With nothing stored it is as [`over_acp_unasked`] says.
-pub(crate) const OVER_ACP: [(&str, AcpAgent); 2] = [("chat_acp_codex", AcpAgent::Codex), ("chat_acp_claude", AcpAgent::Claude)];
-
-/// Whether an agent's chats go over ACP when nobody has said. Codex's do where the app brings the program
-/// for it. Claude's never: its adapter is built on Anthropic's Agent SDK, whose terms are not those of the
-/// person's own Claude Code (`docs/ACP-CHAT.md`, "Why Claude stays a choice").
-pub(crate) fn over_acp_unasked(agent: AcpAgent) -> bool {
-    agent == AcpAgent::Codex && cli::bundled(agent.program()).is_some()
-}
+/// Opt-in external transports. The built-in ACP ports need only the provider CLI.
+/// Keep the existing keys so explicit choices still apply on the next launch.
+pub(crate) const EXTERNAL_ACP: [(&str, AcpAgent); 2] = [("chat_acp_codex", AcpAgent::Codex), ("chat_acp_claude", AcpAgent::Claude)];
 
 impl Chat {
     pub fn engine(&self) -> Option<&ChatEngine> {
@@ -115,8 +111,8 @@ impl Chat {
     }
 
     /// Heard by the next session to start: a chat at work keeps the driver it has.
-    pub(crate) fn set_over_acp(&self, agent: AcpAgent, on: bool) {
-        self.over_acp.of(agent).store(on, Ordering::Relaxed);
+    pub(crate) fn set_external_acp(&self, agent: AcpAgent, on: bool) {
+        self.external_acp.of(agent).store(on, Ordering::Relaxed);
     }
 
     /// Stops every chat's CLI and saves what is unsaved. The engine refuses calls afterwards.
@@ -134,7 +130,7 @@ pub async fn start(state: &AppState, data_dir: &Path) {
         data_dir: data_dir.join("chat"),
         spawner: Arc::new(CliSpawner),
         adapters: None,
-        over_acp: Default::default(),
+        external_acp: Default::default(),
         publish: publisher(state.events.clone()),
         git: Some(Arc::new(CliGit)),
         text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -150,11 +146,11 @@ pub(crate) async fn start_with(state: &AppState, mut config: ChatEngineConfig) -
     let scratch = config.data_dir.join(SCRATCH_FOLDER);
     let attachments = config.data_dir.join("attachments");
     config.publish = crate::device::service::releasing_devices(state, removing_visuals(attachments.clone(), config.publish));
-    for (setting, agent) in OVER_ACP {
+    for (setting, agent) in EXTERNAL_ACP {
         let on = state.db.config_value(setting).await?;
-        state.chat.set_over_acp(agent, on.map_or_else(|| over_acp_unasked(agent), |on| on == "true"));
+        state.chat.set_external_acp(agent, on.as_deref() == Some("true"));
     }
-    config.over_acp = state.chat.over_acp.clone();
+    config.external_acp = state.chat.external_acp.clone();
     let engine = ChatEngine::start(config).await?;
     if let Err(engine) = state.chat.engine.set(engine) {
         engine.shutdown().await;
@@ -1046,9 +1042,7 @@ async fn list_commands(app: &AppState, raw: Value) -> RpcResult {
     Ok(json!({ "commands": commands, "source": "cascade" }))
 }
 
-/// Compaction is a turn whose prompt the CLI takes as its compact command (`/compact` for Claude
-/// Code, which runs it in a headless session as in a terminal). A CLI with no such prompt, Codex by
-/// its own protocol, answers `unavailable`.
+/// The driver translates the compact command into its CLI's native operation.
 async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
     let ThreadParams { thread_id, .. } = params(raw)?;
     let engine = engine(app)?;
@@ -1062,16 +1056,7 @@ async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
         .unwrap_or_default()
         .to_owned();
     let profile = Agent::of_chat_provider(&provider).map(|agent| agent.profile());
-    let mut prompt = profile.and_then(|profile| profile.compact_prompt);
-    if let (None, Some(over_acp)) = (prompt, profile.and_then(|profile| profile.acp_compact_prompt)) {
-        // Over ACP alone, which the Ask mode is never driven over. A session that runs keeps the way it
-        // has, whatever the setting says since.
-        let asks = thread.runtime_mode == cascade_chat::contracts::orchestration::RuntimeMode::ApprovalRequired;
-        let runs = engine.over_acp(ThreadId::new(&thread_id)).await.map_err(RpcError::internal)?;
-        let set = || app.chat.over_acp.codex.load(Ordering::Relaxed);
-        prompt = (!asks && runs.unwrap_or_else(set)).then_some(over_acp);
-    }
-    let prompt = prompt
+    let prompt = profile.and_then(|profile| profile.compact_prompt)
         .ok_or_else(|| RpcError::unavailable("This provider cannot compact a conversation."))?;
     let command: ClientThreadCommand = serde_json::from_value(json!({
         "type": "thread.turn.start",

@@ -123,6 +123,8 @@ struct UsageSnapshot: Decodable, Equatable, Sendable {
         let session: Window?
         let weekly: Window?
         let scoped: [Window]?
+        var source: String? = nil
+        var fromSessionLog: Bool { source == "sessionLog" }
     }
     /// One agent CLI's figures: its use, and its plan's allowance windows.
     struct AgentUsage: Decodable, Equatable, Sendable {
