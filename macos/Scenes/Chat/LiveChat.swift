@@ -42,8 +42,6 @@ import Observation
     @ObservationIgnored private var from: String?
     @ObservationIgnored private var earlier = false
     @ObservationIgnored private var wantsOlder = false
-    /// How often in a row it could not be read.
-    @ObservationIgnored private var failures = 0
     /// Kept for when it is gone back to: it reads nothing until then.
     @ObservationIgnored private var resting = false
     /// The thread's last error, not to be shown again once dismissed.
@@ -84,6 +82,7 @@ import Observation
         chat.onNearTop = { [weak self] in
             guard let self, earlier, !wantsOlder else { return }
             wantsOlder = true
+            chat.askedOlder()
             read()
         }
         chat.onThread = { [weak self] in self?.onEvent(.openThread($0)) }
@@ -114,31 +113,30 @@ import Observation
             do {
                 let snapshot = try await backend.snapshot(threadID: id, part: part)
                 guard let self, !retired else { return }
-                failures = 0
                 if older { wantsOlder = false }
                 from = snapshot["from"]?.string
                 earlier = snapshot["earlier"]?.bool ?? false
-                await take(snapshot)
+                await take(snapshot, older: older)
             } catch {
-                self?.failures += 1
                 self?.failedToRead(error)
+                // Not asked for again by itself: the reader is told, and may.
+                if older, let self { wantsOlder = false; chat.failedOlder() }
             }
             let took = ContinuousClock.now - begun
             try? await Task.sleep(for: max(.milliseconds(50), min(took * 3, .seconds(1))))
             guard let self else { return }
             reading = nil
-            if stale, !resting { return read() }
-            // What the reader waits for at the top is asked for again, less and less often.
-            guard wantsOlder, failures > 0, !resting else { return }
-            try? await Task.sleep(for: .seconds(min(30, 1 << min(failures, 5))))
-            if wantsOlder, !resting, reading == nil { read() }
+            if stale, !resting { read() }
         }
     }
 
     private func failedToRead(_ error: any Error) { if !retired, thread == nil { self.error = error.localizedDescription } }
 
-    private func take(_ snapshot: JSONValue) async {
-        guard let read = await Task.detached(priority: .userInitiated, operation: { ChatThread(snapshot: snapshot) }).value, !retired else { return }
+    private func take(_ snapshot: JSONValue, older: Bool) async {
+        guard let read = await Task.detached(priority: .userInitiated, operation: { ChatThread(snapshot: snapshot) }).value, !retired else {
+            if older { chat.failedOlder() }
+            return
+        }
         let first = thread == nil
         // What stopped it from being read before is over.
         if first { error = nil }
@@ -151,7 +149,7 @@ import Observation
         answered.formIntersection(read.requests.map(Self.key))
         let there = Set(read.said.map(\.id))
         sent.removeAll { there.contains($0.id.uuidString.lowercased()) }
-        chat.receive(snapshot)
+        chat.receive(snapshot, earlier: earlier, older: older)
         chat.setSending(sent)
         if read.error == nil { dismissed = nil } else if read.error != dismissed, !read.running { error = read.error }
         refresh()
@@ -164,8 +162,7 @@ import Observation
 
     private static func key(_ request: ChatThread.Request) -> String { "\(request.id):\(request.generation ?? ""):\(request.refusals.count)" }
     private var asked: ChatThread.Request? { thread?.requests.first { !answered.contains(Self.key($0)) } }
-    /// What a paired Mac's chat asks is answered there.
-    var permission: AgentPermissionPrompt? { context.remote ? nil : asked?.prompt }
+    var permission: AgentPermissionPrompt? { asked?.prompt }
     var agentName: String { AgentDrivers.of(chatProvider: selection?.provider)?.shortName ?? String(localized: "The agent") }
 
     var hasTerminal: Bool { false }

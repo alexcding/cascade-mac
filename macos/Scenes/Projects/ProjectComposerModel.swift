@@ -221,9 +221,6 @@ import Observation
         return nil
     }
 
-    private var shellBranch: String {
-        typed.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression)
-    }
     private var taskBranch: String {
         ProjectSessionStart.uniqueBranch(ProjectSessionStart.branchName(for: typed), taken: Set(branches).union(worktreeBranches))
     }
@@ -485,9 +482,8 @@ import Observation
                 if agent != .shell { prompt = message }
             }
         } else if namesBranch {
-            let branch = shellBranch
-            if let problem = ProjectSessionStart.branchNameError(branch) { inputError = problem; return }
-            creation.branch = branch; creation.createBranch = !branches.contains(branch)
+            // As typed: the backend makes a name git takes of it (`local::branch_name`).
+            creation.branch = typed; creation.createBranch = !branches.contains(typed)
         } else {
             creation.branch = taskBranch; creation.createBranch = true
             // Nothing typed: a fresh branch, no title and no first prompt, the agent waiting.

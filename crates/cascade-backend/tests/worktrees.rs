@@ -468,6 +468,18 @@ async fn a_session_is_created_in_one_request_reusing_or_making_its_worktree() {
     assert_eq!(tasks.as_array().map(Vec::len), Some(1));
     assert_eq!(tasks[0]["id"], session["id"]);
 
+    // Typed as words, a new branch is named for git here, whoever asked. Nothing to name it by is refused.
+    let (status, words) = post(&app, "/api/sessions", json!({"projectId":project_id,"branch":" fix the login ","createBranch":true,"base":"main","cli":"claude"})).await;
+    assert_eq!(status, StatusCode::OK, "{words}");
+    assert_eq!((&words["branch"], &words["worktree"]), (&json!("fix-the-login"), &json!(root.join("app.worktrees/fix-the-login"))));
+    let (status, nothing) = post(&app, "/api/sessions", json!({"projectId":project_id,"branch":"???","createBranch":true,"base":"main"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{nothing}");
+    // Git's own names for the checkout's commit, which would leave the session on no branch.
+    for name in ["@", "HEAD", "head"] {
+        let (status, refused) = post(&app, "/api/sessions", json!({"projectId":project_id,"branch":name,"createBranch":true,"base":"main"})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {refused}");
+    }
+
     // The same branch again reuses the worktree; the session is new and titled by the branch.
     let (status, again) = post(&app, "/api/sessions", json!({"projectId":project_id,"branch":"feat/one"})).await;
     assert_eq!(status, StatusCode::OK, "{again}");

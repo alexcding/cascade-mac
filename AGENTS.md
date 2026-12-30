@@ -200,6 +200,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   build title turns a spinner for. Creating a session selects it, so a new one is warmed too. The module is IDE-neutral: each IDE contributes a `Plan` from
   its own module, and an IDE with no plan reports `ready`. It is background and non-fatal — a
   failed warm-up never blocks a session.
+- **A new branch's name is made where the session is** (`local::branch_name`, called by `sessions::create`): words typed on this
+  Mac, a paired one or an iPhone go as they are, and the Mac that makes the worktree puts hyphens for what git refuses. No client does it.
 - **Worktree creation never touches the network.** It adds from what the checkout has and
   only fetches when adopting a branch that is not local yet — a fetch on the create path
   cannot succeed and once froze New Session for a minute. The one opt-in exception is
@@ -280,7 +282,7 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **Pinned stands over Tasks, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
   and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Tasks is sorted by, and never
   filtered out. A pinned row is listed nowhere else; a pinned project takes its sessions with it, but for those pinned themselves. A pin is
-  the window's, kept with the order: the backend is not told, and a paired Mac's rows are pinned here alone, first in its section.
+  the window's, kept with the order: the backend is not told. A paired Mac's rows are pinned here alone, in the same section and order, with the Mac's name after theirs, and are there while it is.
 - **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
   loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
   does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
@@ -313,13 +315,25 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   question panel (`user-input.requested`, answered by `thread.user-input.respond`; its Cancel
   declines). Its "Always allow" is offered only where Claude's "don't ask again" keeps its rules
   for this session alone (`Choice::session_only`, answered as `prompt::LASTING`), since the page
-  names no other place; a plan, which the page shows on one line, is approved in the terminal. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
+  names no other place; a plan is shown whole and allowed there, each edit still asked about. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
   answers nothing, and the CLI asks in its terminal. With no chat on screen to show it a prompt
   goes back to the terminal at once, unless the CLI shows its own beside the hook
   (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
   Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → CLIs → Codex
   permissions turns it off (`CodexDriver.yolo`): it asks nothing, so nothing reaches the bridge.
+- **What a terminal's agent asks is answered from the iPhone too** (`remote/listener.rs` `session_answer`, `ios/Scenes/AgentAskCard.swift`):
+  the phone reads it with the conversation (`asks=true` → `asks`, each prompt whole, as the Mac's own card has it) and answers by the
+  prompt's ID, so a late answer is never a later prompt's. The backend refuses what was not offered, an allow of what was cut short, and one that
+  keeps a rule past the session (`Permissions::answer_from_afar`). Claude's hook waits four hours, as its terminal asks beside it;
+  Codex's waits five minutes, and a prompt nothing on the Mac shows (`unshown`) stays only while a phone reads that conversation. A chat's
+  own requests, ACP's among them, go the same way, read by both apps in `ChatRequest` and taken by `chat::answer_from_afar`: the one
+  thing a paired device may tell a chat. Another Mac shows and answers the same (`RemoteAsks`, told with the conversation; `RemoteChatAnswers`),
+  its message goes to the Mac that runs the CLI, which types it (`session-send`), and its message box has the session's own draft (`RemoteDraft`) and completes that Mac's commands and files. A prompt
+  no hook tells of is read from the terminal's screen where the CLI's adapter can (`AgentDriver.screenPrompt`, `ScreenAsks`): offered in the same list (`/api/agent/permission/screen`), a yes for this once or a no,
+  and pressed in the terminal only with the same prompt seen there still and its marker on the yes. Any other shows as a note to answer on the Mac.
+- **A session's draft is one value, and the last change wins** (`DraftSync`, `SessionInput`; `docs/CHAT-SYNC.md`): the Mac that owns the session holds it, and every chat box and the CLI's own text field show it.
+  `PromptMirror` keeps the field in step and knows no CLI; each driver reads its own (`AgentDriver.promptField`). Whatever else writes to the prompt holds the mirror (`hold`, `release`) or tells it (`typedThere`).
 - **A list a command opens in the terminal is shown in the chat** (Codex's `/review`: what to review, then a branch,
   a commit or instructions). No hook tells of one, so the app reads it from the terminal's rows (`AgentDriver.menuReader`,
   `CodexMenu`, told by the keys at the screen's foot) and draws it in the message box's place (`AgentMenuPanel`).
@@ -330,11 +344,22 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
-- **A paired Mac's session has the pane column too** (`RemoteSessionPane`, `AppCoordinator.shownRemoteSession`): its tabs in the strip, picked
-  here and opened or closed there, and the picked one's pictures under it, mounted only while the pane is open. A pinch or a drag on a tab,
+- **A paired Mac's session has the pane column too** (`RemoteSessionPane`, `AppCoordinator.shownRemoteSession`): its tabs in the strip, a "+" after them, picked,
+  opened and closed here (`open-tab`, `close-tab`, `go-tab`; `AppViewModel.changeRemoteTab` there, offered where its state says what it `opens`),
+  and the picked one's pictures under it, mounted only while the pane is open. A click gives the picture the keyboard: what is typed goes with the next
+  picture asked for (`RemoteStroke`), to a web page or a terminal alone and only where its pictures say `types`, and is given to that view itself,
+  never to the event queue. It is never sent twice. A chat, a file and a diff are only looked at. The
+  Simulator's tab is the device's own video on the line a phone has (`RemoteSimulatorView`, `SimulatorModel` for both apps), touched with the mouse. A pinch or a drag on a tab,
   here or on the phone, is done to the page on its own Mac (`BrowserViewport`, `Input.zoom`), sent only where its pictures say `zooms`.
+- **A session's terminal is as large as the Mac using it has room for** (`TerminalSession.fit`): another Mac asks for its own grid (`fit-terminal`,
+  `RemoteTerminalModel.fit`) when it attaches, is resized, or is clicked or typed in, and the Mac it runs on takes its size back when someone opens, clicks
+  or types in it there, or brings the app forward with it on screen. A refusal is an older Cascade's: its terminal keeps that Mac's size. A phone asks for no size.
 - **What a paired phone watches is pushed to it, and held to what it has shown** (`remote/live.rs`, `flow.rs`; `docs/remote/07-browser.md`):
   a tab's pictures or the simulator's own video. Late pictures are never sent: skip before the encoder, never after it.
+- **Paired devices talk over QUIC where it passes, on the same port as TCP** (`remote/quic.rs`; `docs/remote/09-realtime.md`): TCP first, QUIC behind it,
+  and back to TCP when it goes silent. What a person waits on goes before files and video (`quic::urgency`; a new route a person types or speaks through is named there).
+  The phone's draft has no timer: an edit goes as it is made, and the Mac holds a read until its own changes. A message and a piece of a recording may be
+  asked for again, and are taken once (`DictationService.send`, `exchange`): never retry a write that has no such name.
 - **A paired phone reaches this Mac from another network through iCloud's introduction** (`docs/remote/08-anywhere.md`).
   The phone leaves a signed offer in the Mac's zone of the person's private CloudKit database, the app hands it to the
   backend (`RemoteMeeting`, `POST /api/remote/tunnel`), and the two connect directly over QUIC (`remote/punch.rs`,
@@ -384,7 +409,7 @@ in each window, and the views it kept were most of what a page held.
   loaded, and a web view, a terminal or a chat's drawn view. The view is made when its screen is shown and let go when it is
   left: one page at a time is on the right (`ScreenColumnController`), and coming back makes it again from the model.
   From session to session the page stays and is given the next one's model (`SessionWorkspaceController.show`, `TerminalPaneController.show`,
-  `TranscriptChatOverlay.show` with its message box and glass menu, the toolbar's title), as a table's cell is given another row: made anew, most of a switch went to it. What a view follows of a model
+  `TranscriptChatOverlay.show` with its message box and quick menu, the toolbar's title), as a table's cell is given another row: made anew, most of a switch went to it. What a view follows of a model
   must then be ended and followed anew in `show`.
 - **A view follows its model with `Observing`** (`Utilities/Observing.swift`): what the closure reads is watched, and it runs again on
   the main queue's next turn. The view holds it and ends it in `isolated deinit`. Never set a model from inside one it reads.
@@ -432,12 +457,15 @@ the message box is the app's over its foot (`TerminalChatPage`). `TerminalChat` 
   keeps the thread, read from the chat RPC (`ChatPageBackend`) and moved on by its `chat-thread` events, and `LiveChat` sends
   Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
   A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
-- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (tool calls and thinking are kept for its last 4 MB alone,
-  `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI.
+- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread, of which the app has a copy synced as an iPhone's and a paired Mac's are (`GET /api/session-chat`, `remote/sync.rs`, `docs/CHAT-SYNC.md`): one read, which tells of the agent and what it asks too,
+  its latest 50 items first and older pages as the reader nears them, and what is written in the box is typed into the terminal's CLI. A tool call is a short row in it (`brief`, `chat/steps.rs`);
+  what is in one is read as it is opened (`ChatSteps`), kept in memory while it is open, and never in a file.
 
 Both, on the iPhone too, are read from their end (`ChatPart`, one for both apps): the last two of the person's messages with what came of them, further back until
 there are about two windows of text (`agents::first_ask`), so that a chat shows at once, and ten more each time
-the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. A chat
+the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. The room
+over the first message says when those take over 0.2 seconds, and offers another try when they could not be had (`Chat::top` in the view, `makeRoom` on the iPhone).
+It stays that size whatever it says, so nothing read moves. A chat
 switched to is where it was left, or at its end if it was left there, and one never opened starts at its end. To hold that and to
 come back at once, `AppCoordinator` keeps the chats left last (`keptChats`, twelve), resting: they read nothing until gone back to.
 The chat before stays on screen until the one gone to is drawn as it stays, laid out and at its end (`ChatStage`, the view's
@@ -448,11 +476,11 @@ the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.l
 new-chat forms have the same box with no conversation behind it (`StartPage` over a `ChatComposing` model); there `/` is offered only where the
 CLI runs a command given as its first prompt (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`.
 An image the agents take (PNG, JPEG, GIF, WebP) goes with the message; any other file or folder becomes an `@path` mention (`ChatPagePick`).
-The box is one sheet of the system's clear Liquid Glass (`ComposerSheet`; `ComposerGlass`, which the session's glass menu shares: a soft shadow round it and, on a light page, a line for the edges that page hides), what is behind it faint in the box's own shape, the text on it and one row of controls at its foot, the
+The box is one painted sheet (`ComposerSheet`; `RaisedSheet`, a little off the page's colour with a one-pixel line and a soft shadow, which the quick menu and a terminal's draft line and microphone stand on too), never the system's Liquid Glass, the text on it and one row of controls at its foot, the
 conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). New Task's box has a grey tray on top
 with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows no permission
 mode, which the app does not know, but the session's own model and context.
-Over a session's chat, at its top right, is a glass menu (`SessionQuickMenu`): the IDE and Run, its changes, and its
+Over a session's chat, at its top right, is a thin strip of icons (`SessionQuickMenu`): the IDE and Run, its changes, and its
 pull request if it was started from one. It stands beside the conversation and is not there where the margin has no room for it.
 
 ## The Simulator pane
@@ -884,7 +912,7 @@ user collapses from the divider is told back to the workspace.
   must not reach into that zone: a view drawn into the top safe area covers the strip and takes its
   clicks. `SessionWorkspacePane` places the body under it.
   The session toolbar is the title leading (its project's name, quiet, then a slash and its own) and Terminal / Chat trailing. An Xcode project's title
-  (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the log is nowhere else), and a menu each for the scheme and
+  (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the pane's Output), and a menu each for the scheme and
   the run destination, then the session's Pin, Rename… and Auto Rename (its agent names it, saved at once). There is nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and
   in the message box in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
@@ -892,36 +920,32 @@ user collapses from the divider is told back to the workspace.
   switcher at its foot (`AgentSwitchNoticeView`), which switches when the modifiers are let go, as
   ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch
   (`WindowToolbarItem.agentMode`, `AgentModeSwitch`): the review bar's own switch (`PillBar`), icons only, its
-  chosen side Liquid Glass, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is New Tab's "+" and the pane's own toggle (the
+  chosen side Liquid Glass, as the pane's icons beside it are, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is Maximize Panel, only while the pane is open, and the pane's own toggle (the
   `sidebar.right` symbol) in one glass capsule, at the window's
-  edge, which the strip keeps clear of (`PaneControls.inset`). They are one toolbar item with one view (`PaneControls`), never items
+  edge, which the strip keeps clear of (`PaneControls.inset`). They are drawn as AppKit draws its own symbols, size and ink measured. They are one toolbar item with one view (`PaneControls`), never items
   put in, hidden or shown: AppKit slides those over half a second whatever the animation context says, and going to a session whose
-  pane is open must not move anything. New Tab is there only
-  while the pane is open, and drops the same list as a native menu (`ToolbarMenu`). The toggle is our
+  pane is open must not move anything. The toggle is our
   own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
-  through the workspace, which the column follows. Maximize Panel is in that capsule too, after
-  New Tab. Maximized, the screen's column is folded and its
+  through the workspace, which the column follows. Maximized, the screen's column is folded and its
   toolbar items go with it.
-  Every tab is in the one strip and the one order (`WorkspaceContext.tabs`): web pages, open
-  files, and the tools (`WorkspaceTool`) — Diff, the Simulator, Files (which browses the worktree
-  as a tree), Terminal (a shell of its own in the
-  worktree) and Chat (a headless chat of its own in the session's worktree, `PaneChatView`; see "Chat sessions"). The active tab decides what
-  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
-  the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
-  changed files' toggle); over a web page that row is its navigation and address (`AddressRow`),
-  whose suggestions hang under it. A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the
+  Liquid Glass switch Terminal / Chat is (`PillBar`): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
+  listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built. An icon goes
+  back to its kind's tab shown last, or opens the first. Under the icons is one row and never two, one component for every kind (`TabRow`):
+  the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
+  (`AddressRow`); Files has the row once a file is open beside its explorer. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
+  kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' grey track) share it equally, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Diff's tab goes through the app, which loads the changes first, and over it
+  the pane's next row is its review controls (`ReviewBar`: Changes and History on the Dashboard's switch, Commit and Push, the
+  changed files' toggle); over a web page it is Back and Forward, then the pages' tabs (`AddressRow`),
+  the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing under that switch is glass: the pane's other shapes are painted (`BarCapsule`, `RaisedThumb`, `RaisedSheet`). A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
-  `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, as Raycast Agents' panel has: no address row, only
-  a centred grid of cards for what it can become (`BrowserStartPage`), what the toolbar's "+" lists;
-  a tool picked replaces it, and Web Page brings its address row. A pane with no tab opens a New Tab
-  for itself, so the strip is never empty, and New Tab takes that one rather than opening a second. The
-  Files explorer is a Files tab that stays
+  `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A new web page has its address row and the favorites (`BrowserWebStart`). A pane brought in with no tab opens Diff, or a web page
+  where there are no changes to show, so it is never empty. The Files explorer stays
   open, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
   with as many tabs as are opened, as pages are (`WorkspaceToolTab`); the others have one each. Closing
-  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, after
-  the toolbar's "+", folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
+  the last web page, or the last tab of all, leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, before the pane's toggle, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
   `MainToolbarController` edits the toolbar in place, taking out and putting in only the items
   that changed, rather than making a new toolbar, which re-laid out every item and jolted the
   whole bar.

@@ -104,7 +104,9 @@ pub async fn resolve_worktree(Query(query): Query<LocalQuery>) -> ApiResult<Valu
 }
 
 fn valid_branch(value: &str) -> bool {
+    // `@` alone is git's own name for HEAD: a worktree added from it is on no branch.
     !value.is_empty()
+        && value != "@"
         && !value.starts_with('-')
         && !value.ends_with('/')
         && !value.ends_with('.')
@@ -117,6 +119,35 @@ fn valid_branch(value: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\|".contains(c))
         && !value.contains("..")
         && !value.contains("@{")
+}
+
+/// `typed` as a new branch's name: itself where git takes it, else its spaces and the characters git
+/// refuses as hyphens, so "Fix the login" is "Fix-the-login". What leaves no name is given back as it
+/// was typed, for `valid_branch` to refuse.
+pub(crate) fn branch_name(typed: &str) -> String {
+    let typed = typed.trim();
+    if valid_branch(typed) {
+        return typed.to_owned();
+    }
+    let plain = typed.replace("..", "-").replace("@{", "-");
+    let segments: Vec<String> = plain
+        .split('/')
+        .map(|segment| {
+            let words: Vec<&str> = segment
+                .split(|c: char| c == '-' || c.is_control() || c.is_whitespace() || "~^:?*[\\|".contains(c))
+                .filter(|word| !word.is_empty())
+                .collect();
+            let joined = words.join("-");
+            let mut name = joined.trim_matches(['.', '-']);
+            while let Some(shorter) = name.strip_suffix(".lock") {
+                name = shorter.trim_end_matches(['.', '-']);
+            }
+            name.to_owned()
+        })
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let name = segments.join("/");
+    if valid_branch(&name) { name } else { typed.to_owned() }
 }
 
 pub async fn create_worktree(
@@ -136,7 +167,7 @@ pub(crate) async fn create_worktree_value(app: &AppState, body: &Value, setup: w
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| ApiError::bad_request("path and branch required"))?;
-    if !valid_branch(branch) {
+    if !valid_branch(branch) || branch.eq_ignore_ascii_case("HEAD") {
         return Err(unprocessable(format!("\"{branch}\" is not a valid branch name")));
     }
     let folder = branch.rsplit('/').next().unwrap_or(branch);
@@ -1256,6 +1287,32 @@ mod removal_tests {
         worktrees::clear_removed(&app);
         let deleted = async { while waiting(&app) > 0 { tokio::time::sleep(Duration::from_millis(5)).await } };
         tokio::time::timeout(Duration::from_secs(10), deleted).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_name_becomes_one_git_takes() {
+        for (typed, name) in [
+            ("feature/Login-2", "feature/Login-2"),
+            ("a--b", "a--b"),
+            ("  Fix the   login ", "Fix-the-login"),
+            ("feature/new thing", "feature/new-thing"),
+            ("fix: login?", "fix-login"),
+            ("bad..name", "bad-name"),
+            ("-x / .hidden/", "x/hidden"),
+            ("notes v2.lock", "notes-v2"),
+            ("修复 登录", "修复-登录"),
+        ] {
+            assert_eq!(branch_name(typed), name, "{typed:?}");
+            assert!(valid_branch(&branch_name(typed)), "{typed:?}");
+        }
+        assert!(!valid_branch(&branch_name("???")), "nothing left to name it by");
+        assert!(!valid_branch(&branch_name(" @ ")), "HEAD, to git");
+        assert!(valid_branch("@me/fix") && valid_branch("fix@2"));
     }
 }
 

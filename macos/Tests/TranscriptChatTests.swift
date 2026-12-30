@@ -52,7 +52,7 @@ import Testing
     }
 
     /// Held strongly by what it builds: a send can finish after the test that started it.
-    func model(remoteDriver: (any AgentDriver)? = nil) -> TranscriptChatModel {
+    func model(remoteDriver: (any AgentDriver)? = nil, hand: ((String) async throws -> Bool)? = nil) -> TranscriptChatModel {
         TranscriptChatModel(
             agentName: "Claude",
             load: { _ in
@@ -69,6 +69,7 @@ import Testing
                 self.entered.append(text)
                 self.submitted.append(submit)
             },
+            hand: hand,
             interrupt: { self.interrupts += 1 },
             commands: { self.commands },
             menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
@@ -141,6 +142,81 @@ import Testing
         }
         #expect(checked == [false, true])
         #expect(input.text.isEmpty && !chat.sending && chat.pendingPrompts == ["from phone"])
+    }
+
+    /// A phone that says what the draft was of its own need not bring its last words first, and the Mac's own draft stays.
+    @Test func aPhonesMessageGoesWhateverTheDraftHere() async throws {
+        let input = SessionInput()
+        input.text = "fix the te"
+        var sent = 0
+        try await input.sendChat("fix the test", was: ["fix the", "fix the te"]) { _ in
+            sent += 1
+            // Its last edit, which was still on its way.
+            input.text = "fix the test"
+        }
+        #expect(sent == 1 && input.text.isEmpty)
+        input.text = "written on the Mac"
+        try await input.sendChat("another", was: [""]) { _ in sent += 1 }
+        #expect(sent == 2 && input.text == "written on the Mac")
+        await #expect(throws: DictationFailure.self) { try await input.sendChat(" ", was: [""]) { _ in Issue.record("Nothing was sent") } }
+        // It was here, and has been sent from the Mac since.
+        input.text = ""
+        await #expect(throws: DictationFailure.self) { try await input.sendChat("run it", was: ["run it"]) { _ in Issue.record("It was sent again") } }
+    }
+
+    @Test func aMessageAskedForTwiceIsTypedOnce() async throws {
+        let service = DictationService()
+        var typed = [String]()
+        service.sendChat = { _, text, _, _ in typed.append(text); try await Task.sleep(for: .milliseconds(20)); if text == "bad" { throw PtyError.closed } }
+        let target = InputTarget(task: "task", run: "run", mode: .chat)
+        let first = DictationService.ChatSend(target: target, text: "one", files: nil, id: UUID(), was: [])
+        async let once: Void = service.send(first, client: "phone")
+        async let again: Void = service.send(first, client: "phone")
+        _ = try await (once, again)
+        try await service.send(first, client: "phone")
+        #expect(typed == ["one"])
+        let bad = DictationService.ChatSend(target: target, text: "bad", files: nil, id: UUID(), was: [])
+        for _ in 0..<2 { await #expect(throws: PtyError.self) { try await service.send(bad, client: "phone") } }
+        #expect(typed == ["one", "bad"])
+    }
+
+    /// The app starts again under a session that goes on: what a phone still has is the draft, not one that was sent.
+    @Test func aPhonesDraftOutlivesTheAppHere() async throws {
+        let target = InputTarget(task: "task", run: "run", mode: .chat)
+        let service = DictationService(), idle = SessionInput()
+        service.resolve = { _ in idle }
+        #expect(try await service.read(.init(target: target, seen: "long message", wait: 0), client: "phone") == "long message")
+        let written = SessionInput(), store = TestDefaults.store("kept-draft")
+        store.set("long message", forKey: "draft")
+        written.keep(under: "draft", in: store)
+        #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "long message more")
+        #expect(store.string(forKey: "draft") == "long message more", "with no box here to keep it")
+        // The box here comes back with what it had kept of it.
+        #expect(written.reconcile("long message") == "long message more")
+        // Once it held one, an empty draft is one that was sent or thrown away.
+        written.text = ""
+        #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "")
+        written.restore("long message")
+        #expect(written.text.isEmpty)
+        let sent = SessionInput()
+        try await sent.sendChat("hello", was: [""]) { _ in }
+        sent.restore("hello")
+        #expect(sent.text.isEmpty)
+    }
+
+    /// Held far longer than the test may take, so that only the change ends it: the whole suite is too busy for a stopwatch.
+    @Test(.timeLimit(.minutes(2))) func theDraftIsToldAsItChanges() async throws {
+        let service = DictationService(), input = SessionInput()
+        service.resolve = { _ in input }
+        let held = Task { await input.changed(from: "", within: .seconds(600)) }
+        for _ in 0..<20 { await Task.yield() }
+        input.text = "typed here"
+        await held.value
+        // One that has not seen it is answered at once, and nothing new is waited for only so long.
+        var read = InputRequest(target: InputTarget(task: "task", run: "run", mode: .chat), seen: "", wait: 5)
+        #expect(try await service.read(read, client: "phone") == "typed here")
+        (read.seen, read.wait) = ("typed here", 0)
+        #expect(try await service.read(read, client: "phone") == "typed here")
     }
 
     @Test(arguments: ["look", "", "/review"]) func filesGoWithAPhonesMessage(text: String) async throws {
@@ -254,6 +330,8 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
     await chat.send("c")
+    // At work on it: one back at its prompt lets go of the bubble after three seconds, which a busy Mac may take to get here.
+    chat.setAgentState(busy: true, idle: false)
     fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("a", at: Date().addingTimeInterval(-600))], hooks: "installed")
     await chat.refresh()
     #expect(chat.pendingPrompts == ["c"])
@@ -729,8 +807,8 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     #expect(fixture.replies.count == 2)
 }
 
-/// An approval is answered through the permission route; one too long to have been shown whole, or a plan, goes to the terminal
-/// instead.
+/// An approval is answered through the permission route; one too long to have been shown whole goes to the terminal
+/// instead. A plan is shown whole.
 @MainActor @Test func approvalsAreAnsweredThroughThePermissionRoute() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
     fixture.show(chat)
@@ -752,8 +830,35 @@ private func command(_ name: String, _ description: String = "", hint: String = 
                                                    .init(id: "deny", role: "deny")], plan: "1. Do it")
     let asked = AgentPermissionPrompt(id: "p6", details: .init(tool: "ExitPlanMode", detail: "", reason: "", prompt: plan))
     fixture.watcher?.show(asked)
-    try await chat.decide(asked, "acceptForSession")
-    #expect(fixture.answers.last! == ("p6", "pass") && fixture.terminalShown == 2)
+    try await chat.decide(asked, "accept")
+    #expect(fixture.answers.last! == ("p6", "allow") && fixture.terminalShown == 1 && chat.permission == nil)
+}
+
+/// Claude suggests something in grey at an empty prompt, which reads here as a draft. The Mac it is on knows better, and types the message.
+@MainActor @Test func aPairedMacsMessageIsTypedByThatMacWhateverItsPromptLooksLikeHere() async {
+    let rule = String(repeating: "─", count: 60), fixture = ChatFixture()
+    fixture.screen = ["", rule, "❯ now run the tests", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    var handed: [String] = [], refused = false
+    let chat = fixture.model(remoteDriver: ClaudeDriver()) { text in
+        if refused { throw BackendError.operation("Claude is asking something in the terminal.") }
+        handed.append(text)
+        return true
+    }
+    defer { chat.retire() }
+    await chat.send("one")
+    #expect(handed == ["one"] && fixture.typed.isEmpty && chat.error == nil && chat.returned == nil)
+    // What that Mac says against it is told, with the message back in the box.
+    refused = true
+    await chat.send("two")
+    #expect(handed == ["one"] && fixture.typed.isEmpty)
+    #expect(chat.returned?.text == "two" && chat.error == "Claude is asking something in the terminal.")
+
+    // One with an older Cascade takes none: it is typed from here, and only at a prompt that looks empty.
+    let older = fixture.model(remoteDriver: ClaudeDriver()) { _ in false }
+    defer { older.retire() }
+    fixture.screen = ["", rule, "❯ ", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    await older.send("three")
+    #expect(fixture.entered == ["three"] && older.error == nil)
 }
 
 @MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {

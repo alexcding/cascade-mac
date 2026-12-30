@@ -107,6 +107,12 @@ impl Surface {
             }
         });
     }
+    /// What is said over the first message.
+    pub fn older(&mut self, older: Older) {
+        if self.state().older != older {
+            self.edit(|s| s.say(older))
+        }
+    }
     pub fn folder(&mut self, folder: &str) {
         if self.state().folder != folder {
             self.edit(|s| {

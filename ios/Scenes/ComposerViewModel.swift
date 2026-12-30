@@ -7,8 +7,6 @@ final class ComposerViewModel {
     let suggestions: ComposerSuggestions
     let voice: DictationCapture
     let agent: AgentControls
-    /// The Mac's draft, when both changed.
-    private(set) var conflict: String?
     private(set) var pendingTool: ComposerTool?
     var selection: TextSelection?
     var dismissed: ComposerSuggestions.Word?
@@ -47,14 +45,13 @@ final class ComposerViewModel {
     /// Picked outside the message box, for it to do.
     var requestedTool: ComposerTool? { conversation.composerTool }
 
-    private var settled: Bool { !sync.reviewing && conflict == nil }
     var files: [DraftFile] { conversation.files }
     /// Whether the draft has words, or a file, to send.
     var written: Bool { !files.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSend: Bool { canDictate && !voice.active && written }
     var canDictate: Bool { syncs && pendingTool == nil }
     /// Whether the draft and the Mac's are kept the same now.
-    var syncs: Bool { !sending && settled }
+    var syncs: Bool { !sending && !sync.reviewing }
 
     // MARK: Writing
 
@@ -155,20 +152,26 @@ final class ComposerViewModel {
         voice.failure = nil
     }
 
-    func resolveConflict(keepingThis: Bool) {
-        guard let conflict else { return }
-        if !keepingThis {
-            selection = nil
-            draft = conflict
-        }
-        sync.resolveConflict(with: conflict)
-        self.conflict = nil
+    /// The box goes: for another task's, or a card of what the agent asks. What was heard stays in the draft.
+    func left() {
+        if voice.active { draft = text }
+        voice.cancel()
+        rest()
     }
 
-    func left() {
-        voice.cancel()
-        // The draft may be another by the time the box is back.
-        conflict = nil
+    /// An iPhone went back to the list, and the task is still the one picked: dictation ends as Stop ends it, with its last
+    /// words, which are in the draft once they are written. Another task picked before that is `left`.
+    func covered() {
+        guard voice.phase == .listening || voice.phase == .finishing else { return left() }
+        covers = true
+        voice.finish()
+        rest()
+    }
+    /// The words of this dictation come to a box that is off the screen: they bring up no keyboard.
+    private var covers = false
+
+    /// The draft may be another by the time the box is back.
+    private func rest() {
         selection = nil
         dismissed = nil
         focused = false
@@ -177,53 +180,33 @@ final class ComposerViewModel {
     func moved(to phase: ScenePhase) {
         // Control Center or a banner over the app ends nothing: it listens until it is stopped.
         guard phase == .background else { return }
-        let heard = voice.active ? text : draft
         left()
-        draft = heard
     }
 
-    /// Audio uploads and draft synchronization have independent lifetimes.
-    /// Never echo an earlier snapshot over keystrokes entered during a read.
+    /// Audio uploads and draft synchronization have independent lifetimes. Each edit goes as it is made, those made while
+    /// one is on its way together in the next; the Mac's come with the conversation, and go into a box with none of its own.
     func synchronize() async {
-        guard syncs else { return }
-        sync.select(target.run)
-        // The Mac's side of the draft is looked at often while either is typing, and seldom after.
-        var typed = ContinuousClock.now
-        var asked = typed.advanced(by: .seconds(-10))
         while !Task.isCancelled {
-            if !voice.active, draft == sync.lastSynced, .now - typed > .seconds(10), .now - asked < .seconds(2) {
-                try? await Task.sleep(for: .milliseconds(250))
+            // Sending empties the box, which is no edit of the draft.
+            guard syncs else {
+                await waitForChange(until: .now + .seconds(1)) { _ = syncs }
                 continue
             }
-            asked = .now
             do {
-                if let recording = voice.previewID {
-                    try await readPreview(of: recording)
-                } else if !voice.active, settled {
-                    if try await exchangeDraft() { typed = .now }
-                    if conflict != nil { return }
+                if voice.active {
+                    if let recording = voice.previewID { try await readPreview(of: recording) }
+                    try? await Task.sleep(for: .milliseconds(180))
+                    continue
+                }
+                if let told = sync.take(over: draft) { selection = nil; draft = told }
+                if draft != sync.synced { try await sync.write(draft, target: target, using: input) } else {
+                    try await sync.listen(target, using: input, pause: .milliseconds(focused ? 550 : 2000)) { [self] in _ = (voice.active, syncs, draft) }
                 }
             } catch {
                 if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(1))
             }
-            try? await Task.sleep(for: .milliseconds(voice.active ? 180 : 550))
         }
-    }
-
-    /// Whether either side changed.
-    private func exchangeDraft() async throws -> Bool {
-        let local = draft
-        let changed = local != sync.lastSynced
-        let value = try await sync.exchange(.init(target: target, previous: changed ? sync.lastSynced : nil, replacement: changed ? local : nil), using: input)
-        try Task.checkCancellation()
-        guard !voice.active else { return false }
-        guard sync.merge(sent: local, current: draft, remote: value) else {
-            conflict = value
-            return true
-        }
-        if draft == local, draft != value { selection = nil; draft = value }
-        return changed || value != local
     }
 
     // MARK: Dictation
@@ -280,6 +263,7 @@ final class ComposerViewModel {
     func dictate() {
         guard canDictate else { return }
         dictatesInline = focused
+        covers = false
         let original = draft
         var place: Int?
         if focused, let selection, case .selection(let range) = selection.indices, range.upperBound <= draft.endIndex {
@@ -304,37 +288,39 @@ final class ComposerViewModel {
 
     /// One piece of a recording; the last is answered by the words.
     func exchange(_ frame: DictationFrame) async throws -> String {
-        var frame = frame
-        frame.target = target
-        try await remote.dictate(on: mac, frame: frame)
+        var piece = frame
+        piece.target = target
+        let frame = piece
+        try await insist(unless: frame.action == .cancel) { [remote, mac] in try await remote.dictate(on: mac, frame: frame) }
         guard frame.action == .finish else { return "" }
-        let reply = try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
+        let reply = try await insist { [input, target] in
+            try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
+        }
         try Task.checkCancellation()
         return voice.finalTranscript(reply)
+    }
+
+    /// How long the Mac keeps a recording it hears nothing of is 30 seconds. Until then a lost network loses none of it: the
+    /// microphone goes on, and the piece whose answer did not come is sent again, which the Mac takes once.
+    private func insist<Answer>(unless brief: Bool = false, _ ask: () async throws -> Answer) async throws -> Answer {
+        let until = ContinuousClock.now + .seconds(25)
+        while true {
+            do { return try await ask() } catch let error as RemoteError where error.unreachable && !brief && .now < until {
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        }
     }
 
     private func insert(dictated text: String, original: String) async throws {
         guard !sending else { return }
         if voice.requiresReview { sync.reviewing = true }
-        var submit = voice.shouldSend
-        if submit {
-            do {
-                if let changed = try await sync.checkBeforeSending(original, target: target, using: input) {
-                    conflict = changed
-                    submit = false
-                }
-            } catch {
-                submit = false
-                voice.failure = "Couldn’t verify the Mac draft. Review before sending."
-            }
-        }
+        let submit = voice.shouldSend && draft == original
         try Task.checkCancellation()
-        if draft != original { submit = false }
         let next = DictationCapture.inserting(text, into: draft, at: draft == original ? spokenInto.place : nil)
         draft = next.text
         selection = TextSelection(insertionPoint: String.Index(utf16Offset: next.caret, in: draft))
         // A message sent by voice alone brings up no keyboard.
-        if dictatesInline || !submit { focused = true }
+        if !covers, dictatesInline || !submit { focused = true }
         if submit { send() }
     }
 }

@@ -22,7 +22,21 @@ const STEP: f32 = 6.;
 const WORKED: f64 = 10_000.;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Tool { name: String, input: Value, result: Option<String>, failed: bool, done: bool, stopped: bool, /* A subagent's own chat. */ thread: Option<String> }
+struct Tool { name: String, input: Value, result: Option<String>, failed: bool, done: bool, stopped: bool, /* A subagent's own chat. */ thread: Option<String>,
+    /// The thread has its row alone, and what is in it is asked for once it is opened (`Output::wants`): the call's id, and the lines
+    /// its edits added and took out, by file.
+    more: Option<String>, counts: Vec<(String, u32, u32)> }
+/// What an opened call shows: a title, text, a note, and whether it says why it failed.
+type Shown = (Option<String>, String, Option<String>, bool);
+/// What is in a call that was opened. It is here alone, for as long as that is open.
+#[derive(Clone, Debug, PartialEq)]
+enum Inside {
+    /// Asked for; `late` once that takes long enough to say so.
+    Asked { late: bool },
+    /// `done`: the call was over by then, and there is no more to come.
+    Here { boxes: Vec<Shown>, done: bool, /* Asked for again, as it ended. */ again: bool, failed: bool },
+    Failed,
+}
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     /// `sending`: typed or on its way, and not in the thread yet. `joins`: it went into the turn at work.
@@ -41,6 +55,8 @@ struct Event { id: String, at: f64, turn: Option<String>, what: What }
 impl Event {
     fn step(&self) -> bool { matches!(self.what, What::Tool(_)) }
     fn runs(&self) -> bool { matches!(self.what, What::Tool(_) | What::Thought(_)) }
+    /// What opens it. A subagent's row names its chat, which an app that shows chats opens in place of the boxes.
+    fn key(&self) -> &str { match &self.what { What::Tool(Tool { thread: Some(chat), .. }) => chat, _ => &self.id } }
 }
 
 /// A message on its way, which the thread does not have yet: it shows at once, until the thread has it.
@@ -53,7 +69,7 @@ struct Pending { sent: Sent, had: usize, there: bool }
 
 /// A conversation, with what the reader opened in it.
 #[derive(Default)]
-pub struct Output { id: String, pub(crate) earlier: usize, events: Vec<Event>, changes: HashMap<String, Changed>, working: Option<f64>, waits: Option<&'static str>, folder: String, pending: Vec<Pending>, opened: HashSet<String> }
+pub struct Output { id: String, pub(crate) earlier: usize, events: Vec<Event>, changes: HashMap<String, Changed>, working: Option<f64>, waits: Option<&'static str>, folder: String, pending: Vec<Pending>, opened: HashSet<String>, inside: HashMap<String, Inside> }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or_default() }
 
@@ -77,6 +93,9 @@ fn time(v: &Value) -> Option<f64> {
     Some(((days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)? - zone * 60) * 1000) as f64 + part)
 }
 
+/// What the key of a row that asks again for a call begins with.
+const AGAIN: &str = "again:";
+
 /// Never within a character.
 fn clip(s: &str) -> String {
     match s.char_indices().nth(LIMIT) { Some((at, _)) => format!("{}\n…", &s[..at]), None => s.into() }
@@ -98,6 +117,22 @@ enum Sort { Command, Edit, Read, Search, Web, Agent, Other }
 const SORTS: [Sort; 7] = [Sort::Command, Sort::Edit, Sort::Read, Sort::Search, Sort::Web, Sort::Agent, Sort::Other];
 
 impl Tool {
+    /// An activity's payload, of the chat `chat`; `summary` names one that has no name.
+    fn of(p: &Value, summary: &str, chat: &str) -> Self {
+        let data = &p["data"];
+        let number = |v: &Value| v.as_u64().unwrap_or(0) as u32;
+        Self {
+            name: [data["toolName"].as_str(), p["title"].as_str(), Some(summary)].into_iter().flatten().find(|n| !n.is_empty()).unwrap_or("Tool").to_string(),
+            input: [&data["input"], &data["item"]].into_iter().find(|v| v.as_object().is_some_and(|o| !o.is_empty())).cloned().unwrap_or(Value::Null),
+            result: [&data["result"], &data["rawOutput"], &data["output"], &data["item"]].into_iter().find_map(words).filter(|r| !r.is_empty()),
+            failed: text(p, "status") == "failed" || data["result"]["is_error"] == true,
+            done: matches!(text(p, "status"), "completed" | "failed" | "declined"),
+            stopped: false,
+            thread: data["receiverThreadId"].as_str().or(data["item"]["receiverThreadIds"][0].as_str()).filter(|c| !c.is_empty()).map(|c| format!("subagent:{chat}:{c}")),
+            more: data["toolCallId"].as_str().filter(|_| data["more"] == true).map(String::from),
+            counts: data["edits"].as_array().into_iter().flatten().map(|e| (text(e, "path").to_string(), number(&e["added"]), number(&e["removed"]))).collect(),
+        }
+    }
     fn plain(&self) -> &str {
         let n = self.name.trim();
         ["default_api:", "functions.", "mcp_tools_"].iter().find_map(|p| n.strip_prefix(p)).unwrap_or(n)
@@ -153,6 +188,28 @@ impl Tool {
         if self.input["new_string"].is_string() { return vec![(path, side(&self.input, "old_string"), side(&self.input, "new_string"))] }
         if self.input["content"].is_string() { return vec![(path, String::new(), side(&self.input, "content"))] }
         vec![]
+    }
+    /// The lines each file's edits added and took out.
+    fn counts(&self) -> Vec<(String, u32, u32)> {
+        if self.more.is_some() { return if self.sort() == Sort::Edit { self.counts.clone() } else { vec![] } }
+        self.edits().into_iter().map(|(path, old, new)| { let (_, added, removed) = diff(&old, &new); (path, added, removed) }).collect()
+    }
+    /// What it was given and gave back.
+    fn boxes(&self) -> Vec<Shown> {
+        let edits = self.edits();
+        let mut boxes: Vec<Shown> = vec![];
+        if edits.is_empty() {
+            match self.command() {
+                Some(command) => boxes.push((None, format!("$ {command}"), None, false)),
+                None if self.input.as_object().is_some_and(|o| !o.is_empty()) => boxes.push((None, serde_json::to_string_pretty(&self.input).unwrap_or_default(), None, false)),
+                None => {}
+            }
+        }
+        for (path, old, new) in &edits { boxes.push((Some(path.clone()).filter(|p| !p.is_empty()), diff(old, new).0, None, false)) }
+        // What an edit gives back only says it was made.
+        if let Some(result) = self.result.as_ref().filter(|r| !r.trim().is_empty() && (edits.is_empty() || self.failed)) { boxes.push((None, result.clone(), None, self.failed)) }
+        for b in &mut boxes { b.1 = clip(&b.1) }
+        boxes
     }
     fn state(&self) -> State { if !self.done { if self.stopped { State::None } else { State::Runs } } else if self.failed { State::Failed } else { State::Done } }
 }
@@ -236,7 +293,50 @@ impl Output {
         events.iter().filter(|e| matches!(&e.what, What::User { text: t, .. } if one_line(t) == text || !sent.files.is_empty() && with(&one_line(t)))).count()
     }
     /// Opens what `key` names, or closes it.
-    pub fn toggle(&mut self, key: &str) { if !self.opened.remove(key) { self.opened.insert(key.into()); } }
+    pub fn toggle(&mut self, key: &str) {
+        if let Some(call) = key.strip_prefix(AGAIN) {
+            // What was read of it before it ended stays while the rest is asked for.
+            if let Some(Inside::Here { again, failed, .. }) = self.inside.get_mut(call) { (*again, *failed) = (false, false) } else { self.inside.remove(call); }
+            return;
+        }
+        if !self.opened.remove(key) { self.opened.insert(key.into()); return }
+        // What was in it goes with it.
+        for e in &self.events { if let What::Tool(Tool { more: Some(call), .. }) = &e.what { if e.key() == key { self.inside.remove(call); } } }
+    }
+    /// The next call that was opened and is not here, which is then asked for: until it is `told`. One that ended since is asked for once more.
+    pub fn wants(&mut self) -> Option<String> {
+        let (opened, inside) = (&self.opened, &self.inside);
+        let call = self.events.iter().find_map(|e| match &e.what {
+            What::Tool(t @ Tool { more: Some(call), .. }) if opened.contains(e.key()) && match inside.get(call) {
+                None => true,
+                Some(Inside::Here { done, again, .. }) => t.done && !done && !again,
+                Some(_) => false,
+            } => Some(call.clone()),
+            _ => None,
+        })?;
+        match self.inside.get_mut(&call) { Some(Inside::Here { again, .. }) => *again = true, _ => { self.inside.insert(call.clone(), Inside::Asked { late: false }); } }
+        Some(call)
+    }
+    /// It is still not here. Whether that is to be shown.
+    pub fn late(&mut self, call: &str) -> bool {
+        match self.inside.get_mut(call) { Some(Inside::Asked { late }) => !std::mem::replace(late, true), _ => false }
+    }
+    /// What is in a call, `{status, data}` as a thread's activity has them, or nothing when that could not be had. Whether anything
+    /// changed: one that was closed meanwhile wants it no more.
+    pub fn told(&mut self, call: &str, json: &str) -> bool {
+        let Some(inside) = self.inside.get_mut(call) else { return false };
+        let Some(p) = serde_json::from_str::<Value>(json).ok().filter(|p| p["data"].is_object()) else {
+            // What was there before it ended still is.
+            if let Inside::Here { failed, .. } = inside { *failed = true } else { *inside = Inside::Failed }
+            return true;
+        };
+        let mut t = Tool::of(&p, "", &self.id);
+        t.more = None;
+        // Once more is enough, whatever that says.
+        let again = matches!(inside, Inside::Here { .. });
+        *inside = Inside::Here { boxes: t.boxes(), done: t.done, again, failed: false };
+        true
+    }
 
     fn take(&mut self, thread: &Value) {
         let list = |k: &str| thread[k].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -283,23 +383,20 @@ impl Output {
                 "tool.started" | "tool.updated" | "tool.completed" => {
                     let data = &p["data"];
                     let call = ["toolCallId", "callId", "itemId"].iter().find_map(|k| data[*k].as_str()).or(p["itemId"].as_str()).map(String::from).unwrap_or_else(id);
-                    let ended = kind == "tool.completed" || matches!(text(p, "status"), "completed" | "failed" | "declined");
-                    let result = [&data["result"], &data["rawOutput"], &data["output"], &data["item"]].into_iter().find_map(words).filter(|r| !r.is_empty());
-                    let failed = text(p, "status") == "failed" || data["result"]["is_error"] == true;
-                    let child = data["receiverThreadId"].as_str().or(data["item"]["receiverThreadIds"][0].as_str()).filter(|c| !c.is_empty()).map(|c| format!("subagent:{}:{c}", self.id));
-                    let input = [&data["input"], &data["item"]].into_iter().find(|v| v.as_object().is_some_and(|o| !o.is_empty())).cloned();
+                    let new = Tool::of(p, text(a, "summary"), &self.id);
+                    let ended = kind == "tool.completed" || new.done;
                     match calls.get(&call) {
                         Some(&ix) => if let What::Tool(t) = &mut events[ix].2.what {
-                            if let Some(input) = input { t.input = input }
-                            if result.is_some() { t.result = result }
-                            if child.is_some() { t.thread = child }
-                            t.failed |= failed;
+                            if !new.input.is_null() { t.input = new.input }
+                            if new.result.is_some() { t.result = new.result }
+                            if new.thread.is_some() { t.thread = new.thread }
+                            if new.more.is_some() { (t.more, t.counts) = (new.more, new.counts) }
+                            t.failed |= new.failed;
                             t.done |= ended;
                         },
                         None => {
                             calls.insert(call.clone(), events.len());
-                            let name = [data["toolName"].as_str(), p["title"].as_str(), a["summary"].as_str()].into_iter().flatten().find(|n| !n.is_empty()).unwrap_or("Tool").to_string();
-                            events.push((at, order, Event { id: format!("{OURS}tool:{call}"), at, turn, what: What::Tool(Tool { name, input: input.unwrap_or(Value::Null), result, failed, done: ended, stopped: false, thread: child }) }));
+                            events.push((at, order, Event { id: format!("{OURS}tool:{call}"), at, turn, what: What::Tool(Tool { done: ended, ..new }) }));
                         }
                     }
                 }
@@ -452,33 +549,35 @@ impl Output {
     }
 
     fn tool(&self, e: &Event, t: &Tool, folder: &str, out: &mut Vec<Item>) {
-        let edits: Vec<_> = t.edits().into_iter().map(|(path, old, new)| (path, diff(&old, &new))).collect();
-        let sum = |f: fn(&(String, u32, u32)) -> u32| edits.iter().map(|e| f(&e.1)).sum();
-        let mut boxes: Vec<(Option<String>, String, Option<String>, bool)> = vec![];
-        if edits.is_empty() {
-            match t.command() {
-                Some(command) => boxes.push((None, format!("$ {command}"), None, false)),
-                None if t.input.as_object().is_some_and(|o| !o.is_empty()) => boxes.push((None, serde_json::to_string_pretty(&t.input).unwrap_or_default(), None, false)),
-                None => {}
-            }
-        }
-        for (path, (lines, _, _)) in &edits { boxes.push((Some(path.clone()).filter(|p| !p.is_empty()), lines.clone(), None, false)) }
-        // What an edit gives back only says it was made.
-        if let Some(result) = t.result.as_ref().filter(|r| !r.trim().is_empty() && (edits.is_empty() || t.failed)) { boxes.push((None, result.clone(), None, t.failed)) }
-        // A subagent's row names its chat, which an app that shows chats opens in place of the boxes.
-        let key = t.thread.clone().unwrap_or_else(|| e.id.clone());
-        let open = self.opened.contains(&key) && !boxes.is_empty();
+        let counts = t.counts();
+        let boxes = if t.more.is_some() { vec![] } else { t.boxes() };
+        let opens = t.more.is_some() || !boxes.is_empty();
+        let key = e.key().to_string();
+        let open = self.opened.contains(&key) && opens;
         let about = t.about(folder);
         let mut parts = vec![Part { strong: true, ..Part::of(t.title()) }];
         if !about.is_empty() { parts.push(Part::of(format!("  {about}"))) }
         out.push(Item { id: e.id.clone(), gap: STEP, kind: Kind::Line {
-            parts, icon: Some(t.icon().into()), inset: 1, toggle: (t.thread.is_some() || !boxes.is_empty()).then_some(key), open, chevron: false, shimmer: false, added: sum(|e| e.1), removed: sum(|e| e.2), state: t.state(),
+            parts, icon: Some(t.icon().into()), inset: 1, toggle: (t.thread.is_some() || opens).then_some(key), open, chevron: false, shimmer: false, added: counts.iter().map(|c| c.1).sum(), removed: counts.iter().map(|c| c.2).sum(), state: t.state(),
         } });
-        if open {
-            for (n, (title, text, note, failed)) in boxes.into_iter().enumerate() {
-                out.push(Item { id: format!("{}:{n}", e.id), gap: STEP, kind: Kind::Detail { title, text: clip(&text), note, failed, inset: 2 } })
-            }
+        if !open { return }
+        let wait = |text: &str, state: State, toggle: Option<String>| Item { id: format!("{}:wait", e.id), gap: STEP, kind: Kind::Line {
+            parts: vec![Part::of(text)], icon: None, inset: 2, toggle, open: false, chevron: false, shimmer: false, added: 0, removed: 0, state,
+        } };
+        let mut again = None;
+        let boxes = match t.more.as_ref().map(|call| (call, self.inside.get(call))) {
+            None => boxes,
+            Some((call, Some(Inside::Here { boxes, failed, .. }))) if !boxes.is_empty() => { again = failed.then_some(call); boxes.clone() }
+            Some((_, Some(Inside::Here { failed: false, .. }))) => return out.push(wait("Nothing more to show", State::None, None)),
+            Some((_, Some(Inside::Asked { late: true }))) => return out.push(wait("Loading…", State::Runs, None)),
+            Some((call, Some(Inside::Failed | Inside::Here { .. }))) => { again = Some(call); vec![] }
+            // Most are here before anyone would read that they are on their way.
+            Some((_, None | Some(Inside::Asked { late: false }))) => return,
+        };
+        for (n, (title, text, note, failed)) in boxes.into_iter().enumerate() {
+            out.push(Item { id: format!("{}:{n}", e.id), gap: STEP, kind: Kind::Detail { title, text, note, failed, inset: 2 } })
         }
+        if let Some(call) = again { out.push(wait("Couldn’t load this. Try again", State::Failed, Some(format!("{AGAIN}{call}")))) }
     }
 }
 
@@ -523,8 +622,7 @@ fn changed(events: &[Event]) -> Option<Changed> {
     for e in events {
         let What::Tool(t) = &e.what else { continue };
         if !t.done || t.failed { continue }
-        for (path, old, new) in t.edits() {
-            let (_, added, removed) = diff(&old, &new);
+        for (path, added, removed) in t.counts() {
             files.insert(path);
             all.added += added;
             all.removed += removed;
@@ -610,7 +708,7 @@ mod tests {
 
     #[test]
     fn a_file_is_named_from_the_chats_folder_and_no_other() {
-        let about = |path: &str, folder: &str| Tool { name: "Read".into(), input: json!({"file_path": path}), result: None, failed: false, done: true, stopped: false, thread: None }.about(folder);
+        let about = |path: &str, folder: &str| Tool { name: "Read".into(), input: json!({"file_path": path}), result: None, failed: false, done: true, stopped: false, thread: None, more: None, counts: vec![] }.about(folder);
         assert_eq!(about("/work/app/src/a.rs", "/work/app"), "src/a.rs");
         assert_eq!(about("/work/app-2/a.rs", "/work/app"), "/work/app-2/a.rs");
         assert_eq!(about("/Users/x/a.rs", ""), "/Users/x/a.rs");
@@ -657,6 +755,100 @@ mod tests {
         let before = o.items(|_| String::new()).len();
         o.toggle("subagent:t:c");
         assert_eq!(o.items(|_| String::new()).len(), before + 1);
+    }
+
+    /// A call as a row alone, which is how a session's thread has it (`cascade-backend`'s `chat/steps.rs`).
+    fn short(call: &str, name: &str, input: Value, edits: Value, status: &str) -> Value {
+        json!({"id": format!("tool:{call}"), "kind": if status == "inProgress" { "tool.started" } else { "tool.completed" }, "turnId": "A", "createdAt": "2026-10-05T10:00:01.000Z",
+            "payload": {"itemType": "x", "status": status, "data": {"toolCallId": call, "toolName": name, "input": input, "more": true, "edits": edits}}})
+    }
+    fn with(o: &mut Output, runs: bool, all: Vec<Value>) {
+        assert!(o.read(&json!({"thread": {"id": "t", "messages": [], "activities": all, "session": {"status": if runs { "running" } else { "ready" }, "activeTurnId": "A"}, "latestTurn": {"turnId": "A"}}}).to_string()));
+    }
+    fn shows(o: &Output, id: &str) -> Vec<String> {
+        o.items(|_| String::new()).iter().filter(|i| i.id.starts_with(&format!("~tool:{id}:"))).map(|i| match &i.kind { Kind::Detail { text, .. } => text.clone(), _ => line(i) }).collect()
+    }
+
+    #[test]
+    fn what_is_in_a_step_is_asked_for_as_it_is_opened() {
+        let mut o = Output::default();
+        let all = || vec![short("a", "Bash", json!({"description": "Run the tests"}), Value::Null, "completed"), short("b", "Edit", json!({"file_path": "/x/a.rs"}), json!([{"path": "/x/a.rs", "added": 3, "removed": 1}]), "completed")];
+        with(&mut o, false, all());
+        assert_eq!(o.wants(), None);
+        o.toggle("run:~tool:a");
+        assert_eq!(o.wants(), None, "its row is there with nothing asked for");
+        let items = o.items(|_| String::new());
+        assert_eq!(line(&items[1]), "Bash  Run the tests");
+        assert!(matches!(&items[2].kind, Kind::Line { added: 3, removed: 1, toggle: Some(_), state: State::Done, .. }));
+
+        o.toggle("~tool:a");
+        assert_eq!((o.wants().as_deref(), o.wants()), (Some("a"), None), "once");
+        assert!(shows(&o, "a").is_empty());
+        assert!(o.late("a") && !o.late("a") && !o.late("b"));
+        assert_eq!(shows(&o, "a"), ["Loading…"]);
+        // The thread read again asks for nothing twice.
+        with(&mut o, false, all());
+        assert_eq!(o.wants(), None);
+        assert!(o.told("a", &json!({"status": "completed", "data": {"toolCallId": "a", "toolName": "Bash", "input": {"command": "npm test"}, "result": {"content": "x".repeat(9_000)}}}).to_string()));
+        let said = shows(&o, "a");
+        assert_eq!((said[0].as_str(), said[1].chars().count()), ("$ npm test", LIMIT + 2));
+        assert!(!o.late("a"));
+
+        // Closed, it is let go; opened again, asked for again.
+        o.toggle("~tool:a");
+        assert!(o.inside.is_empty() && shows(&o, "a").is_empty());
+        o.toggle("~tool:a");
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        // What comes for one that was closed meanwhile is not kept.
+        o.toggle("~tool:a");
+        assert!(!o.told("a", r#"{"data":{}}"#) && o.inside.is_empty());
+    }
+
+    #[test]
+    fn a_step_that_could_not_be_had_is_asked_for_again_by_its_row() {
+        let mut o = Output::default();
+        with(&mut o, false, vec![short("a", "Bash", json!({"description": "Run"}), Value::Null, "completed")]);
+        for key in ["run:~tool:a", "~tool:a"] { o.toggle(key) }
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", ""));
+        assert_eq!(shows(&o, "a"), ["Couldn’t load this. Try again"]);
+        assert_eq!(o.wants(), None, "not by itself");
+        let key = o.items(|_| String::new()).into_iter().find_map(|i| match i.kind { Kind::Line { toggle: Some(k), .. } if k.starts_with(AGAIN) => Some(k), _ => None }).unwrap();
+        o.toggle(&key);
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", r#"{"status":"completed","data":{"toolName":"Bash"}}"#));
+        assert_eq!(shows(&o, "a"), ["Nothing more to show"]);
+    }
+
+    #[test]
+    fn a_step_opened_at_work_is_asked_for_once_more_as_it_ends() {
+        let row = |status: &str| vec![short("a", "Bash", json!({"description": "Run"}), Value::Null, status)];
+        let given = |status: &str, more: Value| { let mut p = json!({"status": status, "data": {"toolName": "Bash", "input": {"command": "ls"}}}); p["data"]["result"] = more; p.to_string() };
+        let mut o = Output::default();
+        with(&mut o, true, row("inProgress"));
+        o.toggle("~tool:a");
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", &given("inProgress", Value::Null)));
+        with(&mut o, true, row("inProgress"));
+        assert_eq!((o.wants(), shows(&o, "a")), (None, vec!["$ ls".to_string()]));
+        with(&mut o, false, row("completed"));
+        o.toggle("run:~tool:a");
+        assert_eq!((o.wants().as_deref(), o.wants()), (Some("a"), None));
+        assert_eq!(shows(&o, "a"), ["$ ls"], "it stays while the rest is on its way");
+        assert!(o.told("a", ""));
+        assert_eq!((shows(&o, "a"), o.wants()), (vec!["$ ls".to_string(), "Couldn’t load this. Try again".into()], None), "or does not come");
+        o.toggle("again:a");
+        assert_eq!((shows(&o, "a"), o.wants().as_deref()), (vec!["$ ls".to_string()], Some("a")));
+        assert!(o.told("a", &given("completed", json!({"content": "a file"}))));
+        assert_eq!((shows(&o, "a"), o.wants()), (vec!["$ ls".to_string(), "a file".into()], None));
+
+        // It ended while it was read: what was read is from before, and is asked for once more, not for ever.
+        for _ in 0..2 { o.toggle("~tool:a") }
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", &given("inProgress", Value::Null)));
+        assert_eq!(o.wants().as_deref(), Some("a"));
+        assert!(o.told("a", &given("inProgress", Value::Null)));
+        assert_eq!(o.wants(), None);
     }
 
     #[test]

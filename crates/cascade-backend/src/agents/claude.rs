@@ -7,6 +7,7 @@ use crate::cli;
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -151,6 +152,38 @@ impl AgentProbe for Claude {
     /// answer there while the hook still waits.
     fn asks_beside_hook() -> bool {
         true
+    }
+
+    /// A No, or Esc, stops the turn with no Stop hook, and leaves a line saying so; a No with words to go on by leaves only
+    /// the call's failed result, and the turn goes on.
+    fn declined(payload: &Value, from: u64) -> bool {
+        /// How far back the call itself is looked for: it was written just before it asked.
+        const BEFORE: u64 = 1024 * 1024;
+        let Some(path) = payload["transcript_path"].as_str() else { return false };
+        let start = from.saturating_sub(BEFORE);
+        let mut read = Vec::new();
+        let Ok(mut file) = fs::File::open(path) else { return false };
+        if file.seek(SeekFrom::Start(start)).and_then(|_| file.read_to_end(&mut read)).is_err() {
+            return false;
+        }
+        let (mut at, mut calls) = (start, Vec::new());
+        for line in read.split_inclusive(|byte| *byte == b'\n') {
+            let since = at >= from;
+            at += line.len() as u64;
+            let Ok(entry) = serde_json::from_slice::<Value>(line) else { continue };
+            for block in entry["message"]["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("tool_use") if block["name"] == payload["tool_name"] && block["input"] == payload["tool_input"] => {
+                        calls.push(block["id"].clone());
+                    }
+                    Some("tool_result") if since && block["is_error"] == true && calls.contains(&block["tool_use_id"]) => return true,
+                    Some("text") if since && entry["type"] == "user"
+                        && block["text"].as_str().is_some_and(|text| text.starts_with("[Request interrupted by user")) => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     fn hook_reply(payload: &Value, prompt: &Prompt, reply: &Reply) -> Option<Value> {

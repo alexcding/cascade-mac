@@ -3,7 +3,7 @@
 
 use axum::{
     extract::{Path, RawQuery, State},
-    http::{HeaderMap, Method},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -15,7 +15,7 @@ use crate::{error::ApiError, local::foreign_origin, AppState};
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
-fn local_only(headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn local_only(headers: &HeaderMap) -> Result<(), ApiError> {
     if foreign_origin(headers) {
         Err(ApiError::forbidden("forbidden"))
     } else {
@@ -152,12 +152,22 @@ async fn forward(state: &AppState, id: &str, method: Method, path: &str, body: O
     match links::forward(state, id, method, path, body).await {
         Ok(Some((status, answer))) => (status, Json(answer)).into_response(),
         Ok(None) => ApiError::not_found("No such Mac").into_response(),
-        Err(error) => ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
     }
 }
 
 pub async fn peer_tasks(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    forward(&state, &id, Method::GET, "/api/tasks", None).await
+    match links::forward(&state, &id, Method::GET, "/api/tasks", None).await {
+        Ok(Some((status, answer))) => {
+            // What is kept here of one removed there goes with it.
+            if let Some(tasks) = answer.as_array().filter(|_| status.is_success()) {
+                super::sync::forget_peer(&state, &id, Some(&tasks.iter().filter_map(|task| task["id"].as_str()).collect::<Vec<_>>()));
+            }
+            (status, Json(answer)).into_response()
+        }
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
 }
 
 pub async fn peer_projects(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -181,6 +191,78 @@ pub async fn peer_session_browser(State(state): State<AppState>, headers: Header
         return error.into_response();
     }
     forward(&state, &id, Method::POST, "/api/session-browser", Some(&body)).await
+}
+
+/// What is in a step of a paired Mac's session that a person opened here (`sync::session_step`).
+pub async fn peer_session_step(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-step?{}", query.unwrap_or_default()), None).await
+}
+
+/// What a paired Mac's session's agent asks (`listener::session_asks`).
+pub async fn peer_session_asks(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-asks?{}", query.unwrap_or_default()), None).await
+}
+
+/// The commands and files its message box completes there (`listener::session_completions`).
+pub async fn peer_session_completions(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-completions?{}", query.unwrap_or_default()), None).await
+}
+
+/// The person's answer to it, or to what a chat there asks (`listener::session_answer`).
+pub async fn peer_session_answer(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    match links::forward(&state, &id, Method::POST, "/api/session-answer", Some(&body)).await {
+        // Told as this Mac's own prompts are: with no words, as the answer given there is no failure here.
+        Ok(Some((StatusCode::GONE, _))) if body["thread"].is_null() => StatusCode::GONE.into_response(),
+        Ok(Some((StatusCode::NOT_FOUND, answer))) if answer["error"] == "Not found" => {
+            ApiError::not_found("Update Cascade on that Mac to answer from here.").into_response()
+        }
+        Ok(Some((status, answer))) => (status, Json(answer)).into_response(),
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
+}
+
+/// The draft its message box there has, read or edited (`listener::session_input`).
+pub async fn peer_session_input(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::POST, "/api/session-input", Some(&body)).await
+}
+
+/// How long a message is tried again for while the Mac it is for does not answer.
+const LOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A message for the session's agent there, which that Mac types (`listener::send_chat`). It has an `id`, by which it is typed
+/// once however often it is asked, so a network lost for a moment is waited out.
+pub async fn peer_session_send(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    if !body["id"].is_string() {
+        return ApiError::bad_request("a message needs an id").into_response();
+    }
+    let until = tokio::time::Instant::now() + LOST;
+    loop {
+        let answer = forward(&state, &id, Method::POST, "/api/session-input/send", Some(&body)).await;
+        // Only what never came is this Mac's own word for it.
+        if answer.status() != StatusCode::BAD_GATEWAY || tokio::time::Instant::now() >= until {
+            return answer;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// A command for a paired Mac's session or project (`commands`), answered at once; what its app
@@ -280,6 +362,7 @@ pub async fn forget_peer(State(state): State<AppState>, headers: HeaderMap, Path
     if !store::forget_peer(&state.db, &id).await? {
         return Err(ApiError::not_found("Not found"));
     }
+    super::sync::forget_peer(&state, &id, None);
     super::log(&state, "info", "peer_forgotten", json!({ "peer": super::short(&id) }));
     state.publish(crate::Event::RemotePeers);
     Ok(Json(json!({ "ok": true })))
@@ -299,8 +382,39 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
     let peer = match links::terminal(&state, &id).await {
         Ok(Some(peer)) => peer,
         Ok(None) => return ApiError::not_found("No such Mac").into_response(),
-        Err(error) => return ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+        Err(error) => return ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
     };
+    offer(|app| async move {
+        let _ = super::terminal::bridge(app, peer).await;
+    })
+}
+
+#[derive(Deserialize)]
+pub struct LiveBody {
+    task: String,
+}
+
+/// `POST /api/remote/peers/{id}/live` `{task}` → `{socket}`: the peer's line for the simulator of a session there
+/// (`live`), offered on a socket as a terminal's is, or `{refused}` with the status the peer answered: it has
+/// none open, or is too old to know.
+pub async fn open_peer_live(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<LiveBody>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("task", &body.task).append_pair("show", "simulator").finish();
+    match links::line(&state, &id, &format!("{}?{query}", super::live::PATH), super::live::UPGRADE).await {
+        // Its records go through as they are: the app reads them (`RemoteLineSocket`).
+        Ok(Some((_, Ok(mut peer)))) => offer(|mut app| async move {
+            let _ = tokio::io::copy_bidirectional(&mut app, &mut peer.io).await;
+        }),
+        Ok(Some((_, Err(status)))) => Json(json!({ "refused": status.as_u16() })).into_response(),
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
+}
+
+/// `{socket}`: a socket for the app to connect to once, soon, and what then happens on it.
+fn offer<Serving: std::future::Future<Output = ()> + Send>(serve: impl FnOnce(tokio::net::UnixStream) -> Serving + Send + 'static) -> Response {
     let (path, listener) = match terminal_socket() {
         Ok(opened) => opened,
         Err(error) => return ApiError::internal(error).into_response(),
@@ -310,7 +424,7 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
         let accepted = tokio::time::timeout(TERMINAL_ACCEPT, listener.accept()).await;
         let _ = std::fs::remove_file(&socket);
         let Ok(Ok((app, _))) = accepted else { return };
-        let _ = super::terminal::bridge(app, peer).await;
+        serve(app).await;
     });
     Json(json!({ "socket": path })).into_response()
 }

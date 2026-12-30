@@ -132,7 +132,8 @@ while a project's Settings page is open.
 **Pin** in a project's, session's or chat's menu moves its row to **Pinned**, a section over Tasks that is there
 while anything is pinned. It is in the order you drag it into, whatever Tasks is sorted or filtered by. A pinned project brings
 its sessions along; a session pinned by itself says its project after its name. **Unpin** puts a row back. A paired
-Mac's rows are pinned on this Mac only, at the top of that Mac's section.
+Mac's rows go to the same **Pinned**, among this Mac's, with that Mac's name after theirs. They are pinned on this Mac only, and
+are there while that Mac is.
 
 A session's or chat's row is its name, with its status dot at the end: an arc going
 round in the agent's colour while it works, yellow while it waits on you, green when it
@@ -149,7 +150,7 @@ lit, loading, yellow or green, by when they became so, and going from one of the
 a green one is once looked at, stays where it is for five minutes, and if it is not lit again by then goes right under the last of them, over those idle before it (`SidebarPlaces`). While a filter is on, the menu's button is in the accent colour; it shows under the pointer only, as without one.
 
 A paired Mac's section, headed by its name, has the same rows and folders, built by the
-same code; its folders have no buttons. Its heading has the same menu, which is one for them all but for the
+same code; a project there has New Task under the pointer, which makes one on that Mac, and no gear. Its heading has the same menu, which is one for them all but for the
 projects picked, each Mac's own (`SidebarOrder.remoteOnly`), and New Project, which makes one on that Mac: the
 same sheet, with that Mac's folders to choose from (`RemoteProjectService`, `RemoteFolderPicker`).
 
@@ -307,7 +308,7 @@ your existing font and theme choices. Debug has its own saved preferences.
   default. For draft entry, see [Dictation](#dictation).
 - **Shortcuts** lets you remap menu commands.
 - **Remote** manages pairing and access for [other Macs, iPhones, and iPads](../docs/remote/README.md),
-  and can keep this Mac from sleeping while they may connect.
+  and can keep this Mac from sleeping, and its screen on, while they may connect.
 - **System** shows process resource usage and database/snapshot diagnostics.
 - **Activity** provides event search, category/error filtering, copy, and log
   clearing with confirmation.

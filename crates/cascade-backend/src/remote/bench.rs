@@ -5,6 +5,8 @@
 //! ```bash
 //! cargo test --manifest-path crates/cascade-backend/Cargo.toml --lib -- --ignored --nocapture remote::bench
 //! ```
+//!
+//! With `CASCADE_REMOTE_TCP=1` before it, over TCP alone as an older Cascade is, to compare.
 
 use std::{
     io::Write,
@@ -20,7 +22,7 @@ use futures_util::FutureExt;
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
 };
 
 use super::{links, pool, store, tests};
@@ -66,10 +68,16 @@ async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp:
 
 /// Where the network's near end is, what it carried, and a switch that cuts every connection through it.
 async fn relay(network: &Network, to: String) -> (String, Arc<AtomicUsize>, tokio::sync::broadcast::Sender<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (listener, near) = loop {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if let Ok(near) = UdpSocket::bind(listener.local_addr().unwrap()).await {
+            break (listener, near);
+        }
+    };
     let address = listener.local_addr().unwrap().to_string();
     let (count, (cut, _)) = (Arc::new(AtomicUsize::new(0)), tokio::sync::broadcast::channel(1));
     let (counted, cuts, trip, speed) = (count.clone(), cut.clone(), network.trip, network.bytes_a_second);
+    tokio::spawn(packets(near, to.clone(), trip, speed, count.clone(), cut.clone()));
     tokio::spawn(async move {
         while let Ok((near, _)) = listener.accept().await {
             let (to, count, mut cut) = (to.clone(), counted.clone(), cuts.subscribe());
@@ -87,6 +95,53 @@ async fn relay(network: &Network, to: String) -> (String, Arc<AtomicUsize>, toki
         }
     });
     (address, count, cut)
+}
+
+/// The same network for packets: one device's, late and no faster than it is, those past its queue lost, and all of them
+/// once it was cut.
+async fn packets(near: UdpSocket, to: String, trip: Duration, speed: f64, count: Arc<AtomicUsize>, cut: tokio::sync::broadcast::Sender<()>) {
+    type Late = tokio::sync::mpsc::Sender<(tokio::time::Instant, Vec<u8>)>;
+    let near = Arc::new(near);
+    let way = |out: Arc<UdpSocket>, back: Option<std::net::SocketAddr>| -> Late {
+        let (send, mut late) = tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(512);
+        tokio::spawn(async move {
+            while let Some((due, piece)) = late.recv().await {
+                tokio::time::sleep_until(due).await;
+                let _ = match back { Some(back) => out.send_to(&piece, back).await, None => out.send(&piece).await };
+            }
+        });
+        send
+    };
+    let pass = move |late: &Late, free: &mut tokio::time::Instant, piece: &[u8], count: &AtomicUsize| {
+        count.fetch_add(piece.len(), Relaxed);
+        *free = (*free).max(tokio::time::Instant::now()) + Duration::from_secs_f64(piece.len() as f64 / speed);
+        let _ = late.try_send((*free + trip / 2, piece.to_vec()));
+    };
+    let mut ways = std::collections::HashMap::new();
+    let mut piece = [0; 2048];
+    while let Ok((length, from)) = near.recv_from(&mut piece).await {
+        if let std::collections::hash_map::Entry::Vacant(new) = ways.entry(from) {
+            let far = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            far.connect(&to).await.unwrap();
+            let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            new.insert((way(far.clone(), None), tokio::time::Instant::now(), alive.clone()));
+            let (back, count, mut cut) = (way(near.clone(), Some(from)), count.clone(), cut.subscribe());
+            tokio::spawn(async move {
+                let (mut free, mut piece) = (tokio::time::Instant::now(), [0; 2048]);
+                loop {
+                    tokio::select! {
+                        Ok(length) = far.recv(&mut piece) => pass(&back, &mut free, &piece[..length], &count),
+                        _ = cut.recv() => break,
+                    }
+                }
+                alive.store(false, Relaxed);
+            });
+        }
+        let (late, free, alive) = ways.get_mut(&from).unwrap();
+        if alive.load(Relaxed) {
+            pass(late, free, &piece[..length], &count);
+        }
+    }
 }
 
 fn turn(at: usize) -> String {
@@ -140,6 +195,9 @@ async fn how_long_a_device_waits() {
         let started = Instant::now();
         read(&device, &id, "/api/tasks").await;
         say("tasks, first time", started.elapsed(), carried());
+        // Over QUIC from here on, where it is spoken.
+        tokio::time::sleep(network.trip * 6 + Duration::from_millis(100)).await;
+        carried();
         pool::clear(Some(&id));
         let started = Instant::now();
         read(&device, &id, "/api/tasks").await;
@@ -170,7 +228,7 @@ async fn how_long_a_device_waits() {
         carried();
         for (what, ready) in [("back in the app, all lists read", true), ("(before: connections made after the stream)", false)] {
             pool::clear(Some(&id));
-            let connect = || async { links::dial(&id, &[near.clone()]).await.map(|(_, dialled)| dialled) }.then(|dialled| async { super::client::converse(dialled?).await }).boxed();
+            let connect = || async { links::dial(&id, "", &[near.clone()]).await.map(|(_, dialled)| dialled) }.then(|dialled| async { super::client::converse(dialled?).await }).boxed();
             let token = store::peer_token(&device.db, &id).await.unwrap().unwrap();
             let opening = async { connect().await?.open(Method::GET, "/api/stream", Some(&token), None).await };
             let started = Instant::now();

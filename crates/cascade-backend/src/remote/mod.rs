@@ -8,6 +8,7 @@ mod client;
 mod compression;
 mod delta;
 mod pool;
+mod screen;
 mod dictation;
 mod handshake;
 mod identity;
@@ -21,14 +22,18 @@ pub(crate) mod routes;
 mod browser;
 mod live;
 mod store;
+pub(crate) mod sync;
 pub(crate) mod commands;
 pub(crate) mod terminal;
 mod punch;
+mod quic;
 mod tunnels;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod quic_tests;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +54,8 @@ const EVERYWHERE: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
 
 pub struct Remote {
     browser: browser::Pending,
+    /// The sessions some screen shows, each kept the same on all of them (`sync`).
+    sessions: sync::Sessions,
     /// Direct connections from paired devices on other networks (`tunnels`).
     tunnels: tunnels::Tunnels,
     /// The answers last sent to paired devices, by their hash (`delta`).
@@ -93,6 +100,8 @@ pub struct Remote {
     /// Each session's agent state as the app draws it (live, working, waiting for you), for paired
     /// Macs' sidebars: the backend does not know it, the app tells it (`routes::set_session_status`).
     pub(crate) statuses: std::sync::Mutex<routes::StatusBody>,
+    /// What is written in each session's message box and not sent, as the app tells it (`sync::set_draft`). Short lock.
+    pub(crate) drafts: std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
     /// The sessions whose news waits to be told, each by when it last changed (`news`). Short lock.
     settling: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Commands handed to the app (`commands`), by key: the paired Mac that asked, which alone
@@ -113,7 +122,7 @@ impl Drop for Running {
 
 impl Default for Remote {
     fn default() -> Self {
-        Self { tunnels: Default::default(), sent: delta::Kept::new(32 << 20), near: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), lines: std::sync::Arc::new(tokio::sync::Semaphore::new(live::LINES)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
+        Self { sessions: Default::default(), tunnels: Default::default(), sent: delta::Kept::new(32 << 20), near: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), lines: std::sync::Arc::new(tokio::sync::Semaphore::new(live::LINES)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), drafts: Default::default(), settling: Default::default(), commands: Default::default() }
     }
 }
 
@@ -175,6 +184,11 @@ impl Drop for Near {
 }
 
 impl Remote {
+    /// Lets go of what is kept of a session that was removed, its file too (`sync`).
+    pub(crate) async fn forget_session(&self, data: &std::path::Path, task: &str) {
+        self.sessions.forget(data, task).await;
+    }
+
     /// Resolves once the listener is next turned off.
     pub(crate) fn turned_off(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut stopped = self.stopped.subscribe();
@@ -361,7 +375,12 @@ async fn start(state: &AppState, address: IpAddr) -> Result<Status> {
         let tls = host.identity.server_config()?;
         // Stored before it serves, so a listener never runs that the next start would not resume.
         store::set_enabled(&state.db, true, Some(port)).await?;
-        let task = tokio::spawn(listener::serve(state.clone(), listener, tls, listener::router(state.clone(), listener::Pairing::Offered)));
+        // The same port over UDP, for a device that met this Mac over TCP (`quic`).
+        let quick = listener::serve_quic(state.clone(), SocketAddr::new(address, port), tls.clone());
+        let slow = listener::serve(state.clone(), listener, tls, listener::router(state.clone(), listener::Pairing::Offered));
+        let task = tokio::spawn(async move {
+            tokio::join!(slow, quick);
+        });
         *running = Some(Running { port, task });
         log(state, "info", "listener_on", json!({ "port": port }));
         state.publish(Event::RemoteHost);

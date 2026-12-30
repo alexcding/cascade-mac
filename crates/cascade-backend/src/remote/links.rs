@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use super::{client, identity, pool, store};
+use super::{client, pool, store};
 use crate::{AppState, Event};
 
 /// A reopened stream that lasts less than this is not reopened again (`run`).
@@ -226,8 +226,7 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         told.as_object_mut().unwrap().extend(why.as_object().cloned().unwrap_or_default());
         super::log(state, "info", "peer_address_failed", told);
     };
-    let Ok(pinned) = identity::pinned_client_config(&peer.id) else { return Ok(false) };
-    let (address, dialled) = match pool::race(&peer.id, pool::ways(&addresses, addresses.first().filter(|_| seen.is_none()))).await {
+    let (address, dialled) = match pool::reach(&peer.id, &token, pool::ways(&addresses, addresses.first().filter(|_| seen.is_none()))).await {
         Ok(reached) => reached,
         Err(tried) => {
             let mut changed = false;
@@ -240,7 +239,8 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         }
     };
     let opening = async { client::converse(dialled).await?.open(Method::GET, "/api/stream", Some(&token), None).await };
-    let connect = || client::connect(address.as_str(), pinned.clone()).boxed();
+    let near = [address.clone()];
+    let connect = || async { client::converse(dial(&peer.id, &token, &near).await?.1).await }.boxed();
     let open = match opening.await {
         Ok(open) => open,
         Err(error) => {
@@ -265,8 +265,8 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         remember(state, &peer, &address).await;
     }
     let ended = tokio::select! { ended = relay(state, id, client::Events::new(open)) => ended, never = pool::warm(id, &connect) => never };
-    // The connections kept beside it are as dead.
-    pool::clear(Some(id));
+    // The connections kept beside it are as dead. One over QUIC is known for itself (`quic`).
+    pool::rest(id);
     super::log(state, "info", "peer_stream_ended", json!({ "peer": super::short(id), "name": peer.name, "address": address, "reason": ended }));
     Ok(true)
 }
@@ -302,8 +302,8 @@ async fn peer(state: &AppState, id: &str) -> Result<Option<(store::Peer, String)
 }
 
 /// A connection to the peer at the first of `addresses` to answer.
-pub(super) async fn dial(id: &str, addresses: &[String]) -> Result<(String, client::Dialled)> {
-    pool::race(id, pool::ways(addresses, addresses.first())).await.map_err(|failed| {
+pub(super) async fn dial(id: &str, token: &str, addresses: &[String]) -> Result<(String, client::Dialled)> {
+    pool::reach(id, token, pool::ways(addresses, addresses.first())).await.map_err(|failed| {
         // A changed certificate is the failure told, over an address that did not answer.
         let (mut changed, rest): (Vec<_>, Vec<_>) = failed.into_iter().map(|(_, error)| error).partition(|error| error.is::<client::CertificateChanged>());
         changed.pop().or_else(|| rest.into_iter().next_back()).unwrap_or_else(|| anyhow::anyhow!("no address is known"))
@@ -321,14 +321,17 @@ pub async fn forward(
     body: Option<&Value>,
 ) -> Result<Option<(StatusCode, Value)>> {
     // A Chat mode reads its transcript every few seconds: what goes wrong with it is told seldom.
-    let log = if path.starts_with("/api/session-transcript") { super::log_seldom } else { super::log };
+    let log = if ["/api/session-transcript", "/api/session-asks", "/api/session-input", super::screen::SYNC].iter().any(|often| path.starts_with(often)) { super::log_seldom } else { super::log };
     let Some((peer, token)) = peer(state, id).await? else { return Ok(None) };
     // Asked again on another connection only where that does no harm: a command may have been done though its
     // answer was lost.
     let read = method == Method::GET
-        || path == "/api/chat/rpc" && matches!(body.and_then(|body| body["method"].as_str()), Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot"));
+        || path.starts_with(super::screen::SYNC)
+        || path == "/api/chat/rpc" && matches!(body.and_then(|body| body["method"].as_str()), Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot"))
+        // Its draft, waited for until it is another.
+        || path == "/api/session-input" && body.is_some_and(|body| body["wait"].is_u64());
     let ask = pool::Ask { id: &peer.id, token: &token, method: &method, path, body, retry: read };
-    let connect = || async { client::converse(dial(&peer.id, &peer.addresses).await?.1).await }.boxed();
+    let connect = || async { client::converse(dial(&peer.id, &token, &peer.addresses).await?.1).await }.boxed();
     let failure = match pool::exchange(ask, &connect).await {
         Ok((StatusCode::UNAUTHORIZED, answer)) => {
             set_reach(state, id, None, Reach::Revoked);
@@ -359,29 +362,37 @@ pub async fn forward(
 }
 
 /// Opens a terminal connection to the peer (`terminal`), at the first of its addresses that
-/// answers; None for a peer not paired. A `401` marks the peer revoked, another certificate marks
-/// it changed, as for `forward`.
+/// answers; None for a peer not paired.
 pub async fn terminal(state: &AppState, id: &str) -> Result<Option<client::Upgraded>> {
+    match line(state, id, "/api/terminal", super::terminal::UPGRADE).await? {
+        None => Ok(None),
+        Some((_, Ok(upgraded))) => Ok(Some(upgraded)),
+        // An older Cascade there has no terminals to give (`404`), or it has none free.
+        Some((name, Err(status))) => {
+            super::log(state, "error", "peer_terminal_refused", json!({ "peer": super::short(id), "name": name, "status": status.as_u16() }));
+            anyhow::bail!(match status {
+                StatusCode::NOT_FOUND => format!("{name} runs a Cascade without remote terminals; update it"),
+                StatusCode::SERVICE_UNAVAILABLE => format!("{name} cannot open its terminals now"),
+                other => format!("{name} refused the terminal ({other})"),
+            });
+        }
+    }
+}
+
+/// Opens `path` on the peer as a line of `protocol`, with the peer's name, or the status it refused with. A `401`
+/// marks the peer revoked, another certificate marks it changed, as for `forward`.
+pub async fn line(state: &AppState, id: &str, path: &str, protocol: &str) -> Result<Option<(String, std::result::Result<client::Upgraded, StatusCode>)>> {
     let Some((peer, token)) = peer(state, id).await? else { return Ok(None) };
-    let opened = async { client::upgraded(dial(&peer.id, &peer.addresses).await?.1, "/api/terminal", super::terminal::UPGRADE, &token).await };
+    let opened = async { client::upgraded(dial(&peer.id, &token, &peer.addresses).await?.1, path, protocol, &token).await };
     let failure = match opened.await {
-        Ok(Ok(upgraded)) => return Ok(Some(upgraded)),
         Ok(Err(StatusCode::UNAUTHORIZED)) => {
             set_reach(state, id, None, Reach::Revoked);
             anyhow::bail!("{} removed this Mac; pair it again", peer.name);
         }
-        // An older Cascade there has no terminals to give (`404`), or it has none free.
-        Ok(Err(status)) => {
-            super::log(state, "error", "peer_terminal_refused", json!({ "peer": super::short(id), "name": peer.name, "status": status.as_u16() }));
-            anyhow::bail!(match status {
-                StatusCode::NOT_FOUND => format!("{} runs a Cascade without remote terminals; update it", peer.name),
-                StatusCode::SERVICE_UNAVAILABLE => format!("{} cannot open its terminals now", peer.name),
-                other => format!("{} refused the terminal ({other})", peer.name),
-            });
-        }
+        Ok(answered) => return Ok(Some((peer.name, answered))),
         Err(error) => error,
     };
-    super::log(state, "error", "peer_terminal_failed", json!({ "peer": super::short(id), "name": peer.name, "error": format!("{failure:#}") }));
+    super::log(state, "error", "peer_line_failed", json!({ "peer": super::short(id), "name": peer.name, "protocol": protocol, "error": format!("{failure:#}") }));
     if failure.is::<client::CertificateChanged>() {
         set_reach(state, id, None, Reach::Changed);
     }

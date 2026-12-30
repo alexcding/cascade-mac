@@ -87,8 +87,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 /// into the terminal exactly as a person would paste it.
 ///
 /// The conversation is drawn by the shared chat view and its message box is the app's (`TerminalChat`); a message sent from it
-/// comes here. Each poll reads the transcript's turns for the agent's state, and the thread when they or the approvals waiting
-/// changed, handing it on only when its `snapshotSequence` moved on.
+/// comes here. Each poll reads the thread, which tells of the agent too (`Thread.next`), and hands it on only when its `snapshotSequence`
+/// moved on. An older Mac's agent is told by its transcript's turns, read beside it (`load`).
 ///
 /// The chat has no queue: a message is typed as it is sent, mid-turn too, and the CLI queues it its own way.
 /// What becomes of it is read back from the transcript and the terminal. One thing stops it: a question up
@@ -101,6 +101,13 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         /// `{revision, snapshot}` from the transcript endpoint with `format=thread`. Given the last
         /// revision, a backend that can tell may leave `snapshot` out when nothing changed.
         var read: (_ since: String?, _ part: ChatPart) async throws -> JSONValue
+        /// `read` for the poll, given what is shown: it may take its time to answer, until there is something newer. Its answer tells of the
+        /// agent too, so nothing else is read, but from an older Mac. None: `load` tells when there is something to read.
+        var next: ((_ since: String?, _ part: ChatPart) async throws -> JSONValue)? = nil
+        /// The Mac it is on is not reached now, and is tried again by itself.
+        var away: @MainActor () -> Bool = { false }
+        /// What is in one of its steps, `{status, data}`, for which `read` gives a short row.
+        var step: ((_ call: String) async throws -> JSONValue)? = nil
         /// The chat backend's RPC, for the worktree's files (`context.cwd`) in the box's `@` menu; none without it.
         var files: (@Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue)? = nil
     }
@@ -123,7 +130,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     }
 
     let promptDraft = AgentPromptDraft()
-    private(set) var turns: [TranscriptTurn] = [] { didSet { composerChanged() } }
+    /// What the person said, and when, and the model that answered last: as the last read has them.
+    @ObservationIgnored private var said: [(text: String, date: Date)] = []
+    /// And further back than that, for Up in the message box: read once, as the chat is shown.
+    @ObservationIgnored private var saidBefore: [(text: String, date: Date)]?
+    private(set) var model: String?
     private(set) var loaded = false
     /// What went wrong: the last message's failure until the next is sent or it
     /// is dismissed, else the last read's.
@@ -151,8 +162,6 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var composerPushScheduled = false
     /// A tool approval the agent is waiting on; it is answered here, not in the terminal.
     private(set) var permission: AgentPermissionPrompt? { didSet { composerChanged() } }
-    /// The CLI's hook install, as the last read reported it.
-    private(set) var hooks: String?
     /// What the CLI can do, as the last read reported it.
     @ObservationIgnored private var profile: AgentProfile?
     /// Bumped to hand the keyboard to the message field.
@@ -179,11 +188,14 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var watchingMenus: Task<Void, Never>?
 
     @ObservationIgnored private var revision: String?
-    @ObservationIgnored private let load: (_ since: String?) async throws -> AgentTranscript
+    @ObservationIgnored private let load: ((_ since: String?) async throws -> AgentTranscript)?
     /// `load` for the poll: it may take its time to answer, until there is something newer.
-    @ObservationIgnored private let loadNext: (_ since: String?) async throws -> AgentTranscript
+    @ObservationIgnored private let loadNext: ((_ since: String?) async throws -> AgentTranscript)?
     /// Types a message into the terminal, calling `clear` before each write it makes.
     @ObservationIgnored private let deliver: Deliver
+    /// Gives a message to the Mac the terminal is on, which types it: it alone knows what is at the CLI's prompt. False where that Mac
+    /// has an older Cascade: it is typed from here then. None for a terminal on this Mac.
+    @ObservationIgnored private let hand: ((_ text: String) async throws -> Bool)?
     /// Stops the agent's turn, as Escape does in its terminal.
     @ObservationIgnored private let interruptAgent: () async throws -> Void
     /// The CLI's commands in this worktree, for the composer's `/`; nil offers none.
@@ -198,6 +210,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     let takesFiles: Bool
     @ObservationIgnored private let thread: Thread
     @ObservationIgnored private let placeholder: String?
+    /// The draft shared with a paired Mac's own box, for its session, and what keeps the two the same while the chat is shown.
+    @ObservationIgnored let shared: SessionInput?
+    @ObservationIgnored private let share: ((_ page: @escaping @MainActor @Sendable () -> String) async -> Void)?
+    @ObservationIgnored private var sharing: Task<Void, Never>?
     /// The thread's revision as last read, which the next read passes as `since`.
     @ObservationIgnored private var threadRevision: String?
     /// The newest `snapshotSequence` shown.
@@ -211,6 +227,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var threadEarlier = false
     @ObservationIgnored private var wantsOlder = false
     @ObservationIgnored private var readingThread = false
+    @ObservationIgnored private var readAgain = false
+    /// The thread's owner tells how the agent is with it.
+    @ObservationIgnored private var tellsAgent = false
     @ObservationIgnored private var watchedRun: String?
     @ObservationIgnored private var polling: Task<Void, Never>?
     /// How often the transcript is read while shown: each read is a request to another Mac for
@@ -241,9 +260,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                          _ clear: @escaping @MainActor () async throws -> Void) async throws -> Void
 
     init(agentName: String,
-         load: @escaping (_ since: String?) async throws -> AgentTranscript,
+         load: ((_ since: String?) async throws -> AgentTranscript)? = nil,
          loadNext: ((_ since: String?) async throws -> AgentTranscript)? = nil,
          deliver: @escaping Deliver,
+         hand: ((_ text: String) async throws -> Bool)? = nil,
          interrupt: @escaping () async throws -> Void = {},
          commands: (() async -> [AgentCommand])? = nil,
          menus: AgentMenuModel? = nil,
@@ -257,12 +277,15 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          openFile: @escaping (_ path: String, _ line: Int?) -> Void = { _, _ in },
          takesFiles: Bool = true,
          placeholder: String? = nil,
+         shared: SessionInput? = nil,
+         share: ((_ page: @escaping @MainActor @Sendable () -> String) async -> Void)? = nil,
          stage: @escaping (TerminalPastePayload.Stageable) async -> String? = { await TerminalPastePayload.stage($0) },
          interval: Duration = .seconds(1)) {
         self.agentName = agentName
         self.load = load
         self.loadNext = loadNext ?? load
         self.deliver = deliver
+        self.hand = hand
         interruptAgent = interrupt
         self.commands = commands
         self.menus = menus
@@ -272,6 +295,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.permissions = permissions
         self.thread = thread
         self.placeholder = placeholder
+        self.shared = shared
+        self.share = share
         self.showTerminal = showTerminal
         self.openLink = openLink
         self.openFile = openFile
@@ -300,6 +325,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 try? await Task.sleep(for: self?.pollDelay ?? .seconds(1))
             }
         }
+        if let share { sharing = Task { [weak native] in await share { native?.composer.box.text ?? "" } } }
         guard menus != nil else { return }
         watchingMenus = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.lookForMenu() { try? await Task.sleep(for: delay) }
@@ -327,7 +353,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 },
                 history: { [weak self] in
                     guard let self else { return [] }
-                    return turns.filter { $0.role == .user }.map(\.text).filter { !$0.isEmpty } + pending.map(\.text)
+                    return saidSoFar.filter { !$0.isEmpty } + pending.map(\.text)
                 },
                 failed: { [weak self] message in self?.sendError = message },
                 // A draft stays the session's, in whichever agent it is and across relaunches.
@@ -339,8 +365,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         chat.onNearTop = { [weak self] in
             guard let self, threadEarlier, !wantsOlder else { return }
             wantsOlder = true; threadStale = true
+            native?.askedOlder()
             Task { await self.refreshThread() }
         }
+        chat.steps = thread.step.map { step in ChatSteps { try await step($0).jsonText } }
         chat.onFail = { [weak self] in self?.sendError = String(localized: "The conversation could not be read.") }
         return chat
     }
@@ -420,7 +448,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private func poll() async -> Bool {
         guard !retired else { return false }
         watchPermissions()
-        await refresh(using: loadNext)
+        await refresh(next: true)
         return true
     }
 
@@ -432,37 +460,70 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     /// Reads the thread again when the transcript or its approvals changed, and shows it only when it moved on.
     func refreshThread() async {
-        guard !retired, let native, threadStale, !readingThread else { return }
+        guard !retired, native != nil, threadStale else { return }
+        // It changed while it is being read: read once more after, as the next poll may be held for a while.
+        guard !readingThread else { readAgain = true; return }
         threadStale = false
+        readAgain = false
         readingThread = true
-        defer { readingThread = false }
+        let older = wantsOlder
+        // Read again on the next poll.
+        if await readThread(older: older, using: { try await self.thread.read($0, $1) }) != nil { threadStale = true }
+        readingThread = false
+        // Wanted while this was read.
+        if wantsOlder && !older || readAgain { threadStale = true; Task { await self.refreshThread() } }
+    }
+
+    /// Reads it once, and answers what went wrong. The poll's read may be held, and one for what is wanted now goes beside it.
+    private func readThread(older: Bool = false, using read: (_ since: String?, _ part: ChatPart) async throws -> JSONValue) async -> Error? {
+        guard let native else { return nil }
         do {
-            let older = wantsOlder
             // For more of it than there is here, that nothing changed is no answer.
-            let reply = try await thread.read(older ? nil : threadRevision, .next(from: threadFrom, older: older))
-            guard !retired else { return }
+            let reply = try await read(older ? nil : threadRevision, .next(from: threadFrom, older: older))
+            guard !retired else { return nil }
+            // Older messages were asked for beside this: their answer has what this one has.
+            if !older, wantsOlder, threadRevision != nil { return nil }
             if older { wantsOlder = false }
             let revision = reply["revision"]?.string
+            let snapshot = reply["snapshot"], sequence = snapshot?["snapshotSequence"]?.number
+            // Asked before the one shown.
+            if let sequence, sequence < shownSequence { return nil }
+            if let agent = reply["agent"], !agent.isNull { take(agent, thread: snapshot?["thread"]) }
             // Left out: the backend says nothing changed since `threadRevision`.
-            guard let snapshot = reply["snapshot"], let sequence = snapshot["snapshotSequence"]?.number,
-                  snapshot["thread"].map({ !$0.isNull }) == true else {
-                if let revision { threadRevision = revision }
-                return
+            guard let snapshot, let sequence, snapshot["thread"].map({ !$0.isNull }) == true else {
+                if older { native.failedOlder() } else if let revision { (threadRevision, threadPartial) = (revision, false) }
+                return nil
             }
-            if sequence > shownSequence || older { native.receive(snapshot) }
-            shownSequence = max(shownSequence, sequence)
+            let earlier = reply["earlier"]?.bool ?? false
+            if sequence > shownSequence || older { native.receive(snapshot, earlier: earlier, older: older) }
+            shownSequence = sequence
             if let revision { threadRevision = revision }
             threadFrom = reply["from"]?.string
-            threadEarlier = reply["earlier"]?.bool ?? false
+            threadEarlier = earlier
             threadPartial = reply["partial"] == .bool(true)
-            // Only the end: the next poll reads on.
+            // Only the end, or what was saved of it: read on.
             if threadPartial { threadStale = true }
-            // Wanted while this was read.
-            if wantsOlder { threadStale = true; Task { await self.refreshThread() } }
+            return nil
         } catch {
-            // Read again on the next poll.
-            threadStale = true
+            // Not asked for again by itself: the reader is told, and may. A chat left meanwhile reads them when it is gone back to.
+            if older, !retired, !Task.isCancelled { wantsOlder = false; native.failedOlder() }
+            return error
         }
+    }
+
+    /// How the agent is, as the thread's owner tells it with the thread.
+    private func take(_ agent: JSONValue, thread: JSONValue?) {
+        tellsAgent = true
+        transcriptAtPrompt = TranscriptTurn.parse(agent["atPrompt"]?.string)
+        transcriptAsking = agent["asking"]?.bool == true
+        if let told = agent["profile"], !told.isNull { profile = try? told.decode(AgentProfile.self) }
+        said = (thread?["messages"]?.array ?? []).compactMap { message in
+            guard message["role"]?.string == "user", let text = message["text"]?.string else { return nil }
+            return (text, TranscriptTurn.parse(message["createdAt"]?.string) ?? .distantPast)
+        }
+        // Empty before it answered.
+        let named = thread?["modelSelection"]?["model"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        if model != named { model = named; composerChanged() }
     }
 
     /// The answers to the agent's questions; none declines them, as Esc does in the terminal.
@@ -488,9 +549,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// The answer to an approval: allowed or denied, or sent to the terminal for one too long to have been shown whole.
     private func respond(to id: String, decision: String) async throws {
         guard !retired, var answer = Self.answer(for: decision) else { throw Self.unavailable }
-        // Allowed only what was shown whole: a request cut short, or a plan (a request is shown
-        // on one line), is approved in the terminal, which shows it all.
-        if answer.hasPrefix("allow"), permission?.id == id, permission?.truncated == true || permission?.prompt.kind == "plan" {
+        // Allowed only what was shown whole: a request cut short is approved in the terminal, which shows it all.
+        if answer.hasPrefix("allow"), permission?.id == id, permission?.truncated == true {
             answer = "pass"
         }
         if permission?.id == id { permission = nil }
@@ -560,6 +620,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         appearing = true
         polling?.cancel()
         polling = nil
+        sharing?.cancel()
+        sharing = nil
         watchingMenus?.cancel()
         watchingMenus = nil
         if let run = watchedRun { permissions.unwatch(run) }
@@ -592,36 +654,70 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             }))
     }
 
-    func refresh() async { await refresh(using: load) }
+    func refresh() async { await refresh(next: false) }
 
-    private func refresh(using load: (String?) async throws -> AgentTranscript) async {
+    /// `next`: for the poll, whose read may be held until there is something newer.
+    private func refresh(next: Bool) async {
         guard !retired else { return }
-        do {
-            let transcript = try await load(revision)
-            guard !retired else { return }
-            if let fresh = transcript.turns {
-                if fresh != turns { turns = fresh }
-                threadStale = true
-                // Read with the turns; an unchanged transcript leaves the last word standing.
-                transcriptAtPrompt = TranscriptTurn.parse(transcript.atPrompt)
-                transcriptAsking = transcript.asking == true
-            }
-            revision = transcript.revision
-            failedReads = 0
-            hooks = transcript.hooks
-            profile = transcript.agent
-            readError = nil
-        } catch {
-            guard !retired, !Task.isCancelled else { return }
+        var failure: Error?
+        if let follow = thread.next {
+            let read = next ? follow : thread.read
+            failure = await readThread(using: read)
+            // What was saved is on screen: how it is now is had at once.
+            if failure == nil, threadPartial, !tellsAgent { failure = await readThread(using: read) }
+        }
+        if failure == nil, !tellsAgent, let load = next ? loadNext : load {
+            do {
+                let transcript = try await load(revision)
+                guard !retired else { return }
+                if let fresh = transcript.turns {
+                    said = Self.said(in: fresh)
+                    model = fresh.last { $0.model != nil }?.model
+                    composerChanged()
+                    threadStale = true
+                    // Read with the turns; an unchanged transcript leaves the last word standing.
+                    transcriptAtPrompt = TranscriptTurn.parse(transcript.atPrompt)
+                    transcriptAsking = transcript.asking == true
+                }
+                revision = transcript.revision
+                profile = transcript.agent
+            } catch { failure = error }
+        }
+        guard !retired else { return }
+        if let failure {
+            guard !Task.isCancelled else { return }
             failedReads += 1
-            readError = error.localizedDescription
+            // What was read of it stays on screen meanwhile.
+            readError = thread.away() && shownSequence > 0 ? String(localized: "Reconnecting") + "…" : failure.localizedDescription
+        } else {
+            failedReads = 0
+            readError = nil
         }
         loaded = true
         updateReady()
-        await refreshThread()
+        if !tellsAgent { await refreshThread() }
         // After the thread is shown, so the message does not go from it for the moment between.
         settlePending()
         tellNative()
+        if tellsAgent, saidBefore == nil, let load {
+            saidBefore = []
+            Task { [weak self] in
+                let turns = try? await load(nil).turns
+                self?.saidBefore = turns.map(Self.said)
+            }
+        }
+    }
+
+    private static func said(in turns: [TranscriptTurn]) -> [(text: String, date: Date)] {
+        turns.filter { $0.role == .user }.map { ($0.text, $0.date ?? .distantPast) }
+    }
+
+    /// All the person said, oldest first, that was read.
+    private var saidSoFar: [String] {
+        guard let before = saidBefore, let last = before.last else { return said.map(\.text) }
+        // The same words may have been said again since.
+        let since = said.lastIndex { $0.text == last.text && abs($0.date.timeIntervalSince(last.date)) < 1 }.map { said[($0 + 1)...] } ?? said.filter { $0.date > last.date }[...]
+        return before.map(\.text) + since.map(\.text)
     }
 
     /// Lets go of the messages the CLI has taken: one its transcript has, in words of its own for a command
@@ -631,7 +727,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
         let left = pending.filter { message in
             // Only a prompt written after the send can be it; the window drops older ones as it moves.
-            let since = turns.filter { $0.role == .user && ($0.date ?? .distantPast) >= message.sentAt.addingTimeInterval(-2) }
+            let since = said.filter { $0.date >= message.sentAt.addingTimeInterval(-2) }
             if !since.isEmpty, pending.count == 1 || atPrompt || message.text.hasPrefix("/")
                 || since.contains(where: { words($0.text).contains(words(message.text)) }) { return false }
             return !(atPrompt && !busy && Date().timeIntervalSince(message.sentAt) > 3)
@@ -743,6 +839,14 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     private func typeOut(_ message: Message) async {
         do {
+            if let hand {
+                if permission != nil { throw Asked() }
+                if try await hand(message.text) {
+                    guard !retired, outgoing?.id == message.id else { return }
+                    sent(message)
+                    return await refresh()
+                }
+            }
             try await reachPrompt(message)
             // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
             let submit = !atPrompt && busy && message.text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"
@@ -798,7 +902,15 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// screen outweighs them, once a question just asked has had its time to be drawn.
     private func asksNow(_ message: Message) async throws -> Bool {
         if permission != nil { return true }
-        let rows = await screen()
+        var rows = await screen()
+        if let remoteDriver, !typedSome {
+            // What was in this box is in the prompt there too, and goes from it as the box is emptied.
+            for _ in 0..<30 {
+                guard let now = rows, remoteDriver.hasPromptDraft(now), !stopTyping, !retired else { break }
+                try await Task.sleep(for: .milliseconds(100))
+                rows = await screen()
+            }
+        }
         if let remoteDriver {
             guard let rows, rows.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 throw BackendError.operation(String(localized: "Can’t check the remote terminal. Reconnect before sending."))
@@ -881,6 +993,9 @@ extension TranscriptChatModel {
     static func typing(into terminal: @escaping @MainActor () -> TerminalSession?, agentPgid: Int32? = nil) -> Deliver {
         { text, files, submit, clear in
             guard let terminal = terminal(), let run = terminal.termID else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+            // The draft may be in the prompt already, as it was written: the message is typed into an empty one.
+            await terminal.promptMirror.hold(for: text)
+            defer { terminal.promptMirror.release() }
             // Pin the destination for the entire message, including every file.
             // A reattached terminal may have no recorded launch on this Mac.
             let surface = terminal.surfaceGeneration

@@ -11,7 +11,7 @@ import AppKit
     /// Which view is up. A page and a file are one view each for every tab of their kind: another identity would move
     /// the web views to another host, or lose the tree's place.
     private enum Content: Equatable {
-        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), shell(String, ObjectIdentifier?), chat(String), blank
+        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), shell(String, ObjectIdentifier?), chat(String), output(ObjectIdentifier?), blank
     }
     private var shown: Content?
     private var part: NSViewController?
@@ -50,6 +50,7 @@ import AppKit
             case .files: return .files(tab.id)
             case .terminal: return .shell(tab.id, model.shell(for: tab).map(ObjectIdentifier.init))
             case .chat: return .chat(tab.id)
+            case .output: return .output(model.buildOutput.map(ObjectIdentifier.init))
             }
         case nil: return .blank
         }
@@ -76,9 +77,10 @@ import AppKit
         case (.files, .tool(let tab)): part = FileBrowserController(context: context, model: model, filesTab: tab)
         case (.shell, .tool(let tab)): part = model.shell(for: tab).map(TerminalPaneController.init)
         case (.chat, .tool(let tab)): part = PaneChatController(tab: tab, workspace: model)
+        case (.output(_?), _): part = model.buildOutput.map(TerminalPaneController.init)
+        case (.output(nil), _): partView = PaneNote(title: String(localized: "Starting…"), hint: "")
         default:
-            partView = PaneNote(title: String(localized: "Nothing open in this panel"),
-                                hint: String(localized: "Use ＋ to open a web page or search this worktree's files."))
+            partView = PaneNote(title: String(localized: "Nothing open in this panel"), hint: "")
         }
         if let part { addChild(part); partView = part.view }
         partView?.fill(view)

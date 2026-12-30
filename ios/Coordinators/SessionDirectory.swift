@@ -5,7 +5,7 @@ import SwiftUI
 final class SessionHost: Identifiable {
     let model: SessionsViewModel
     let workspace: SessionCoordinator
-    // A window can move between the compact task list and the split view.
+    // Kept here, as the list may be made anew.
     var folded = false
     var collapsedGroups = Set<String>()
 
@@ -26,6 +26,8 @@ final class SessionDirectory {
     private let container: AppContainer
     private let app: AppCoordinator
     private(set) var hosts = [SessionHost]()
+    /// In a compact window the list is a screen of its own, and a chat the next one.
+    var stacked = false
     /// In a split view both the list and the selected chat are in use.
     var split = false {
         didSet {
@@ -47,7 +49,7 @@ final class SessionDirectory {
         if !split { sidebar = false }
     }
     var overlayVisible: Bool { sidebar && !split }
-    /// The task picked in the sidebar, which stays over its chat until that is there.
+    /// The task picked in a sidebar that slides over the chat, and stays there until that chat is there.
     private(set) var arriving: String?
     @ObservationIgnored private var patience: Task<Void, Never>?
     /// How long it stays for a chat that has yet to come: a tap is answered by then, with a page that loads.
@@ -65,9 +67,13 @@ final class SessionDirectory {
     var active: SessionHost? { hosts.first { $0.model.mac.id == app.macID } }
 
     /// The Macs the sidebar lists: those connected, and the one in use while it is waited for with what was kept from before.
-    /// The others are in Settings → Devices.
+    /// The others are in Settings → Devices. Where the list is a screen of its own its rows are the only way back to the chat
+    /// that is open, so the one in use stays when it no longer answers.
     var connected: [SessionHost] {
-        hosts.filter { $0.model.error == nil && ($0.model.answered || $0 === active && $0.model.snapshot != nil) }
+        hosts.filter {
+            let kept = $0 === active && $0.model.snapshot != nil
+            return $0.model.error == nil ? $0.model.answered || kept : stacked && kept
+        }
     }
 
     func openSettings() { app.settings = true }
@@ -132,7 +138,7 @@ final class SessionDirectory {
     func select(_ session: Session, on host: SessionHost) {
         app.wanted = nil
         let shown = active === host && host.workspace.selected?.id == session.id
-        let waits = overlayVisible && !shown && (session.chatID != nil || !session.cli.isEmpty)
+        let waits = overlayVisible && !stacked && !shown && (session.chatID != nil || !session.cli.isEmpty)
         // Before the Mac is another, which closes the sidebar by itself.
         arriving = waits ? session.id : nil
         patience?.cancel()

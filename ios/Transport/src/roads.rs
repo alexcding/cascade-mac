@@ -157,9 +157,13 @@ fn ways(mac: &Mac, state: &State) -> Vec<(Duration, String)> {
     pool::ways(&addresses, state.used.get(&mac.id))
 }
 
-/// The first of `ways` to reach the Mac `id` (`pool::race`).
-async fn race(id: &str, ways: Vec<(Duration, String)>) -> Result<(String, client::Dialled)> {
-    let mut failed = match pool::race(id, ways).await {
+/// The first of `ways` to reach the Mac `id` (`pool::race`); with its `token`, over QUIC where it can be (`pool::reach`).
+async fn race(id: &str, token: Option<&str>, ways: Vec<(Duration, String)>) -> Result<(String, client::Dialled)> {
+    let raced = match token {
+        Some(token) => pool::reach(id, token, ways).await,
+        None => pool::race(id, ways).await,
+    };
+    let mut failed = match raced {
         Ok(reached) => return Ok(reached),
         Err(failed) => failed,
     };
@@ -204,7 +208,7 @@ async fn find(mac: &Mac, share: bool) -> Result<(String, client::Dialled)> {
     let moves = *MOVED.borrow();
     let tries = ways(mac, &state());
     let first = tries.first().map_or(DIRECT, |_| LOCAL);
-    let raced = race(&mac.id, tries).await;
+    let raced = race(&mac.id, share.then_some(&mac.token), tries).await;
     let mut state = state();
     // A way found on the last network says nothing of this one.
     if moves == *MOVED.borrow() {

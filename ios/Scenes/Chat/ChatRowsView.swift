@@ -15,8 +15,9 @@ struct ChatRowsView: UIViewControllerRepresentable {
     /// Something is over it until this chat is there, which is told.
     let covered: Bool, arrived: () -> Void
     /// Whether the Mac has more of it, before the first message here.
-    enum Older { case none, more, loading }
+    enum Older { case none, more, loading, failed }
     let older: Older, loadOlder: () -> Void
+    let steps: ChatSteps?
     /// It cannot be drawn.
     let failed: () -> Void
     @Binding var renderedRevision: String?
@@ -26,7 +27,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
-    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, steps: ChatSteps? = nil, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
         self.thread = thread
         self.snapshot = snapshot
@@ -38,6 +39,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
         self.arrived = arrived
         self.older = older
         self.loadOlder = loadOlder
+        self.steps = steps
         self.failed = failed
         self.jumps = jumps
         _renderedRevision = renderedRevision
@@ -51,6 +53,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.onRendered = { [thread] in if $0 == thread { renderedRevision = $1 } }
         controller.onFailed = failed
         controller.onLink = { openURL($0) }
+        controller.steps = steps
         controller.fontSize = $fontSize
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
@@ -93,10 +96,25 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// While it is covered the chat before stays, so there is no empty page behind what covers it.
     var covered = false { didSet { if oldValue, !covered, shownThread == nil || revealing { scroller.alpha = 0 } } }
     var onLink: ((URL) -> Void)?
-    /// Older messages are asked for as the reader comes near the first; they are waited for over it, with a wheel that turns.
+    /// Those of the chat shown.
+    var steps: ChatSteps?
+    /// Older messages are asked for as the reader comes near the first; they are waited for over it, with a wheel once that takes long enough to see it.
     var onOlder: (() -> Void)?
-    var older = ChatRowsView.Older.none { didSet { if older != oldValue { wake() } } }
-    private let wheel = UIActivityIndicatorView(style: .medium)
+    var older = ChatRowsView.Older.none {
+        didSet {
+            guard older != oldValue else { return }
+            slow?.cancel()
+            slow = older == .loading ? Task { [weak self] in
+                try? await Task.sleep(for: ChatSteps.late)
+                if !Task.isCancelled { self?.wheel.alpha = 1 }
+            } : nil
+            // Not `isHidden`, which it sets itself as it starts to turn.
+            wheel.alpha = 0
+            wake()
+        }
+    }
+    private var slow: Task<Void, Never>?
+    private let wheel = UIActivityIndicatorView(style: .medium), again = UIButton(configuration: .plain())
     private var bars = UIEdgeInsets.zero, room: CGFloat = 0
     var fontSize: Binding<Int>?
     var textSize: CGFloat = 17 { didSet { if textSize != oldValue { rune.size(Float(textSize)); wake() } } }
@@ -180,7 +198,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         scroller.delegate = self
         scroller.laidOut = { [weak self] in self?.scrolled() }
         wheel.accessibilityLabel = "Loading older messages"
+        wheel.alpha = 0
         scroller.addSubview(wheel)
+        // The words the Mac's has.
+        again.setTitle("Couldn’t load older messages. Try again", for: .normal)
+        again.configuration?.baseForegroundColor = .secondaryLabel
+        again.configuration?.titleTextAttributesTransformer = .init { var words = $0; words.font = .preferredFont(forTextStyle: .footnote); return words }
+        again.titleLabel?.adjustsFontSizeToFitWidth = true
+        again.titleLabel?.numberOfLines = 1
+        again.isHidden = true
+        again.addAction(UIAction { [weak self] _ in self?.askOlder() }, for: .touchUpInside)
+        scroller.addSubview(again)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(railed(_:)))
@@ -214,7 +242,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         give()
         reread()
     }
+    /// From the first of its way in: a chat pushed over the list is seen as it comes, not once it is there.
+    override func viewIsAppearing(_ animated: Bool) { super.viewIsAppearing(animated); onScreen = true; wake() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onScreen = true; wake() }
+    /// A swipe back to the list that began on the bars at the edge takes the finger from them.
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let railHold { railHold.isEnabled = false; railHold.isEnabled = true }
+    }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); rest() }
     func rest() { onScreen = false; link?.isEnabled = false; link = nil }
 
@@ -282,6 +317,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             guard let rows else { onFailed?(); return }
             waiting = (rows, thread, revision)
             give()
+            await askForSteps(of: thread)
+        }
+    }
+    /// What is in the steps that were opened comes into them once it is here.
+    private func askForSteps(of thread: String) async {
+        await steps?.ask(for: thread) { [weak self] made in
+            Task { [weak self] in
+                guard let rows = await made(), let self, shownThread == thread else { return }
+                waiting = (rows, thread, nil)
+                give()
+            }
         }
     }
     /// Another chat had the view, and the script, since.
@@ -375,6 +421,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
                 guard let thread, let rows = await ChatRows.shared.toggle(key, of: thread), let self, shownThread == thread else { return }
                 waiting = (rows, thread, nil)
                 give()
+                await askForSteps(of: thread)
             }
         case .link(let address):
             if let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? "") { onLink?(url) }
@@ -424,11 +471,15 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         wake()
     }
 
-    /// Room over the first message for the wheel. It goes once it is out of sight, or what the Mac last sent is shown and nothing
+    private func askOlder() { older = .loading; onOlder?() }
+
+    /// Room over the first message for the wheel, or for what says that they could not be had. It goes once it is out of sight, or what the Mac last sent is shown and nothing
     /// of that is left to come over it.
     private func makeRoom() {
         let wanted: CGFloat = older == .none ? 0 : 44
         wheel.center = CGPoint(x: scroller.bounds.midX, y: -wanted / 2)
+        again.isHidden = older != .failed
+        if !again.isHidden { again.frame = CGRect(x: 0, y: -wanted, width: scroller.bounds.width, height: wanted) }
         guard wanted != room, wanted > 0 || scroller.contentOffset.y >= -bars.top
             || shownThread == thread && shownRevision == revision && !filling && !moving else { return }
         room = wanted
@@ -489,7 +540,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let short = filling && over < Self.ahead
         if short, !revealing, over < 1 || !moving && !gliding && now - openedAt > Self.settles { fill() }
         // All that is here is laid out and the first of it is within two screens, as in the Mac app: the Mac is asked for more.
-        if older == .more, !filling, shownThread != nil, !opening, !revealing, over < 2 { older = .loading; onOlder?() }
+        if older == .more, !filling, shownThread != nil, !opening, !revealing, over < 2 { askOlder() }
         makeRoom()
         drift()
         guard stale || gliding || moving || short || revealing || finger != nil else { link.isEnabled = false; return }
@@ -533,12 +584,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let size = CGSize(width: scroller.bounds.width, height: height)
         if abs(height - scroller.contentSize.height) > 0.25 || scroller.contentSize.width != size.width {
             programmatic = true
+            // Made shorter, the scroll view may move the page itself: it goes by what came over it from where it was.
+            let was = scroller.contentOffset.y
             scroller.contentSize = size
             // A long reply is read behind the page, and is as tall as it is only then. The view stays on what it shows;
             // the page goes down by what came over that, or it would be somewhere else in the chat.
             let over = CGFloat(rune.offset()) - sent.x
             if !opening, !railAnimating, abs(over) > 0.5 {
-                scroller.contentOffset.y += over
+                scroller.contentOffset.y = was + over
                 lastY = scroller.contentOffset.y
                 lastContent += over
                 if gliding { glideAt += over }
@@ -709,6 +762,24 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard let pan = gesture as? UIPanGestureRecognizer else { return true }
         let velocity = pan.velocity(in: scroller)
         return abs(velocity.x) > abs(velocity.y)
+    }
+
+    /// The way back to the list, in the navigation the chat is pushed in.
+    private func goesBack(_ gesture: UIGestureRecognizer) -> Bool {
+        var navigation = navigationController
+        while let one = navigation {
+            if one.interactivePopGestureRecognizer === gesture || one.interactiveContentPopGestureRecognizer === gesture { return true }
+            navigation = one.navigationController
+        }
+        return false
+    }
+    /// The bars at the edge take a finger as it lands: the way back still sees it go sideways.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        gesture === railHold && goesBack(other)
+    }
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        // Further in, a finger that goes sideways moves a table or a block of code.
+        gesture is UIPanGestureRecognizer && gesture.location(in: view).x < SessionSidebar.swipeEdge && goesBack(other)
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {

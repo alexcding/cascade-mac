@@ -513,7 +513,7 @@ fn is_current(entry: &Value, agent: Agent) -> bool {
     })
 }
 /// The permission hook's reply is the CLI's decision; one installed before it failed on errors
-/// and stopped at a missing port file must be installed again.
+/// and stopped at a missing port file, or that waited for less, must be installed again.
 /// A tool hook carries what a call runs and returns, so it goes to Cascade or nowhere; one installed
 /// with the old default port must be installed again.
 fn is_current_for(entry: &Value, agent: Agent, event: &str) -> bool {
@@ -521,7 +521,7 @@ fn is_current_for(entry: &Value, agent: Agent, event: &str) -> bool {
         entry["hooks"].as_array().is_some_and(|hooks| hooks.iter().any(|hook| hook["command"].as_str().is_some_and(test)))
     };
     is_current(entry, agent)
-        && (event != PERMISSION.0 || command(&|command| command.contains("curl -sf")))
+        && (event != PERMISSION.0 || command(&|command| command.contains(&format!("curl -sf -m {} ", crate::agents::permission::hook_timeout(Some(agent)) - 10))))
         && (!agent.hooks().tool_events.contains(&event) || command(&|command| !command.contains("echo 3000")))
 }
 fn events(agent: Agent) -> Vec<(&'static str, &'static str)> {
@@ -592,7 +592,7 @@ fn hook_entry(agent: Agent, endpoint: &str, port_file: &PathBuf) -> Value {
     // answer and prints it, which is the decision the CLI reads; an empty reply decides nothing.
     let asks = endpoint == PERMISSION.1;
     let (wait, output) = if asks {
-        (crate::agents::permission::HOOK_TIMEOUT - 10, "2>/dev/null")
+        (crate::agents::permission::hook_timeout(Some(agent)) - 10, "2>/dev/null")
     } else {
         (2, ">/dev/null 2>&1")
     };
@@ -613,7 +613,7 @@ fn hook_entry(agent: Agent, endpoint: &str, port_file: &PathBuf) -> Value {
     let script=format!("{guard}{read_port} curl {flags} -m {wait} -X POST \"http://127.0.0.1:$P{endpoint}?cli={cli}&runId=${{CASCADE_RUN_ID:-}}\" -H \"Content-Type: application/json\" --data-binary @- {output} || true # {MARKER}");
     let mut hook = json!({"type":"command","command":format!("sh -c {}",shell_quote(&script))});
     if asks {
-        hook["timeout"] = json!(crate::agents::permission::HOOK_TIMEOUT)
+        hook["timeout"] = json!(crate::agents::permission::hook_timeout(Some(agent)))
     }
     if endpoint == TOOL {
         hook["async"] = json!(true)
@@ -1360,15 +1360,19 @@ mod forwarder_tests {
             assert!(events(cli).contains(&PERMISSION));
             let entry = hook_entry(cli, PERMISSION.1, &port);
             let hook = &entry["hooks"][0];
-            assert_eq!(hook["timeout"], crate::agents::permission::HOOK_TIMEOUT);
+            let timeout = crate::agents::permission::hook_timeout(Some(cli));
+            assert_eq!(timeout, if cli == Agent::Claude { 14_400 } else { 300 }, "Codex's terminal shows nothing meanwhile");
+            assert_eq!(hook["timeout"], timeout);
             let command = hook["command"].as_str().unwrap();
             // The answer is the hook's output, so it must not be thrown away.
-            assert!(command.contains("-m 290") && !command.contains(">/dev/null 2>&1"));
+            assert!(command.contains(&format!("-m {} ", timeout - 10)) && !command.contains(">/dev/null 2>&1"));
             // Its reply is the decision: only Cascade may give it.
             assert!(command.contains("curl -sf") && !command.contains("echo 3000"));
             assert!(is_current_for(&entry, cli, PERMISSION.0));
             let before = json!({"hooks":[{"type":"command","command":command.replace("curl -sf", "curl -s")}]});
             assert!(is_current(&before, cli) && !is_current_for(&before, cli, PERMISSION.0));
+            let short = json!({"hooks":[{"type":"command","command":command.replace(&format!("-m {} ", timeout - 10), "-m 90 ")}]});
+            assert!(!is_current_for(&short, cli, PERMISSION.0), "one that gives up sooner is brought up to date");
         }
         let quiet = hook_entry(Agent::Codex, "/api/hooks/turn-start", &port);
         assert!(quiet["hooks"][0].get("timeout").is_none());

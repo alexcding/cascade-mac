@@ -17,14 +17,14 @@ import XCTest
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
-    var transcriptReads = 0
+    var chatReads = 0
     var thread: JSONValue = .null
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
-        guard thread != .null else { return ["revision": "", "snapshot": nil] }
-        return ["revision": "t1", "snapshot": ["snapshotSequence": 1, "thread": thread]]
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue {
+        chatReads += 1
+        guard thread != .null else { return ["revision": "", "agent": ["asking": .bool(false)], "snapshot": nil] }
+        return ["revision": "t1", "agent": ["asking": .bool(false)], "snapshot": ["snapshotSequence": 1, "thread": thread]]
     }
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
-        transcriptReads += 1
         return AgentTranscript(revision: "", turns: [], hooks: nil)
     }
     func record(_ action: SessionWorkspaceViewModel.Action, in context: WorkspaceContext) {
@@ -73,9 +73,9 @@ import XCTest
     #expect(service.renames == ["s=Better name"], "a name typed while the agent thought stays")
 }
 
-/// The chat's glass menu: there only beside the conversation, and what it opens comes in the pane, once.
+/// The chat's quick menu: there only beside the conversation, and what it opens comes in the pane, once.
 @MainActor @Test func theQuickMenuOpensChangesInThePane() {
-    #expect(!SessionQuickMenu.fits(1200) && SessionQuickMenu.fits(1280))
+    #expect(!SessionQuickMenu.fits(940) && SessionQuickMenu.fits(944))
     let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
     let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
     model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
@@ -406,11 +406,57 @@ import XCTest
     #expect(alone.tools.isEmpty && alone.activeID == nil && alone.pane == .term)
 }
 
-// The "+" menu and the New Tab list in a fixed order: Diff, Files, Web Page, Terminal, Chat,
-// Simulator last; an open Diff offered again goes as Diff.
-@MainActor @Test func newTabChoicesComeInAFixedOrder() {
-    let items = ["files", "terminal", "changes", "chat", "simulator", "page"].map { CompactTabNewItem(id: $0, title: $0, symbol: "circle") {} }
-    #expect(SessionWorkspaceViewModel.newTabOrder(items).map(\.id) == ["changes", "files", "page", "terminal", "chat", "simulator"])
+// The strip's icons: one a kind, in a fixed order, Simulator and Output only where there is one. An icon goes back to its kind's
+// tab, or opens the first, and a tab closed gives way to another of its kind.
+@MainActor @Test func theStripListsTheKindsThereAreAndGoesBackToEachsTab() async throws {
+    let context = WorkspaceContext(id: "task:kinds", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.onAction = { [weak service, weak context] action in
+        guard let context else { return }
+        switch action {
+        case .selectTab(let id): context.tab(id).map(context.select)
+        case .newTab: context.openBlankPage()
+        default: service?.record(action, in: context)
+        }
+    }
+    #expect(model.paneKinds == [.web], "no worktree")
+    service.state.session = WorkspaceSession(id: "kinds", projectId: "p", workspace: "/tmp", worktree: "/tmp/kinds", title: "", branch: "kinds", url: "", createdAt: nil)
+    service.state.connected = true; service.state.canPresent = true
+    model.setActive(true)
+    #expect(model.paneKinds == [.diff, .files, .terminal, .web, .chat])
+    service.state.buildTerminal = TerminalSession()
+    #expect(model.paneKinds.last == .output)
+
+    model.showKind(.terminal)
+    model.addTab(.terminal)
+    let second = WorkspaceToolTab(.terminal, number: 2)
+    #expect(context.activeID == second.id && PaneTabRow.shows(context))
+    context.select(.tool(.terminal))
+    model.showKind(.files)
+    #expect(context.kind == .files && !PaneTabRow.shows(context), "the explorer alone has no row")
+    model.showKind(.terminal)
+    #expect(context.activeID == WorkspaceToolTab.terminal.id && context.tabs(of: .terminal).count == 2, "the one shown last")
+    context.close(.tool(.terminal))
+    #expect(context.activeID == second.id, "another of its kind")
+
+    model.showKind(.output)
+    #expect(context.kind == .output && !context.snapshot.tools!.contains("output"), "never saved")
+    service.state.buildTerminal = nil
+    model.leaveEnded(.output)
+    #expect(context.kind != .output && !model.paneKinds.contains(.output))
+
+    context.tabs.forEach(context.close)
+    #expect(context.openFile("/tmp/kinds/a.swift", line: 1) != nil)
+    #expect(PaneTabRow.shows(context), "a file alone has its tab, to close it by")
+    context.tabs.forEach(context.close)
+    try await settle { context.tabs.isEmpty }
+    context.fillerPageID = context.openBlankPage().id
+    model.addTab(.web)
+    model.addTab(.web)
+    #expect(context.tabs(of: .web).count == 3 && context.pages.allSatisfy(\.controls.isBlank), "as many empty web tabs as are asked for")
+    context.tabs.forEach(context.close)
+    let blank = context.openBlankPage()
+    #expect(model.offersClose(blank) && model.shutsPane(closing: .page(blank)) && !model.showsInspector, "the last New Tab shuts the pane")
 }
 
 // Maximize Panel lasts only while the pane is open: shut by any route, the pane comes back at its
@@ -584,15 +630,7 @@ import XCTest
     }
 
     context.openBlankPage()
-    var cards: [HoverTile] { views(HoverTile.self, in: body.view).filter { $0.accessibilityIdentifier().hasPrefix("start-tool-") } }
-    try await settle { !cards.isEmpty }
-    #expect(cards.map { $0.accessibilityIdentifier() } == model.newTabChoices {}.map { "start-tool-\($0.id)" })
-    #expect(cards.allSatisfy { !$0.frame.isEmpty && ($0.cell as? NSButtonCell)?.accessibilityLabel()?.isEmpty == false })
-
-    let page = try #require(cards.first { $0.accessibilityIdentifier() == "start-tool-page" })
-    page.performClick(nil)
-    try await settle { cards.isEmpty }
-    #expect(cards.isEmpty && context.activePage?.controls.showsAddressRow == true)
+    try await settle { !views(BrowserWebStart.self, in: body.view).isEmpty }
     #expect(views(BrowserWebStart.self, in: body.view).count == 1)
 
     context.findVisible = true
@@ -617,11 +655,11 @@ import XCTest
     let chat = try #require(model.chat)
     let page = TranscriptChatOverlay(chat: chat, workspace: model, agent: .claude) { model.chatAgentState }
     #expect(model.chatCoversTerminal && terminal.coveredByChat)
-    try await settle { service.transcriptReads > 0 }
+    try await settle { service.chatReads > 0 }
     page.leave()
-    let left = service.transcriptReads
-    try await settle { service.transcriptReads > left }
-    #expect(service.transcriptReads > left, "another session on screen does not end it")
+    let left = service.chatReads
+    try await settle { service.chatReads > left }
+    #expect(service.chatReads > left, "another session on screen does not end it")
 
     // Its terminal is another once restarted, and is covered too.
     let next = TerminalSession()
@@ -632,9 +670,9 @@ import XCTest
     model.setChatShown(false)
     #expect(!next.coveredByChat)
     try await Task.sleep(for: .milliseconds(300))
-    let ended = service.transcriptReads
+    let ended = service.chatReads
     try await Task.sleep(for: .milliseconds(2500))
-    #expect(service.transcriptReads == ended, "nothing reads for a chat nobody shows")
+    #expect(service.chatReads == ended, "nothing reads for a chat nobody shows")
 }
 
 /// From one session in Chat to another the chat's page stays, the last one's chat goes on, and it is gone over a session in Terminal.
@@ -659,9 +697,9 @@ import XCTest
     screen.show(context: contexts[1], model: models[1])
     #expect(pages == [page] && page.chat === models[1].chat && views(ChatBox.self, in: page) == [box])
     #expect(views(TerminalChatPage.self, in: page).first?.chat === models[1].chat?.native)
-    let left = services[0].transcriptReads
-    try await settle { services[0].transcriptReads > left }
-    #expect(services[0].transcriptReads > left, "the one before goes on")
+    let left = services[0].chatReads
+    try await settle { services[0].chatReads > left }
+    #expect(services[0].chatReads > left, "the one before goes on")
     screen.show(context: contexts[2], model: models[2])
     #expect(pages.isEmpty)
     screen.show(context: contexts[0], model: models[0])
@@ -671,10 +709,10 @@ import XCTest
     #expect(pages.isEmpty)
 }
 
-/// The glass menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.
+/// The quick menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.
 /// Not beside other tests, as those of Swift Testing run: it handles the app's events, theirs among them.
 @MainActor final class SessionQuickMenuTests: XCTestCase {
-    func testTheGlassMenuStandsBesideTheChat() async throws {
+    func testTheQuickMenuStandsBesideTheChat() async throws {
         _ = NSApplication.shared
         let library = Bundle(for: SessionQuickMenu.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: library.path), "The chat view was not built.")
@@ -721,7 +759,7 @@ import XCTest
         context.setPane(.off)
         try XCTUnwrap(rows.first { $0.accessibilityIdentifier() == "session-quick-changes" }).performClick(nil)
         XCTAssertTrue(service.actions.last == .operation(.changes))
-        window.setContentSize(NSSize(width: 1000, height: 700))
+        window.setContentSize(NSSize(width: 900, height: 700))
         page.layoutSubtreeIfNeeded()
         XCTAssertTrue(shown.isHidden, "no room beside the conversation")
         // Over again once there is.

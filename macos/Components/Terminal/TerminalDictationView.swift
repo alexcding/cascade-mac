@@ -3,7 +3,7 @@ import AppKit
 /// The mic at a terminal's bottom trailing corner. While it listens, in its place: a cross that takes the words back,
 /// the voice as a wave, a check that keeps them and an arrow that sends them.
 ///
-/// Glass is dear to make, and each session gone to shows one of these: the one the last session left is used again.
+/// Each session gone to shows one of these: the one the last session left is used again.
 final class TerminalDictationView: NSView {
     private static var spare: TerminalDictationView?
     /// None while it is spare, which must not keep a session gone.
@@ -25,7 +25,6 @@ final class TerminalDictationView: NSView {
         Self.spare = self
     }
 
-    private let glass = NSGlassEffectView()
     private let content = NSView()
     private lazy var mic = GlyphButton("mic", size: 15, weight: .medium, label: String(localized: "Dictate text"), identifier: Self.name) { [weak self] in
         guard !VoiceGuard.actingUnattended else { return }
@@ -52,8 +51,8 @@ final class TerminalDictationView: NSView {
         send.contentTintColor = .windowBackgroundColor
         sendDisc.radius = ComposerMetrics.control / 2
         [mic, cancel, wave, keep, waiting, sendDisc, send, sending].forEach(content.addSubview)
-        glass.contentView = content
-        glass.fill(self)
+        RaisedSheet().fill(self)
+        content.fill(self)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -61,7 +60,6 @@ final class TerminalDictationView: NSView {
 
     override func layout() {
         super.layout()
-        glass.cornerRadius = bounds.height / 2
         guard let dictation else { return }
         let capture = dictation.capture, active = capture.active, listening = capture.phase == .listening
         let taken = DictationButton.microphoneInUse
@@ -78,7 +76,6 @@ final class TerminalDictationView: NSView {
         send.isEnabled = capture.phase != .preparing && capture.sendable
         sendDisc.color = send.isEnabled ? .labelColor : .tertiaryLabelColor
         spin(sending, active && going)
-        content.frame = bounds
         let side = ComposerMetrics.control
         mic.frame = NSRect(x: 0, y: 0, width: side, height: side)
         cancel.frame = NSRect(x: 2, y: 2, width: side, height: side)

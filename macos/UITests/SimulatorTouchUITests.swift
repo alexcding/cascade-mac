@@ -332,16 +332,10 @@ final class SimulatorTouchUITests: XCTestCase {
 
     private func openSimulatorTab(_ app: XCUIApplication) { openTool(app, "simulator") }
 
-    /// Opens a tool's tab: its tab in the strip when there is one, otherwise from the start page.
+    /// Shows a tool by its icon in the pane's strip.
     private func openTool(_ app: XCUIApplication, _ tool: String) {
-        let title = tool == "simulator" ? "Simulator" : "Files"
-        let tab = app.buttons[title].firstMatch
-        if tab.exists && tab.isHittable { tab.click(); return }
-        let start = app.descendants(matching: .any)["start-tool-\(tool)"].firstMatch
-        if start.waitForExistence(timeout: 3) { start.click(); return }
-        // No start page: a new tab shows one.
-        app.typeKey("t", modifierFlags: .command)
-        if start.waitForExistence(timeout: 5) { start.click(); return }
-        XCTFail("Could not open the \(title) tab:\n\(app.debugDescription)")
+        let icon = app.descendants(matching: .any)["pane-kind-\(tool)"].firstMatch
+        if icon.waitForExistence(timeout: 5) { icon.click(); return }
+        XCTFail("Could not show \(tool):\n\(app.debugDescription)")
     }
 }

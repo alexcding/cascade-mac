@@ -4,9 +4,9 @@ import WebKit
 /// Voice control's hold on the window: what a phrase may name, and showing it. A spoken command
 /// goes where the same thing does by key or click, so it is refused wherever those are.
 extension AppViewModel: VoiceHosting {
-    /// The pane's tools by the names its blank tab offers them under.
+    /// The pane's tools by the names voice control offers them under.
     private static let offers: [String: WorkspaceTool] = [
-        "files": .files, "terminal": .terminal, "diff": .changes, "chat": .chat, "simulator": .simulator,
+        "files": .files, "terminal": .terminal, "diff": .changes, "chat": .chat, "simulator": .simulator, "output": .output,
     ]
 
     /// The session on screen, with its pane: nil on any other screen, and while it may not present.
@@ -140,7 +140,7 @@ extension AppViewModel: VoiceHosting {
         case .say, .dictate, .look: break
         case .tool(let tool):
             guard let (context, model) = voiceWorkspace else { throw refuse(String(localized: "No session is on screen.")) }
-            // Its tab when it has one; else opened as the blank tab's row for it would.
+            // Its tab when it has one; else opened as its icon in the pane's strip would.
             let open = context.stripTabs.first { if case .tool(let tab) = $0 { tab.tool == tool } else { false } }
             if let open { model.selectTab(open) }
             else if let offer = model.startPageTools().first(where: { Self.offers[$0.id] == tool }) { offer.perform() }
@@ -229,7 +229,7 @@ extension AppViewModel: VoiceHosting {
         case .click(let target, _): control.spot(target)?.frame
         case .session(let id): sessions.first { $0.id == id }.flatMap { control.frame(labelled: $0.label) }
         case .tab(let id): viewer.active?.tab(id).flatMap { control.frame(labelled: $0.title) }
-        case .tool(let tool): control.frame(labelled: tool.title)
+        case .tool(let tool): control.frame(labelled: PaneKind(.tool(WorkspaceToolTab(tool))).title)
         case .command(let command): control.frame(labelled: command.title.replacingOccurrences(of: "…", with: ""))
         default: nil
         }

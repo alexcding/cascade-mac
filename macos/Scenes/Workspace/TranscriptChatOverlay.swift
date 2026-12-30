@@ -35,7 +35,7 @@ final class TranscriptChatOverlay: PaintedView {
     private var state: () -> State
     private var page: TerminalChatPage?
     private var quick: SessionQuickMenu?
-    /// Wide enough for the glass menu beside the conversation.
+    /// Wide enough for the quick menu beside the conversation.
     private var roomy: Bool { SessionQuickMenu.fits(bounds.width) }
     private var observing: [Observing] = []
     private var gone = false
@@ -68,7 +68,7 @@ final class TranscriptChatOverlay: PaintedView {
             Observing(reading: { chat.native }) { [weak self] in self?.show($0) },
             Observing(reading: { (state().active, chat.focusRequest, chat.native != nil) }) { [weak self] _ in self?.takeKeyboard() },
         ]
-        // Put up once the conversation is drawn: glass put up over a view with nothing in it yet stays grey. Up, it stays while the next is.
+        // Put up with the conversation, once that is drawn. Up, it stays while the next is.
         if let workspace {
             observing.append(Observing(changed: { [weak self] in workspace.session != nil && (self?.quick != nil || chat.native?.inSight == true) }) { [weak self] in
                 self?.offer($0)
@@ -98,7 +98,7 @@ final class TranscriptChatOverlay: PaintedView {
         if let quick { addSubview(quick) }
     }
 
-    // MARK: The glass menu
+    // MARK: The quick menu
 
     private func offer(_ on: Bool) {
         guard on != (quick != nil) else { return }
@@ -136,7 +136,7 @@ final class TranscriptChatOverlay: PaintedView {
     private var controls: ChatBox.Terminal {
         let status = workspace?.agentStatus, running = workspace?.agentSelection
         let listed = running.flatMap { workspace?.agentCatalog.model($0.model) }
-        return .init(input: workspace?.terminal?.chatInput, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
+        return .init(input: workspace?.terminal?.chatInput ?? chat.shared, agent: agent, model: listed?.name ?? running?.model ?? chat.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
                      panel: workspace.map { [agent] workspace in { close in AgentModelPanel.session(workspace, agent: agent, done: close) } })

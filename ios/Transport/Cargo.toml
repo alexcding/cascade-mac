@@ -15,6 +15,8 @@ host = []
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
+# What a screen has of a session, kept with the Mac's.
+cascade-sync = { path = "../../crates/cascade-sync" }
 flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 http-body-util = "0.1"

@@ -800,3 +800,17 @@ impl Chat {
         row().shrink().child(row().shrink().child(words).child(band))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// One that is not in the list draws nothing, and nothing says so.
+    #[test]
+    fn every_icon_drawn_is_there() {
+        let drawn = include_str!("rows.rs").split("#[cfg(test)]").next().unwrap();
+        let named = drawn.split("glyph(").skip(1).filter_map(|call| call.trim_start().strip_prefix('"')?.split('"').next());
+        for name in named {
+            assert!(super::asset(name).is_some(), "{name}");
+        }
+        assert!(super::asset("tool-spinner").is_some());
+    }
+}

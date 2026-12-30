@@ -41,10 +41,41 @@ struct Input {
     /// How many times larger, about `x` and `y`.
     #[serde(skip_serializing_if = "Option::is_none")]
     zoom: Option<f64>,
+    /// What was typed since the last picture, in order. Nothing else goes with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    typed: Option<Vec<Stroke>>,
+}
+
+/// One thing typed: words, or a key by its name with what was held down.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Stroke {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held: Vec<Held>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Held {
+    Shift,
+    Control,
+    Option,
+    Command,
 }
 
 /// The most one picture zooms.
 const ZOOM: std::ops::RangeInclusive<f64> = 0.1..=10.0;
+/// The keys a viewer may name (`RemoteStroke.Key`); a letter too, with Control or Command.
+const KEYS: &[&str] = &[
+    "return", "tab", "escape", "delete", "forwardDelete", "left", "right", "up", "down", "home", "end", "pageUp", "pageDown",
+];
+/// The most one picture takes of what was typed: strokes, and bytes of words.
+const STROKES: usize = 64;
+const WORDS: usize = 16 * 1024;
 
 type Answer = Result<Value, ApiError>;
 
@@ -110,11 +141,21 @@ impl Input {
             && (0.0..1.0).contains(&self.y)
             && [self.scroll, self.scroll_x].iter().flatten().all(|by| by.abs() <= 2.0)
             && self.zoom.is_none_or(|by| ZOOM.contains(&by))
+            && self.typed.as_ref().is_none_or(|typed| {
+                self.is_still()
+                    && (1..=STROKES).contains(&typed.len())
+                    && typed.iter().all(Stroke::valid)
+                    && typed.iter().filter_map(|stroke| stroke.text.as_ref()).map(String::len).sum::<usize>() <= WORDS
+            })
+    }
+
+    fn is_still(&self) -> bool {
+        self.scroll.is_none() && self.scroll_x.is_none() && self.zoom.is_none()
     }
 
     /// Nothing but a place. Whatever else a finger does is no click.
     fn is_tap(&self) -> bool {
-        self.scroll.is_none() && self.scroll_x.is_none() && self.zoom.is_none()
+        self.is_still() && self.typed.is_none()
     }
 
     /// `next` on top of what was not sent yet.
@@ -127,6 +168,24 @@ impl Input {
         self.scroll_x = sum(self.scroll_x, next.scroll_x);
         if let Some(by) = next.zoom {
             self.zoom = Some((self.zoom.unwrap_or(1.0) * by).clamp(*ZOOM.start(), *ZOOM.end()));
+        }
+    }
+}
+
+impl Stroke {
+    fn valid(&self) -> bool {
+        match (&self.text, &self.key) {
+            // Words are only that: a control character would be a key nobody named.
+            (Some(text), None) => {
+                self.held.is_empty() && !text.is_empty() && text.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            }
+            (None, Some(key)) => {
+                let letter = matches!(key.as_bytes(), [b'a'..=b'z']);
+                self.held.len() <= 4
+                    && (KEYS.contains(&key.as_str())
+                        || letter && (self.held.contains(&Held::Control) || self.held.contains(&Held::Command)))
+            }
+            _ => false,
         }
     }
 }
@@ -212,7 +271,8 @@ impl Wanted {
             self.flow.clear();
             self.view = Some(view);
         }
-        if let Some(input) = word.input.filter(Input::valid) {
+        // Its line takes no typing: strokes would have to be kept in order between the pictures.
+        if let Some(input) = word.input.filter(|input| input.valid() && input.typed.is_none()) {
             match self.moved.as_mut() {
                 _ if input.is_tap() => self.tap = Some((input, word.seen.filter(|id| id.len() <= 64))),
                 Some(moved) => moved.add(input),
@@ -237,7 +297,7 @@ impl Wanted {
         let (down, right) = (step(moved.scroll), step(moved.scroll_x));
         if (down, right) != (moved.scroll, moved.scroll_x) {
             let left = |by: Option<f64>, step: Option<f64>| by.zip(step).map(|(by, step)| by - step);
-            self.moved = Some(Input { scroll: left(moved.scroll, down), scroll_x: left(moved.scroll_x, right), zoom: None, ..moved });
+            self.moved = Some(Input { scroll: left(moved.scroll, down), scroll_x: left(moved.scroll_x, right), zoom: None, typed: None, ..moved });
         }
         (moved.scroll, moved.scroll_x) = (down, right);
         Some((moved, None))

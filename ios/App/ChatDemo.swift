@@ -141,22 +141,35 @@ enum ChatDemo {
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
         func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) throws -> Transcript { try read("demo", since: since, part: part) }
         func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws { try await Task.sleep(for: .milliseconds(150)) }
-        func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+        func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws {
             try await Task.sleep(for: .milliseconds(700))
             draft = ""
             stopped.remove(target.task)
             Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append((files.indices.map { "[Image #\($0 + 1)]" } + [text]).joined(separator: " ")) }
         }
+        func step(on mac: PairedMac, task: String, step: String) async throws -> String { throw RemoteError(message: "No such step") }
         /// Held until there is something new, as a Mac holds it.
         func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript {
             // As long as a Mac over mobile data takes.
             if part.last > 0, part.from != nil { try await Task.sleep(for: .milliseconds(700)) }
             let end = ContinuousClock.now + .seconds(wait ?? 0)
             while true {
-                let page = try read(task, since: since, part: part)
+                var page = try read(task, since: since, part: part)
+                if task == "asks", page.snapshot != nil { page.asks = asks }
                 if page.snapshot != nil || .now >= end { return page }
                 try await Task.sleep(for: .milliseconds(200))
             }
+        }
+        private var asks = [
+            AgentAsk(id: "tool", request: .init(tool: "Bash", kind: "run", detail: "git push --force-with-lease origin rename-settings", reason: "Push the renamed settings",
+                                                truncated: false, prompt: AgentPrompt(kind: "approval", choices: [
+                                                    .init(id: "allow", role: "allow"), .init(id: "allow-always", role: "allow", sessionOnly: true), .init(id: "deny", role: "deny")]))),
+            AgentAsk(id: "question", request: .init(tool: "AskUserQuestion", detail: "", reason: "", truncated: false, prompt: AgentPrompt(
+                kind: "question", choices: [], questions: [.init(id: "q-0", header: "Old name", question: "What should happen to the old name?", options: [
+                    .init(label: "Keep reading it", description: "Settings saved before still load"), .init(label: "Drop it", description: "Nobody has it yet")], multiSelect: false)])))]
+        func answer(on mac: PairedMac, _ answer: AgentAnswer) async throws {
+            try await Task.sleep(for: .milliseconds(400))
+            asks.removeAll { $0.id == answer.id }
         }
         private func read(_ task: String, since: String?, part: ChatPart? = nil) throws -> Transcript {
             var from: String?, earlier = false

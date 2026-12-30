@@ -88,13 +88,47 @@ actor Remote: RemoteServing {
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
         dictationFrames.append(frame)
+        if lostPieces > 0 { lostPieces -= 1; throw RemoteError(message: "The network is gone.", unreachable: true) }
     }
+    /// How many pieces of a recording are taken with their answer lost.
+    private(set) var lostPieces = 0
+    func losePieces(_ count: Int) { lostPieces = count }
+    /// A Mac that holds a read of its draft until there is another, and knows a message by its name.
+    private(set) var newer = false
+    func update() { newer = true }
+    /// Edits that are under way until it ends.
+    private var slow: (stream: AsyncStream<Void>, end: AsyncStream<Void>.Continuation)?
+    func slowEdits() -> AsyncStream<Void>.Continuation {
+        let gate = AsyncStream<Void>.makeStream()
+        slow = (gate.stream, gate.continuation)
+        return gate.continuation
+    }
+    private var typed = Set<UUID>()
+    private(set) var lostSends = 0
+    func loseSends(_ count: Int) { lostSends = count }
     private(set) var sharedDraft = ""
-    func setDraft(_ text: String) { sharedDraft = text }
+    /// Every edit that was made.
+    private(set) var edits = [String]()
+    func setDraft(_ text: String) { sharedDraft = text; change += 1 }
+    private var change = 0.0
+    var numbered: SharedDraft { SharedDraft(text: sharedDraft, n: change) }
+    /// A Mac that tells its draft with the conversation, and takes an edit whatever it has.
+    private(set) var numbers = false
+    func number() { newer = true; numbers = true }
+    /// How many edits are made with their answer lost on the way back.
+    private(set) var lostAnswers = 0
+    func loseAnswers(_ count: Int) { lostAnswers = count }
     func input(on mac: PairedMac, request: InputRequest) async throws -> String {
         checkedMacs.append(mac)
         if request.recording != nil { return request.consume ? "final" : "partial" }
-        if let replacement = request.replacement, request.previous == sharedDraft { sharedDraft = replacement }
+        if request.replacement != nil, let slow { for await _ in slow.stream {} }
+        if newer, let seen = request.seen, let wait = request.wait {
+            let until = ContinuousClock.now + .seconds(wait)
+            while sharedDraft == seen, .now < until { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        if let replacement = request.replacement, request.previous == sharedDraft || numbers && request.numbered == true { setDraft(replacement); edits.append(replacement) }
+        if request.replacement != nil, lostAnswers > 0 { lostAnswers -= 1; throw RemoteError(message: "The answer was lost.") }
+        if numbers, request.numbered == true { return String(decoding: try JSONEncoder().encode(numbered), as: UTF8.self) }
         return sharedDraft
     }
     nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
@@ -151,6 +185,7 @@ actor Remote: RemoteServing {
     func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) -> Transcript {
         threadReads.append(thread)
         if !turns.isEmpty { return page(since: since, part) }
+        if let requests { return Transcript(revision: transcriptVersion, snapshot: "snapshot", requests: requests) }
         return Transcript(revision: "1", snapshot: since == "1" ? nil : "snapshot", latestTurn: latestTurn)
     }
     var commandHosts = [String]()
@@ -194,6 +229,14 @@ actor Remote: RemoteServing {
     var cursors = [String?]()
     var transcriptVersion = "v1"
     var latestTurn: ChatSummary.Turn?
+    var requests: JSONValue?
+    func request(_ requests: JSONValue) { self.requests = requests }
+    var prompts: [AgentAsk]?, answers = [AgentAnswer](), refusesAnswer: RemoteError?
+    func ask(_ asks: [AgentAsk]?, refusing: RemoteError? = nil) { prompts = asks; refusesAnswer = refusing }
+    func answer(on mac: PairedMac, _ answer: AgentAnswer) throws {
+        if let refusesAnswer { throw refusesAnswer }
+        answers.append(answer)
+    }
     func setTranscriptVersion(_ version: String, turn: ChatSummary.Turn? = nil) {
         transcriptVersion = version
         latestTurn = turn
@@ -218,14 +261,23 @@ actor Remote: RemoteServing {
 
     /// The turns a conversation read in parts has, the oldest first; none, and it is an older Mac's.
     var turns = [String](), parts = [ChatPart]()
-    func have(turns: [String]) { self.turns = turns }
+    func have(turns: [String]) {
+        if !self.turns.isEmpty { transcriptVersion += "+" }
+        self.turns = turns
+    }
+    /// No conversation can be read.
+    private var lost = false
+    func lose(_ lost: Bool) { self.lost = lost }
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) throws -> Transcript {
         cursors.append(since)
+        if lost { throw RemoteError(message: "Connection lost", unreachable: true) }
         if !turns.isEmpty { return page(since: since, part) }
         parts.append(part)
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
-                          latestTurn: latestTurn)
+                          latestTurn: latestTurn, asks: since == transcriptVersion ? nil : prompts)
     }
+
+    func step(on mac: PairedMac, task: String, step: String) -> String { "{}" }
 
     private func page(since: String?, _ part: ChatPart) -> Transcript {
         parts.append(part)
@@ -243,7 +295,15 @@ actor Remote: RemoteServing {
         if let refusesFiles { throw refusesFiles }
         pieces.append(piece)
     }
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws {
+        if newer {
+            if typed.insert(id).inserted {
+                messages.append(text)
+                if (was + [text]).contains(sharedDraft) { sharedDraft = "" }
+            }
+            if lostSends > 0 { lostSends -= 1; throw RemoteError(message: "The network is gone.", unreachable: true) }
+            return
+        }
         sentFiles.append(files)
         composerRequests += 1
         guard target.mode == .chat, target.task == session.id, target.run == "live", sharedDraft == text else {
@@ -1013,6 +1073,36 @@ actor Remote: RemoteServing {
         #expect(list.sidebar)
     }
 
+    /// Where the list is a screen of its own a tap is answered at once, one on the task already shown too.
+    @Test func aStackedListPushesThePickedChatAtOnce() {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container), host = list.hosts[0]
+        list.stacked = true
+        for _ in 0..<2 {
+            list.sidebar = true
+            list.search = "a"
+            list.select(session, on: host)
+            #expect(!list.sidebar && list.arriving == nil && list.search == "")
+            #expect(host.workspace.selected == session)
+        }
+    }
+
+    /// Its rows are the only way back to the open chat there.
+    @Test func aStackedListKeepsTheMacInUseWhenItNoLongerAnswers() async throws {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container), host = list.hosts[0]
+        await host.model.refresh()
+        try #require(host.model.snapshot != nil)
+        await remote.disconnect()
+        await host.model.refresh()
+        try #require(host.model.error != nil)
+        #expect(list.connected.isEmpty)
+        list.stacked = true
+        #expect(list.connected.map { $0.model.mac } == [mac])
+    }
+
     @Test func offlineMacDoesNotBlockSessionsAndActionsOnAnotherMac() async throws {
         let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
         let app = AppCoordinator()
@@ -1025,6 +1115,8 @@ actor Remote: RemoteServing {
         #expect(first.model.error != nil)
         #expect(second.model.snapshot?.tasks == [session])
         #expect(list.connected.map { $0.model.mac } == [other], "the sidebar lists the connected ones alone")
+        list.stacked = true
+        #expect(list.connected.map { $0.model.mac } == [other], "nothing is known of the first one")
         list.form = .init(host: second, action: .fork(session))
         let form = try #require(list.form)
         _ = try await form.host.model.perform(.init(op: .fork, task: session.id))
@@ -1298,65 +1390,26 @@ actor Remote: RemoteServing {
         #expect(await remote.sharedDraft.isEmpty)
     }
 
-    @Test func aConflictingMacDraftStopsSend() async {
+    /// An older Mac sends only what its own draft is, which is made this one first: the last to write has it.
+    @Test func anotherDraftOnAnOlderMacDoesNotStopSend() async {
         let chat = container.conversation(mac, session: session)
         chat.draft = "submitted"
         await remote.setDraft("new Mac draft")
         await chat.send(run: "live")
-        #expect(await remote.sharedDraft == "new Mac draft")
-        #expect(chat.draft == "submitted" && chat.sendError != nil && chat.sent.isEmpty)
-        #expect(await remote.messages.isEmpty)
+        #expect(await remote.messages == ["submitted"])
+        #expect(await remote.sharedDraft.isEmpty)
+        #expect(chat.draft.isEmpty && chat.sendError == nil)
     }
 
-    @Test func rejectedSyncedDraftNeedsAChoiceOnTheNextRead() async throws {
+    @Test func sendFlushesTheLastEditAndPreservesTheNextMacDraft() async throws {
         let chat = container.conversation(mac, session: session)
-        let target = InputTarget(task: session.id, run: "live", mode: .chat)
-        let sync = chat.delivery.sync
-        sync.select(target.run)
-        chat.draft = "phone"
-        try await sync.flushChat(chat.draft, target: target, using: remote.draft(on: mac))
-        #expect(sync.lastSynced == chat.draft)
-        // Hold a read of the old matching draft until after the rejection.
-        let gate = AsyncStream<Void>.makeStream()
-        var reading = false
-        let stale = Task {
-            try await sync.exchange(.init(target: target)) { _ in
-                reading = true
-                for await _ in gate.stream {}
-                return "phone"
-            }
-        }
-        while !reading { await Task.yield() }
-        await remote.setDraft("Mac")
-        await chat.send(run: target.run)
-        gate.continuation.finish()
-        await #expect(throws: CancellationError.self) { try await stale.value }
-        #expect(chat.sendError != nil && chat.draft == "phone")
-        #expect(await remote.composerRequests == 1)
-        #expect(await remote.messages.isEmpty)
-
-        let local = chat.draft
-        let other = try await sync.exchange(.init(target: target), using: remote.draft(on: mac))
-        #expect(other == "Mac")
-        #expect(!sync.merge(sent: local, current: chat.draft, remote: other))
-        #expect(sync.lastSynced == "phone")
-        // Choosing the phone draft permits a compare-and-swap against the Mac version we saw.
-        sync.resolveConflict(with: other)
-        try await sync.flushChat(local, target: target, using: remote.draft(on: mac))
-        #expect(await remote.sharedDraft == "phone")
-        #expect(sync.merge(sent: local, current: local, remote: "next Mac edit"))
-    }
-
-    @Test func sendFlushesTheLastEditAndPreservesTheNextMacDraft() async {
-        let chat = container.conversation(mac, session: session)
-        chat.delivery.sync.select("live")
-        chat.delivery.sync.lastSynced = "par"
-        await remote.setDraft("par")
+        try await chat.delivery.sync.write("par", target: InputTarget(task: session.id, run: "live", mode: .chat), using: remote.draft(on: mac))
         chat.draft = "paragraph"
         let gate = await remote.pauseSends()
         let send = Task { await chat.send(run: "live") }
         for _ in 0..<1000 {
-            if await remote.composerRequests > 0 { break }
+            // An older Mac refuses it until its own draft is this one.
+            if await remote.composerRequests > 1 { break }
             await Task.yield()
         }
         #expect(await remote.sharedDraft == "paragraph")
@@ -1508,4 +1561,77 @@ actor Remote: RemoteServing {
     #expect(video.waiting)
     // What only describes the video asks for nothing.
     #expect(try video.sample(of: Data(header + [0, 0, 1, 0x68, 7])) == nil)
+}
+
+@MainActor @Test func whatTheAgentAsksIsAnsweredFromHereOnce() async throws {
+    // As the Mac lists it.
+    let told = #"[{"id":"one","request":{"tool":"Bash","kind":"run","detail":"git push","reason":"","truncated":false,"terminalAsks":true,"prompt":{"kind":"approval","choices":[{"id":"allow","role":"allow"},{"id":"allow-always","role":"allow","detail":"Bash(git push:*) — this project"},{"id":"deny","role":"deny","takesText":true}]}}},{"id":"two","request":{"tool":"Edit","kind":"edit","detail":"/a.swift","reason":"","old":"x","new":"y","truncated":true,"prompt":{"kind":"approval","choices":[{"id":"allow","role":"allow"},{"id":"allow-always","role":"allow","sessionOnly":true},{"id":"deny","role":"deny"}]}}}]"#
+    let asks = try JSONDecoder().decode([AgentAsk].self, from: Data(told.utf8))
+    #expect(asks[0].whole && asks[0].lasting == nil, "a rule for later is given on the Mac")
+    #expect(!asks[1].whole && asks[1].lasting != nil && asks[1].shown == "/a.swift\n- x\n+ y")
+    let remote = Remote(), kept = KeptAnswers(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+    let model = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    await remote.ask(asks, refusing: RemoteError(message: "Connection lost", unreachable: true))
+    await model.refresh()
+    let first = try #require(model.ask)
+    await model.answer(first, .init(choice: "allow"))
+    #expect(model.ask?.id == "one" && model.answerError == "Connection lost", "it still waits, and is not answered again by itself")
+    await remote.ask(asks)
+    await model.answer(first, .init(choice: "allow"))
+    #expect(await remote.answers == [AgentAnswer(to: first, in: session, .init(choice: "allow"))])
+    #expect(model.ask?.id == "two", "gone before the Mac says so, and the next is up")
+    await model.answer(first, .init(choice: "allow"))
+    #expect(await remote.answers.count == 1, "a late press answers nothing that came after")
+    await remote.ask([])
+    await remote.setTranscriptVersion("v2")
+    await model.refresh()
+    #expect(model.ask == nil)
+}
+
+@MainActor @Test func aPageKeptWhileItsAgentAskedIsReadAgain() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func until(_ met: () -> Bool) async throws {
+        for _ in 0..<600 where !met() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(met())
+    }
+    let remote = Remote(), kept = KeptAnswers(folder: folder)
+    let ask = AgentAsk(id: "one", request: .init(tool: "Bash", detail: "ls", reason: "", truncated: false))
+    await remote.ask([ask])
+    let sessions = SessionsViewModel(mac: mac, remote: remote)
+    let before = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    let shown = Task { await before.watch(sessions) }
+    try await until { before.ask != nil }
+    shown.cancel()
+    await shown.value
+    try await until { kept.transcript(mac.id, session) != nil }
+    let after = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    let again = Task { await after.watch(sessions) }
+    try await until { after.ask == ask }
+    again.cancel()
+}
+
+@MainActor @Test func whatAChatAsksIsAnsweredInItsOwnTerms() async throws {
+    func told(_ json: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) }
+    let remote = Remote()
+    let chat = Session(id: "chat:t1", projectId: "p", name: "Chat", title: "", branch: "", worktree: "/w", cli: "", chatID: "t1")
+    let model = ConversationViewModel(mac: mac, session: chat, remote: remote)
+    let approval = #"{"kind":"approval.requested","payload":{"requestId":"r1","lifecycleGeneration":"g2","requestKind":"command","detail":"npm test"}}"#
+    let question = #"{"kind":"user-input.requested","payload":{"requestId":"q1","questions":[{"id":"a","question":"Which?","options":[{"label":"Red","value":"red"},{"label":"Blue"}]}]}}"#
+    await remote.request(try told(#"{"activities":[\#(approval),\#(question)],"pendingInteractions":null}"#))
+    await model.refresh()
+    let first = try #require(model.ask)
+    #expect(first.shown == "npm test" && first.whole && first.lasting != nil)
+    await model.answer(first, .init(choice: "allow"))
+    let second = try #require(model.ask)
+    await model.answer(second, .init(choice: "answer", answers: ["a": ["Red"]]))
+    #expect(model.ask == nil)
+    let sent = await remote.answers.map { (try? JSONValue.from($0))?.jsonText }
+    #expect(sent == [#"{"decision":"accept","generation":"g2","id":"r1","thread":"t1"}"#, #"{"answers":{"a":"red"},"id":"q1","thread":"t1"}"#])
+    // The answer did not get through: it is asked again, and says why.
+    let failed = #"{"kind":"provider.approval.respond.failed","payload":{"requestId":"r1","lifecycleGeneration":"g2","settlementStatus":"retryable","detail":"Try again"}}"#
+    await remote.request(try told(#"{"activities":[\#(approval),\#(failed)],"pendingInteractions":[{"requestId":"r1","lifecycleGeneration":"g2","status":"retryable"}]}"#))
+    await remote.setTranscriptVersion("v2")
+    await model.refresh()
+    #expect(model.ask?.refusal == "Try again")
 }

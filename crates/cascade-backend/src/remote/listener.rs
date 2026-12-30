@@ -29,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::Service;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::{compression, delta, invitations, pairing, store, terminal};
+use super::{compression, delta, invitations, pairing, punch, quic, store, terminal, tunnels};
 
 #[derive(Clone, Copy)]
 struct Packed(bool);
@@ -160,10 +160,15 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/projects", get(projects))
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
+        .route("/api/session-sync", post(super::sync::session_sync))
+        .route("/api/session-step", get(super::sync::session_step))
+        .route("/api/session-page", get(super::sync::session_page))
         .route("/api/session-agent", get(session_agent))
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
+        .route("/api/session-answer", post(session_answer))
+        .route("/api/session-asks", get(session_asks))
         .route("/api/chat/rpc", post(chat_rpc))
         .route("/api/reach", get(reach))
         .route("/api/notifications", post(notifications))
@@ -416,7 +421,8 @@ async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Ex
 async fn dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(frame): Json<Value>) -> Result<Json<Value>, ApiError> {
     let bytes = json!({ "frame": frame }).to_string();
     let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
-    Ok(Json(json!({ "ok": true })))
+    // `once`: a piece sent again is taken once (`DictationService`), so it may be, soon (`pool::PIECE`).
+    Ok(Json(json!({ "ok": true, "once": true })))
 }
 
 /// A paired Mac's command for a session or project here (`commands::run`).
@@ -425,6 +431,88 @@ async fn session_command(State(state): State<AppState>, Extension(Client(id)): E
         Ok(Json(command)) => super::commands::run(&state, &id, command).await,
         Err(rejection) => ApiError::bad_request(rejection.body_text()).into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SessionAnswer {
+    task: String,
+    /// The prompt's (`asks` of its conversation), so an answer that comes late answers nothing else.
+    id: String,
+    reply: crate::agents::prompt::Reply,
+}
+
+/// The person's answer to what an agent asks, from a phone that shows it: a session's, or a chat's of our own (`thread`).
+async fn session_answer(State(state): State<AppState>, Extension(Client(client)): Extension<Client>, Json(asked): Json<Value>) -> Response {
+    if asked["thread"].is_string() {
+        let thread = asked["thread"].clone();
+        return match chat::answer_from_afar(&state, asked).await {
+            Ok(()) => {
+                super::log(&state, "info", "client_answered", json!({ "client": client, "thread": thread }));
+                Json(json!(true)).into_response()
+            }
+            Err(refused) => refused.into_response(),
+        };
+    }
+    match serde_json::from_value(asked) {
+        Ok(asked) => answer_session(&state, &client, asked).await.into_response(),
+        Err(error) => ApiError::bad_request(error.to_string()).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SessionAsks {
+    task: String,
+    since: Option<String>,
+    wait: Option<u64>,
+}
+
+/// What a session's agent asks, `{revision, asks}`, held until it is not `since`: for a Mac, which reads the
+/// conversation apart from it. A phone has both in one (`asks` of its transcript).
+async fn session_asks(State(state): State<AppState>, Query(asked): Query<SessionAsks>) -> Result<Json<Value>, ApiError> {
+    if state.db.task(&asked.task).await?.is_none() {
+        return Err(ApiError::not_found("No such session"));
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0).min(HOLD));
+    loop {
+        let run = reported(&state, &asked.task, "runId");
+        // They are kept for as long as a paired device looks.
+        if let Some(run) = &run {
+            state.permissions.look(run);
+        }
+        let asks = asks(&state, run.as_deref()).await;
+        let revision = asks.iter().filter_map(|ask| ask["id"].as_str()).collect::<Vec<_>>().join(",");
+        if asked.since.as_ref() != Some(&revision) || tokio::time::Instant::now() + GLANCE > until {
+            return Ok(Json(json!({ "revision": revision, "asks": asks })));
+        }
+        tokio::time::sleep(GLANCE).await;
+    }
+}
+
+/// The prompts waiting in a terminal.
+async fn asks(state: &AppState, run: Option<&str>) -> Vec<Value> {
+    let Some(run) = run else { return Vec::new() };
+    state.permissions.waiting(run).await.0.into_iter().map(|offer| json!({ "id": offer.id, "request": offer.request })).collect()
+}
+
+async fn answer_session(state: &AppState, client: &str, asked: SessionAnswer) -> Result<Json<Value>, ApiError> {
+    if state.db.task(&asked.task).await?.is_none() {
+        return Err(ApiError::not_found("No such session"));
+    }
+    let run = reported(state, &asked.task, "runId").unwrap_or_default();
+    // Left to the terminal, which that device shows.
+    if asked.reply.choice == "pass" {
+        return Ok(Json(json!(state.permissions.pass_from_afar(&run, &asked.id).await)));
+    }
+    let choice = asked.reply.choice.clone();
+    let answered = state.permissions.answer_from_afar(&run, &asked.id, asked.reply).await?;
+    super::log(state, "info", "client_answered", json!({ "client": client, "task": asked.task, "tool": answered.tool, "choice": choice }));
+    Ok(Json(json!(true)))
+}
+
+/// What this Mac's app last said of a session.
+pub(super) fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
+    let statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    statuses.sessions.get(task).and_then(|told| told[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string)
 }
 
 #[derive(serde::Deserialize)]
@@ -459,7 +547,7 @@ async fn session_completions(State(state): State<AppState>, Query(asked): Query<
 /// What a paired Mac names a session's transcript by: the session, never a folder, a CLI or a
 /// conversation, so it reads only its sessions' conversations.
 #[derive(serde::Deserialize)]
-struct SessionTranscript {
+pub(super) struct SessionTranscript {
     task: String,
     #[serde(default)]
     since: Option<String>,
@@ -477,12 +565,33 @@ struct SessionTranscript {
     from: Option<String>,
     #[serde(default)]
     lines: Option<usize>,
+    #[serde(default)]
+    pub(super) before: Option<String>,
+    /// A short row for each call (`chat::steps`), whose reader asks for what is in one as it is opened (`sync::session_step`).
+    #[serde(default)]
+    brief: bool,
+    /// One call alone.
+    #[serde(skip)]
+    pub(super) step: Option<String>,
+    /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
+    #[serde(default)]
+    asks: bool,
+    /// It is not read for a paired device by itself: whoever reads for one says that it looks.
+    #[serde(skip)]
+    quiet: bool,
+}
+
+impl SessionTranscript {
+    /// The end of `task`'s conversation, with what its agent asks (`sync`).
+    pub(super) fn latest(task: &str, since: Option<String>) -> Self {
+        Self { task: task.to_owned(), since, format: Some("thread".into()), thread_id: Some(format!("transcript-{task}")), wait: None, last: Some(2), from: None, lines: Some(200), before: None, brief: false, step: None, asks: true, quiet: true }
+    }
 }
 
 /// The longest a read is held, well within what a reader waits for any answer (`client::EXCHANGE`).
-const HOLD: u64 = 10;
+pub(super) const HOLD: u64 = 10;
 /// How often the transcript is looked at meanwhile: its size and time alone.
-const GLANCE: Duration = Duration::from_millis(100);
+pub(super) const GLANCE: Duration = Duration::from_millis(100);
 
 /// A session's conversation, as its Chat mode reads it here (`routes::agent_transcript`): the
 /// folder and the CLI are the session's record's, the conversation and the terminal (for the
@@ -509,24 +618,29 @@ pub(super) async fn held<Read: std::future::Future<Output = Result<Value, ApiErr
     }
 }
 
-async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
+pub(super) async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
     let session = match state.db.task(&asked.task).await {
         Ok(Some(session)) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
-        Ok(_) => return Err(ApiError::not_found("No such session")),
+        Ok(_) => return Err(ApiError::not_found(super::sync::NO_SESSION)),
         Err(error) => return Err(error.into()),
     };
-    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sessions.get(&session.id).cloned();
-    let reported = |key: &str| reported.as_ref().and_then(|state| state[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string);
-    let conversation = reported("conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
+    let run = reported(state, &session.id, "runId");
+    if let Some(run) = run.as_deref().filter(|_| asked.asks && !asked.quiet) {
+        state.permissions.look(run);
+    }
+    let conversation = reported(state, &session.id, "conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
-        "format": asked.format, "runId": reported("runId"), "threadId": asked.thread_id, "projectId": session.project_id,
-        "last": asked.last, "from": asked.from, "lines": asked.lines,
+        "format": asked.format, "runId": run, "threadId": asked.thread_id, "projectId": session.project_id,
+        "last": asked.last, "from": asked.from, "lines": asked.lines, "before": asked.before, "step": asked.step, "brief": asked.brief,
     }));
-    match query {
-        Ok(query) => Ok(routes::agent_transcript(State(state.clone()), Query(query)).await.0),
-        Err(error) => Err(ApiError::bad_request(error.to_string())),
+    let query = serde_json::Result::<crate::agents::TranscriptQuery>::map_err(query, |error| ApiError::bad_request(error.to_string()))?;
+    let mut answer = routes::agent_transcript(State(state.clone()), Query(query)).await.0;
+    // With the conversation they came with: a change of them is a new revision of it.
+    if asked.asks && answer.get("snapshot").is_some() {
+        answer["asks"] = json!(asks(state, run.as_deref()).await);
     }
+    Ok(answer)
 }
 
 #[derive(serde::Deserialize)]
@@ -715,15 +829,23 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// One HTTP/1 connection to `router`, over TLS or a tunnel's stream.
-pub(super) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, packed: bool, router: Router) {
+/// One HTTP/1 connection to `router`, over TLS or a tunnel's stream, whose `level` each request sets.
+/// What is held of a request's headers, which are a few hundred bytes; hyper would hold 400 KB for each stream.
+const HEADERS: usize = 64 * 1024;
+
+pub(super) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, packed: bool, level: Option<quic::Level>, router: Router) {
     let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        if let Some(level) = &level {
+            level.store(quic::urgency(request.uri().path()), std::sync::atomic::Ordering::Relaxed);
+        }
         request.extensions_mut().insert(Packed(packed));
         router.clone().call(request)
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ)
+        // Of a request no token was read from yet, too.
+        .max_buf_size(HEADERS)
         .serve_connection(TokioIo::new(io), service)
         // A terminal (`/api/terminal`) leaves HTTP for the daemon's protocol.
         .with_upgrades()
@@ -763,10 +885,61 @@ pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::S
                     let _slots = (slot, source);
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else { return };
                     let packed = tls.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
-                    serve_connection(tls, packed, router).await;
+                    serve_connection(tls, packed, None, router).await;
                 });
             }
             Some(_) = connections.join_next() => {}
+        }
+    }
+}
+
+/// How long a port let go of a moment ago is waited for: its last connections close first.
+const FREED: Duration = Duration::from_secs(10);
+
+/// Serves paired devices over QUIC at `address`, each request a stream (`quic`), as a tunnel's are: by the same routes
+/// less pairing, and closed when no token is shown. Where the port is not to be had, TCP does it all.
+pub(crate) async fn serve_quic(state: AppState, address: std::net::SocketAddr, tls: rustls::ServerConfig) {
+    if quic::off() {
+        return;
+    }
+    let until = tokio::time::Instant::now() + FREED;
+    let endpoint = loop {
+        match punch::bind_at(address).map_err(anyhow::Error::from).and_then(|socket| punch::serve(socket, tls.clone())) {
+            Ok(endpoint) => break endpoint,
+            Err(error) if tokio::time::Instant::now() > until => {
+                super::log(&state, "error", "quic_off", json!({ "port": address.port(), "error": format!("{error:#}") }));
+                return;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    };
+    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+    let sources = Arc::new(Sources::default());
+    let mut connections = JoinSet::new();
+    // Nobody waits to hear that a token was shown.
+    let (proven, _) = tokio::sync::mpsc::channel(1);
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { return };
+                // Anyone can write any address on a packet. With the room half gone, one has to show that it is there, which
+                // takes a trip more.
+                if slots.available_permits() < CONNECTIONS.div_ceil(2) && incoming.may_retry() {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                let (Some(source), Ok(slot)) = (sources.take(incoming.remote_address().ip()), slots.clone().try_acquire_owned()) else {
+                    super::log_seldom(&state, "error", "connection_refused", json!({ "from": incoming.remote_address().ip().to_string(), "limit": "quic" }));
+                    incoming.refuse();
+                    continue;
+                };
+                let serving = tunnels::connection(state.clone(), false, incoming, proven.clone());
+                connections.spawn(async move {
+                    let _slots = (slot, source);
+                    serving.await;
+                });
+            }
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
 }

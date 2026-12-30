@@ -42,17 +42,17 @@ final class GitChangesController: NSViewController {
 
         // Commit is the default, as ⌘↩ has always been; Push shows only once there is something to push. The default action
         // sits last, where a dialog puts it: marked by its weight and its key, never tinted with the accent.
-        func glass(_ title: String, leads: Bool = false, _ press: @escaping () -> Void) -> PressButton {
+        func button(_ title: String, leads: Bool = false, _ press: @escaping () -> Void) -> PressButton {
             let button = PressButton(title, press: press)
-            button.bezelStyle = .glass
             button.controlSize = .large
+            button.tintProminence = .none
             button.font = .systemFont(ofSize: NSFont.systemFontSize, weight: leads ? .semibold : .regular)
             return button
         }
         func act(_ action: GitChangesActions.Action) -> () -> Void { { Task { await model.perform(action) } } }
-        let next = glass(String(localized: "New Commit")) { model.beginNextCommit() }
-        let push = glass(String(localized: "Push"), act(.push)), lead = glass(String(localized: "Push"), leads: true, act(.push))
-        let both = glass(String(localized: "Commit and Push"), act(.commitAndPush)), commit = glass(String(localized: "Commit"), leads: true, act(.commit))
+        let next = button(String(localized: "New Commit")) { model.beginNextCommit() }
+        let push = button(String(localized: "Push"), act(.push)), lead = button(String(localized: "Push"), leads: true, act(.push))
+        let both = button(String(localized: "Commit and Push"), act(.commitAndPush)), commit = button(String(localized: "Commit"), leads: true, act(.commit))
         form.row([], [next, push, both, commit, lead])
         view = form
 

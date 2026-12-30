@@ -1,6 +1,6 @@
 import AppKit
 
-/// The context pane's buttons in the toolbar, in one capsule: New Tab, Maximize Panel and the pane's toggle, the first two
+/// The context pane's buttons in the toolbar, in one capsule: Maximize Panel and the pane's toggle, the first
 /// only while the pane is open. They are one toolbar item, as AppKit slides an item put in, shown or hidden over half a second,
 /// whatever the animation context says, and has no way to turn that off: going to a session whose pane is open must not move them.
 final class PaneControls: NSStackView {
@@ -12,10 +12,10 @@ final class PaneControls: NSStackView {
         var enabled = true
         let press: @MainActor () -> Void
     }
-    static let newTabWidth: CGFloat = 42, maximizeWidth: CGFloat = 48, toggleWidth: CGFloat = 56
+    static let maximizeWidth: CGFloat = 38, toggleWidth: CGFloat = 40
     /// What the capsule takes of the pane's trailing end, with the toolbar's margin after it and a gap before it, for the tab strip
-    /// under it to keep clear of: all three buttons, or the toggle alone.
-    static let inset = newTabWidth + maximizeWidth + toggleInset, toggleInset = toggleWidth + 8 + 8
+    /// under it to keep clear of: both buttons, or the toggle alone.
+    static let inset = maximizeWidth + toggleInset, toggleInset = toggleWidth + 8 + 8
 
     private var made: [String: SymbolButton] = [:]
 
@@ -40,8 +40,9 @@ final class PaneControls: NSStackView {
     }
 
     private final class SymbolButton: NSButton {
-        /// AppKit's own toolbar symbols, measured.
-        private static let look = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .medium, scale: .large)
+        /// AppKit's own toolbar symbols, measured on macOS 27.3: their size, and their ink in the window in front and behind it.
+        private static let look = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium, scale: .large)
+        private static let front = NSColor(name: nil) { $0.isDark ? .labelColor : .black }
         private var symbol = "", press: @MainActor () -> Void = {}
         init() {
             super.init(frame: .zero)
@@ -67,5 +68,20 @@ final class PaneControls: NSStackView {
             describe(spec.label, identifier: spec.id)
         }
         @objc private func pressed() { press() }
+
+        override func viewWillMove(toWindow next: NSWindow?) {
+            super.viewWillMove(toWindow: next)
+            for name in [NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+                NotificationCenter.default.removeObserver(self, name: name, object: nil)
+                if next != nil { NotificationCenter.default.addObserver(self, selector: #selector(ink), name: name, object: nil) }
+            }
+        }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); ink() }
+        /// In full screen the toolbar is in a window of AppKit's own, which is never the main one: there it goes by the app's.
+        private var inFront: Bool {
+            guard let window else { return false }
+            return window.isMainWindow || !window.canBecomeMain && NSApp.mainWindow?.styleMask.contains(.fullScreen) == true
+        }
+        @objc private func ink() { contentTintColor = inFront ? Self.front : .tertiaryLabelColor }
     }
 }

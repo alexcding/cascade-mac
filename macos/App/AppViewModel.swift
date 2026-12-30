@@ -47,6 +47,10 @@ public final class AppViewModel {
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
     @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
+    /// What the backend was told is in each session's message box (`reportDrafts`).
+    @ObservationIgnored var toldDrafts: [String: SharedDraft] = [:]
+    @ObservationIgnored var tellingDraft: Task<Void, Never>?
+    @ObservationIgnored var draftReports: Observing?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
     /// Keeps this Mac from sleeping while other Macs may connect, when Settings → Remote says so.
@@ -70,6 +74,8 @@ public final class AppViewModel {
     /// The requests each watched terminal is waiting on, oldest first: an agent can ask again
     /// before the first is answered, and each must be shown in turn, not dropped.
     @ObservationIgnored private var offeredPermissions: [String: [AgentPermissionPrompt]] = [:]
+    /// Those the backend was told nothing here shows: they wait for a phone alone.
+    @ObservationIgnored private var leftPermissions: Set<String> = []
     /// Opens the Settings window. The app delegate, which owns it, installs this.
     @ObservationIgnored var openSettingsWindow: (() -> Void)?
     @ObservationIgnored var showMainWindow: (() -> Void)?
@@ -503,14 +509,16 @@ public final class AppViewModel {
         return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query))
     }
 
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
+    func sessionChat(_ session: String, since: String?, older: Bool) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
-        var params = ["cli": query.cli, "worktree": query.worktree, "format": "thread",
-                      "threadId": query.threadID, "projectId": query.projectID].merging(part.query) { $1 }
-        if let since { params["since"] = since }
-        if let conversation = query.conversation { params["session"] = conversation }
-        if let run = query.runID { params["runId"] = run }
-        return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, params))
+        var params = ["task": session, "older": older ? "true" : "false"]
+        params["since"] = since
+        return try await api.get(APIClient.query(Routes.SESSION_CHAT, params))
+    }
+
+    func sessionStep(_ session: String, step: String) async throws -> JSONValue {
+        guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
+        return try await api.get(APIClient.query(Routes.SESSION_STEP, ["task": session, "step": step]))
     }
 
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] {
@@ -525,6 +533,9 @@ public final class AppViewModel {
         if let old = permissionWatchers[runID], old.id != watcher.id { old.show(nil) }
         permissionWatchers[runID] = watcher
         watcher.show(offeredPermissions[runID]?.first)
+        for prompt in offeredPermissions[runID] ?? [] where leftPermissions.remove(prompt.id) != nil {
+            Task { [weak self] in try? await self?.api?.answerPermission(id: prompt.id, decision: "shown") }
+        }
     }
 
     /// The watcher left the screen. A chat view can hand over to another as one replaces the
@@ -539,9 +550,7 @@ public final class AppViewModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.permissionHandover)
             guard let self, permissionWatchers[runID] == nil else { return }
-            let (kept, passed) = Self.unshown(offeredPermissions[runID] ?? [])
-            offeredPermissions[runID] = kept.isEmpty ? nil : kept
-            for prompt in passed { pass(prompt.id) }
+            for prompt in Self.unshown(offeredPermissions[runID] ?? []).passed { leave(prompt.id) }
         }
     }
     static let permissionHandover: Duration = .milliseconds(500)
@@ -565,6 +574,11 @@ public final class AppViewModel {
     }
 
     private func pass(_ id: String) { Task { try? await answerPermission(id, decision: "pass") } }
+    /// Nothing here shows it: it goes to the terminal, or waits for the phone that shows it. The backend says how it ends.
+    private func leave(_ id: String) {
+        leftPermissions.insert(id)
+        Task { [weak self] in try? await self?.api?.answerPermission(id: id, decision: "unshown") }
+    }
 
     func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue {
         guard ChatFileAccess.folderMethods.contains(method) else { throw TranscriptChatModel.unavailable }
@@ -574,6 +588,7 @@ public final class AppViewModel {
 
     /// Takes a request off its terminal's queue and shows the next one; whether it was queued.
     @discardableResult private func withdrawPermission(_ id: String) -> Bool {
+        leftPermissions.remove(id)
         guard let runID = offeredPermissions.first(where: { $0.value.contains { $0.id == id } })?.key else { return false }
         offeredPermissions[runID]?.removeAll { $0.id == id }
         if offeredPermissions[runID]?.isEmpty == true { offeredPermissions[runID] = nil }
@@ -590,14 +605,13 @@ public final class AppViewModel {
         }
         guard let details = event.request else { pass(id); return }
         let prompt = AgentPermissionPrompt(id: id, details: details)
+        if offeredPermissions[runID]?.contains(where: { $0.id == id }) != true { offeredPermissions[runID, default: []].append(prompt) }
         // Nothing shows it now: the terminal asks, and a request it shows beside the hook waits
         // for a view that will.
         guard let watcher = permissionWatchers[runID] else {
-            if Self.unshown([prompt]).kept.isEmpty { pass(id) }
-            else if offeredPermissions[runID]?.contains(where: { $0.id == id }) != true { offeredPermissions[runID, default: []].append(prompt) }
+            if Self.unshown([prompt]).kept.isEmpty { leave(id) }
             return
         }
-        offeredPermissions[runID, default: []].append(prompt)
         watcher.show(offeredPermissions[runID]?.first)
     }
 
@@ -952,7 +966,7 @@ public final class AppViewModel {
         case .stopBuild: if canPerform(.stopBuild), let model = coordinator.activeWorkspaceModel { Task { await model.stopBuild() } }
         case .openFile: if canPerform(.openFile), let context = viewer.active { performWorkspaceOperation(.openFile, in: context) }
         case .saveFile: if let document = viewer.active?.activeDocument { Task { await document.save() } }
-        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id) { context.closeByHand(tab) }
+        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id), context.workspaceViewModel?.shutsPane(closing: tab) != true { context.closeByHand(tab) }
         case .findPage:
             if let history = activeHistory { history.find() }
             else if let document = viewer.active?.activeDocument { document.find() }
@@ -1046,8 +1060,10 @@ public final class AppViewModel {
     /// front. A session panel showing something else switches to Browser first.
     func newBrowserTab() {
         guard coordinator.canPresent, let context = viewer.active else { return }
+        // Over the pane's own blank page it is one more, as "+" is; with the pane shut that page is the new tab.
+        if context.workspaceViewModel?.showsPage == true, context.activeID == context.fillerPageID { context.fillerPageID = nil }
         // Selecting the new page shows the pages: asking for them first would open a blank tab too.
-        context.openBlankPage()
+        context.openBlankPage().controls.setEditingAddress(true)
     }
 
     /// Reorders the Projects list: `id` lands before `before`, or last when nil. The order is
@@ -1071,7 +1087,7 @@ public final class AppViewModel {
         var order = sidebarOrder
         order.togglePin(key)
         // Pinned opens for what is put in it, or the row would only vanish.
-        if order.pinned.contains(key), !key.hasPrefix("remote-") { order.hiddenSections.remove(SidebarEntry.pinnedID) }
+        if order.pinned.contains(key) { order.hiddenSections.remove(SidebarEntry.pinnedID) }
         sidebarOrder = order
     }
     func movePinned(_ key: String, before: String?) { sidebarOrder.movePinned(key, before: before) }
@@ -1261,7 +1277,7 @@ public final class AppViewModel {
         if let existing = buildModels[context.id] { if let project { existing.adopt(project) }; return existing }
         guard let api, let project, project.ide == "xcode" else { return nil }
         // The build drives its shell with no view; the session under the same pair key is only
-        // the log popover's viewer, and adopts that shell when it is opened.
+        // the Output tab's viewer, and adopts that shell when it is opened.
         var shell: DetachedShell?
         let model = workspaceFactory.build(api: api, project: project, session: record, terminalFactory: { [weak self] in
             guard let self else { throw BackendError.operation(String(localized: "The workspace closed before the build could start.")) }
@@ -1418,6 +1434,12 @@ public final class AppViewModel {
     private func makeTerminal(_ record: WorkspaceSession, fresh: Bool = false, afresh: Bool = false) -> TerminalSession {
         let terminal = platformFactory.terminal(.init(key: record.id, directory: record.worktree, paired: true))
         terminal.agentTurns.setStreamAvailable(connection == "Connected")
+        terminal.chatInput.keep(under: "workspace.chatDraft.transcript-\(record.id)")
+        terminal.mirrorPrompt(of: record.cli)
+        terminal.screenAsks.bridge = .init(offer: { [weak self, weak terminal] id, prompt in
+            guard let api = self?.api, let run = terminal?.termID, let cli = record.cli else { throw PtyError.closed }
+            try await api.offerPermission(id: id, runID: run, cli: cli, prompt: prompt)
+        }, withdraw: { [weak self] id in try? await self?.api?.answerPermission(id: id, decision: "gone") })
         wireLinks(terminal, contextID: "task:\(record.id)")
         // Worked out before the shell exists, so the shell starts the agent itself once its
         // startup files have loaded.
@@ -1588,7 +1610,7 @@ public final class AppViewModel {
         terminal.launchedAgent = AgentDrivers.of(cli)?.cli
         terminal.launchedAgentForeground = nil
         reportSessionStates()
-        defer { reportSessionStates() }
+        defer { reportSessionStates(); terminal.promptMirror.renew() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
         var held = 0
@@ -1898,6 +1920,9 @@ public final class AppViewModel {
         if source != nil, wasRunning, let terminal = terminals[key] {
             let revision = terminal.agentTurns.revision
             let run = terminal.termID
+            // A draft is the session's, and goes on with it: only what is not one keeps the agent here.
+            await terminal.promptMirror.hold()
+            defer { terminal.promptMirror.release() }
             guard terminal.ready, terminal.agentIdle, !terminal.agentTurns.mayBeAsking,
                   terminal.launchedAgent == leaving.cli, let group = terminal.launchedAgentForeground?.pgid, group > 0,
                   let transcript = try? await agentTranscript(cli: leaving.cli, worktree: record.worktree, since: nil,
@@ -2104,6 +2129,9 @@ public final class AppViewModel {
         }
     }
 
+    /// Something asked of a paired Mac was not done, and why.
+    func remoteFailed(_ why: String) { error = why }
+
     /// A paired Mac asks this app to do something with a session here (`remote::commands`): done
     /// as this Mac's own menu does it, and answered by the command's key.
     private func receiveRemoteCommand(_ event: ServerEvent) {
@@ -2119,7 +2147,7 @@ public final class AppViewModel {
         }
     }
 
-    private func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
+    func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
         switch op {
         case "handoff":
             guard let task, let cli = args["cli"]?.string, let source = args["from"]?.string else { break }
@@ -2152,6 +2180,17 @@ public final class AppViewModel {
                 if tool.tool == .simulator { self.simulatorModel(for: session, context: context) }
             }
             return try JSONValue.from(frame)
+        case "fit-terminal":
+            guard let task, let cols = args["cols"]?.number.flatMap({ UInt16(exactly: $0) }), let rows = args["rows"]?.number.flatMap({ UInt16(exactly: $0) }) else { break }
+            let grid = PtyGrid(cols: cols, rows: rows)
+            guard grid.isUsable, let terminal = terminals["task:\(task)"], terminal.isLive, terminal.ready else {
+                throw BackendError.operation(String(localized: "The terminal is not running."))
+            }
+            terminal.fit(grid)
+            return nil
+        case "open-tab", "close-tab", "go-tab":
+            guard let task else { break }
+            return try await changeRemoteTab(op, task: task, args: args)
         case "start":
             guard let task else { break }
             try await startUnseen(task)
@@ -2230,8 +2269,8 @@ public final class AppViewModel {
         throw BackendError.operation(String(localized: "This Mac's Cascade cannot do that."))
     }
 
-    /// The size a session started for a paired Mac starts at here: its terminal is that size until
-    /// a screen of this Mac shows it, and takes that screen's size then.
+    /// The size a session started for a paired Mac starts at here: its terminal is that size until that Mac has
+    /// attached and says what it has room for (`fit-terminal`), or a screen of this Mac shows it.
     static let unseenTerminalSize = NSSize(width: 1000, height: 640)
 
     /// Starts a session's terminal and agent for a paired Mac, as Reattach does, but with no screen
@@ -2400,9 +2439,9 @@ public final class AppViewModel {
                 guard let self else { throw PtyError.closed }
                 return try await self.remoteCompose(request)
             }
-            DictationService.shared.sendChat = { [weak self] target, text, files in
+            DictationService.shared.sendChat = { [weak self] target, text, files, was in
                 guard let self else { throw PtyError.closed }
-                try await self.sendRemoteChat(target, text: text, files: files)
+                try await self.sendRemoteChat(target, text: text, files: files, was: was)
             }
             DictationService.shared.resolve = { [weak self] target in
                 guard let terminal = self?.terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run else { return nil }
@@ -2691,9 +2730,19 @@ public final class AppViewModel {
         // leave before it opens the new build.
         if event.type == "terminal-relaunch", event.pid == Int(ProcessInfo.processInfo.processIdentifier) { leaveForRelaunch() }
         if ["agent-permission", "agent-permission-done"].contains(event.type) {
+            // One nothing here showed is left to the terminal by nobody.
+            let unshown = event.id.map(leftPermissions.contains) == true
             receivePermission(event)
             // Whether or not a chat shows it, the agent's own prompt is up in that terminal.
-            terminals.values.first { $0.termID == event.runId }?.agentTurns.receivePermission(event)
+            if let terminal = terminals.values.first(where: { $0.termID == event.runId }) {
+                terminal.agentTurns.receivePermission(event)
+                if event.type == "agent-permission-done", let id = event.id {
+                    if terminal.screenAsks.offered?.id == id { terminal.screenAsks.ended(id, outcome: event.outcome, choice: event.choice) }
+                    else if event.outcome == "terminal", !unshown { terminal.screenAsks.hookLeft(id) }
+                }
+                // Its hook tells of it after all: what was read from the screen of it goes.
+                else if let offered = terminal.screenAsks.offered, offered.id != event.id { Task { await terminal.screenAsks.look() } }
+            }
         }
         // A tool call of a terminal's agent, as it happens: what the Dashboard shows of it. Only its session's
         // own CLI, as for the turn hooks: another run nested in one of its tools inherits the

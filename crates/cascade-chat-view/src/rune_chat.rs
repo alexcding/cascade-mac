@@ -24,6 +24,9 @@ pub struct Chat {
     next: usize,
     // User turns in the part of the conversation that has not been fetched.
     earlier: usize,
+    older: Older,
+    // There was more to come since the chat was opened: its room stays, or closing it would move what is read.
+    roomy: bool,
     before: usize,
     // First visible index in the loaded slice, excluding the phone's bars.
     first_visible: usize,
@@ -73,6 +76,8 @@ impl Chat {
             revision: 0,
             next: 0,
             earlier: 0,
+            older: Older::None,
+            roomy: false,
             before: 0,
             first_visible: 0,
             wrapped: HashSet::new(),
@@ -215,6 +220,7 @@ impl Chat {
         } else {
             self.wrapped.clear();
             self.copied = None;
+            self.roomy = self.older != Older::None;
         }
         let mut keys = Vec::with_capacity(items.len());
         let mut revisions = Vec::with_capacity(items.len());
@@ -282,8 +288,10 @@ impl Chat {
         } else {
             self.before.min(self.items.len().saturating_sub(1))
         };
-        self.moving = self.items.iter().any(Item::moves);
+        self.move_on();
     }
+    /// Something in it moves by itself.
+    fn move_on(&mut self) { self.moving = self.older == Older::Loading || self.items.iter().any(Item::moves) }
     fn paint_rail(&self) {
         let fg = self.ink().fg;
         let thickness = rail::k::THICK;
@@ -355,10 +363,40 @@ impl Chat {
             };
             col()
                 .w_full()
-                .pt(if i == 0 { 12. * u } else { 0. })
+                // On the Mac that room is the list's, over its first message whichever that is (`Chat::top`).
+                .pt(if i == 0 && self.metrics.touch { 12. * u } else { 0. })
                 .pb(item.gap * u)
                 .child(body)
         })
+    }
+}
+/// What is before the first message there is here, on the Mac: the iPhone says it in its scroll view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Older { #[default] None, More, Loading, Failed }
+impl Older {
+    pub fn of(n: u8) -> Self { match n { 1 => Self::More, 2 => Self::Loading, 3 => Self::Failed, _ => Self::None } }
+}
+impl Chat {
+    fn say(&mut self, older: Older) {
+        self.older = older;
+        self.roomy |= older != Older::None;
+        self.move_on()
+    }
+    /// The room over the first message. There is as much of it whatever it says, so that saying it moves nothing; and it is no part
+    /// of a message, which would be shorter once another comes over it.
+    fn top(&self) -> El {
+        let (u, p) = (self.metrics.unit, self.ink());
+        let top = col().key("older").w_full().center().pt(12. * u).h(if self.roomy { 48. } else { 12. } * u);
+        let font = TextStyle::new(self.metrics.body * 0.875, 400.);
+        match self.older {
+            Older::None | Older::More => top,
+            Older::Loading => top.child(
+                rows::glyph("tool-spinner", 16. * u, p.dim).rotate(std::f32::consts::TAU * self.step as f32 / crate::item::sheen::STEPS as f32),
+            ),
+            Older::Failed => top.child(
+                text("Couldn’t load older messages. Try again").font(font).color(p.dim).on_press(|s: &mut Chat, _: &mut rune::Tx| (s.tell)(8, "")),
+            ),
+        }
     }
 }
 pub fn spec() -> AppSpec<Chat> {
@@ -462,8 +500,12 @@ pub fn scoped_view<S: ChatHost<PANE>, const PANE: bool>(host: &S, cx: &mut Cx<S>
         .h_full()
         .scroll(ScrollSpec {
             stick_bottom: !m.touch,
-        })
-        .child(rows);
+        });
+    // Beside the list, not round it: Rune grows a reply at the end only in a list that is the viewport's own.
+    if !m.touch {
+        viewport = viewport.child(s.top());
+    }
+    viewport = viewport.child(rows);
     if m.touch {
         // UIKit animates the bounce. Move paint and hit tests together
         // without laying out the transcript again.
@@ -669,6 +711,60 @@ mod tests {
             rt.pointer_up(x, 10.);
             rt.frame(1. / 60.);
             assert!(rt.scroll_offset_f64("chat").unwrap().1 < 1.);
+        }
+    }
+
+    /// The reader waits at the very top: what it says there, and the messages that come, leave the message read where it is.
+    #[test]
+    fn older_messages_and_what_is_said_of_them_move_nothing() {
+        let size = (800., 600.);
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        chat.configure(size, false, 0xffffff, 14.);
+        chat.say(Older::More);
+        chat.set((40..80).map(question).collect(), true);
+        let mut rt = rune::Runtime::new(chat, view, size, rune::Env::default());
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));
+        for _ in 0..5 { rt.frame(1. / 60.); }
+        for (y, from, left) in [(0., 20, Older::More), (3., 10, Older::More), (0., 0, Older::None)] {
+            rt.update(|_, tx| tx.scroll_to_y("chat", y));
+            for _ in 0..5 { rt.frame(1. / 60.); }
+            let first = rt.state.keys[0].clone();
+            let at = |rt: &rune::Runtime<Chat>| rt.presented(&first).unwrap().0[1];
+            let was = at(&rt);
+            assert!(was > 40. - y as f32, "{was}");
+            for older in [Older::Loading, Older::Failed, Older::Loading] {
+                rt.update(|s, _| s.say(older));
+                for _ in 0..5 { rt.frame(1. / 60.); assert_eq!(at(&rt), was, "{older:?}"); }
+            }
+            assert!(rt.state.moving);
+            rt.update(|s, _| { s.set((from..80).map(question).collect(), false); s.say(left) });
+            for n in 0..20 { rt.frame(1. / 60.); assert!((at(&rt) - was).abs() < 1., "frame {n}: {was} -> {}", at(&rt)); }
+            assert!(rt.scroll_offset_f64("chat").unwrap().1 > 200. && !rt.state.moving);
+        }
+    }
+
+    /// What is written while the reader is at the end glides in, with the room over the first message or without it.
+    #[test]
+    fn a_reply_at_the_end_glides_in() {
+        for older in [Older::None, Older::More] {
+            let size = (800., 600.);
+            let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+            chat.configure(size, false, 0xffffff, 14.);
+            chat.say(older);
+            chat.set((0..40).map(question).collect(), true);
+            let mut rt = rune::Runtime::new(chat, view, size, rune::Env::default());
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));
+            for _ in 0..60 { rt.frame(1. / 60.); }
+            let last = rt.state.keys[39].clone();
+            let at = |rt: &rune::Runtime<Chat>| rt.presented(&last).unwrap().0[1];
+            let was = at(&rt);
+            rt.update(|s, tx| { s.set((0..41).map(question).collect(), false); tx.grow_visible_tail("rows") });
+            let mut places = vec![was];
+            for _ in 0..90 {
+                rt.frame(1. / 60.);
+                if (at(&rt) - places[places.len() - 1]).abs() > 0.1 { places.push(at(&rt)); }
+            }
+            assert!(places.len() > 6 && was - at(&rt) > 40., "{older:?}: {places:?}");
         }
     }
 

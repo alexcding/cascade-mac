@@ -133,6 +133,7 @@ pub async fn delete_task(
         let task = state.db.task(&id).await.ok().flatten();
         crate::handoff::forget(&state, &id).await;
         state.db.delete_task(&id).await?;
+        state.remote.forget_session(&state.db.data_dir, &id).await;
         took.step("record");
         let (worktree, made_sim) = task.map(|task| (task.worktree, task.made_sim)).unwrap_or_default();
         // A pane's chats are the worktree's, so they go once no session works there.
@@ -376,10 +377,14 @@ pub async fn delete_project(
     state.poller.invalidate(&id).await;
     let made: Vec<_> = state.db.tasks().await?.into_iter()
         .filter(|task| task.project_id == id)
-        .map(|task| task.made_sim)
+        .map(|task| (task.id, task.made_sim))
         .collect();
     if !state.db.delete_project(&id, query.require_empty).await? {
         return Err(ApiError::conflict("This project still has sessions. Review them before deleting it."));
+    }
+    let (sessions, made): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+    for session in sessions {
+        state.remote.forget_session(&state.db.data_dir, &session).await;
     }
     crate::chat::delete_project_chats(&state, &id).await;
     discard_simulators(&state, made).await;

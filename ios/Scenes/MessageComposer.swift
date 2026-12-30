@@ -51,6 +51,8 @@ struct MessageComposer: View {
     @Bindable var model: ComposerViewModel
     /// Its agent is in a turn.
     let working: Bool
+    /// An iPhone went back to the list, with this task still picked.
+    let listed: Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var width
@@ -105,15 +107,6 @@ struct MessageComposer: View {
                 if model.sync.reviewing {
                     Button("Use reviewed draft") { model.reviewed() }.font(.footnote)
                 }
-                if model.conflict != nil {
-                    VStack {
-                        Text("The Mac draft also changed. Choose which one to keep.")
-                        HStack {
-                            Button("Keep this draft") { model.resolveConflict(keepingThis: true) }
-                            Button("Use Mac draft") { model.resolveConflict(keepingThis: false) }
-                        }
-                    }.font(.footnote)
-                }
                 if let why = model.files.lazy.compactMap({ if case .failed(let why) = $0.state { why } else { nil } }).first {
                     Text(why).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -133,7 +126,7 @@ struct MessageComposer: View {
             if phase == .active { await model.synchronize() }
         }
         .task(id: phase) { if phase == .active { await model.agent.watch() } }
-        .onDisappear { model.left() }
+        .onDisappear { if listed { model.covered() } else { model.left() } }
         .onChange(of: phase) { _, phase in model.moved(to: phase) }
         .onChange(of: model.sending) { _, sending in if sending { model.voice.cancel(); adding = false } }
         .onChange(of: model.requestedTool, initial: true) { model.takeRequestedTool() }

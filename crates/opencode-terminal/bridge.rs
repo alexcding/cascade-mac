@@ -390,8 +390,10 @@ impl Host {
             !data.is_empty() && data.len() <= 1024 * 1024,
             "invalid input length"
         );
-        let pid = (reserved || group.is_some()).then_some(leader as i32);
-        let expected = agent.or(group.filter(|&g| g != leader));
+        // Keys only for the program `foregroundPgid` leads, with no Return to follow: nothing is held for one.
+        let only = req["foregroundPgid"].as_i64();
+        let pid = (reserved || group.is_some() || only.is_some()).then_some(leader as i32);
+        let expected = agent.or(only).or(group.filter(|&g| g != leader));
         let data = Arc::new(data);
         input.in_flight = Arc::downgrade(&data);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -603,6 +605,12 @@ impl Client {
                     .lines
                     .join("\n")
             ),
+            // The same rows with the cursor's place, which tells what is written at a prompt from a suggestion shown there.
+            "activeScreen" => {
+                let rows = host.service.read_rows(host.shell(name)?.id, None)?;
+                let cols = rows.process.pty.as_ref().map(|pty| pty.cols);
+                json!({ "lines": rows.lines, "cursorX": rows.cursor_x, "cursorY": rows.cursor_y, "cols": cols })
+            }
             "snapshotBegin" => self.snapshot(name)?,
             "snapshotRead" => {
                 let (token, buf) = self

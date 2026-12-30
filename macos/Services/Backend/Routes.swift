@@ -93,11 +93,14 @@ public enum Routes {
     public static let AGENT_STATUS = "/api/agent/status"
     public static let AGENT_CONVERSATION = "/api/agent/conversation"
     public static let AGENT_TRANSCRIPT = "/api/agent/transcript"
+    public static let SESSION_CHAT = "/api/session-chat"
+    public static let SESSION_STEP = "/api/session-step"
     public static let SEARCH = "/api/search"
     public static let LATEST = "/api/latest"
     public static let AGENT_COMMANDS = "/api/agent/commands"
     public static let AGENT_LAST_HOOK = "/api/agent/last-hook"
     public static let AGENT_PERMISSION = "/api/agent/permission"
+    public static let AGENT_PERMISSION_SCREEN = "/api/agent/permission/screen"
     /// The chat engine's calls: `{method, params}` → `{result}` or `{error:{message, code?}}`.
     public static let CHAT_RPC = "/api/chat/rpc"
     public static let LOGS = "/api/logs"
@@ -170,6 +173,7 @@ public enum Routes {
         "/api/remote/peers/\(encodeComponent(value))/projects"
     }
     public static let REMOTE_SESSION_STATUS = "/api/remote/session-status"
+    public static let REMOTE_SESSION_DRAFT = "/api/remote/session-draft"
     public static let REMOTE_PEER_SESSION_STATUS = "/api/remote/peers/:id/session-status"
     public static func remotePeerSessionStatus(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-status"
@@ -177,6 +181,10 @@ public enum Routes {
     public static let REMOTE_PEER_SESSION_TRANSCRIPT = "/api/remote/peers/:id/session-transcript"
     public static func remotePeerSessionTranscript(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-transcript"
+    }
+    public static let REMOTE_PEER_SESSION_CHAT = "/api/remote/peers/:id/session-chat"
+    public static func remotePeerSessionChat(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-chat"
     }
     public static let REMOTE_PEER_SESSION_BROWSER = "/api/remote/peers/:id/session-browser"
     public static func remotePeerSessionBrowser(_ value: String) -> String {
@@ -186,10 +194,38 @@ public enum Routes {
     public static func remotePeerSessionCommand(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-command"
     }
+    public static let REMOTE_PEER_SESSION_STEP = "/api/remote/peers/:id/session-step"
+    public static func remotePeerSessionStep(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-step"
+    }
+    public static let REMOTE_PEER_SESSION_ASKS = "/api/remote/peers/:id/session-asks"
+    public static func remotePeerSessionAsks(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-asks"
+    }
+    public static let REMOTE_PEER_SESSION_COMPLETIONS = "/api/remote/peers/:id/session-completions"
+    public static func remotePeerSessionCompletions(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-completions"
+    }
+    public static let REMOTE_PEER_SESSION_ANSWER = "/api/remote/peers/:id/session-answer"
+    public static func remotePeerSessionAnswer(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-answer"
+    }
+    public static let REMOTE_PEER_SESSION_INPUT = "/api/remote/peers/:id/session-input"
+    public static func remotePeerSessionInput(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-input"
+    }
+    public static let REMOTE_PEER_SESSION_SEND = "/api/remote/peers/:id/session-send"
+    public static func remotePeerSessionSend(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-send"
+    }
     public static let REMOTE_COMMAND_RESULT = "/api/remote/command-result"
     public static let REMOTE_PEER_TERMINAL = "/api/remote/peers/:id/terminal"
     public static func remotePeerTerminal(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/terminal"
+    }
+    public static let REMOTE_PEER_LIVE = "/api/remote/peers/:id/live"
+    public static func remotePeerLive(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/live"
     }
     public static let WEBHOOK_GITHUB = "/webhook/github"
     public static let CLI_TOOLS = "/api/cli-tools"

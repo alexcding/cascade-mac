@@ -85,6 +85,8 @@ final class SessionCoordinator {
         self.run = run
         // Tabs are the task's, not the run's: they stay over a restart.
         if !sameTask { browser = nil }
+        // Its box may be off the screen already. What it heard is in the draft before that is kept.
+        if restarted { composer?.left() }
         if let old = conversation {
             drafts[old.session.id] = old.draft.isEmpty && old.files.isEmpty && !old.sending ? nil : old.delivery
         }

@@ -40,6 +40,12 @@ final class ConversationViewModel {
     var composerTool: ComposerTool?
     /// Sent from here and not in the Mac's transcript yet; the chat shows each until it is.
     private(set) var sent: [SentMessage] = []
+    /// What the agent waits on, as of what is here, and those answered from here, which the Mac may not have taken off yet.
+    private var asks: [AgentAsk] = []
+    private var answered = Set<String>()
+    var ask: AgentAsk? { asks.first { !answered.contains($0.asking) } }
+    private(set) var answering = false
+    private(set) var answerError: String?
     /// How many were sent from here: the chat goes to its end with each.
     private(set) var sends = 0
 
@@ -136,25 +142,36 @@ final class ConversationViewModel {
     private func keep() {
         guard let kept, let told, let snapshot, revision != keptRevision else { return }
         keptRevision = revision
-        let page = Transcript(revision: told, snapshot: snapshot, latestTurn: loadedTurn, from: from, earlier: older != .none)
+        // What is asked is not kept: with it the page is read again.
+        let page = Transcript(revision: asks.isEmpty ? told : "", snapshot: snapshot, latestTurn: loadedTurn, from: from, earlier: older != .none)
         Task.detached { [mac, session, pairing] in kept.keep(page, of: session, for: mac.id, pairing: pairing) }
     }
 
     func refresh() async {
         do {
             let asked = from
-            let response = try await read(.next(from: asked, older: false), since: told, wait: 10)
-            try Task.checkCancellation()
+            var response: Transcript, wrote: Bool
+            // Letters written there come one after another, with nothing of them to draw in the conversation.
+            repeat {
+                response = try await read(.next(from: asked, older: false), since: told, wait: 10)
+                try Task.checkCancellation()
+                wrote = session.chatID == nil && delivery.sync.hear(response.draft)
+            } while wrote && response.snapshot == nil && asked == from
             // A completion hook can precede the CLI's final transcript write.
             // A successful poll with no new content must not relabel the old page.
             // Nor may one asked for before older messages came take them away again: the next read has them.
             if asked == from {
                 take(response)
-                if response.snapshot != nil, older != .loading { older = response.earlier == true ? .more : .none }
+                // What could not be had is not asked for again because the agent wrote something.
+                if response.snapshot != nil, older != .loading { older = response.earlier != true ? .none : older == .failed ? .failed : .more }
             }
+            // The Mac was away, and answers again.
+            if error != nil, older == .failed { older = .more }
             error = nil
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            // What was read of it stays on screen meanwhile, and the Mac is asked again by itself.
+            self.error = (error as? RemoteError)?.unreachable == true && snapshot?.isEmpty == false ? "Reconnecting…" : error.localizedDescription
         }
     }
 
@@ -163,7 +180,31 @@ final class ConversationViewModel {
         return try await remote.transcript(on: mac, task: session.id, since: since, wait: wait, part: part)
     }
 
+    /// What is in a step the reader opens. A chat's own thread has all there is.
+    var steps: ChatSteps? {
+        guard session.chatID == nil else { return nil }
+        let (remote, mac, task) = (remote, mac, session.id)
+        return ChatSteps { try await remote.step(on: mac, task: task, step: $0) }
+    }
+
+    /// Told to the Mac once. One that got no answer may have been taken: what still waits is asked again.
+    func answer(_ ask: AgentAsk, _ reply: AgentPromptReply) async {
+        guard !answering, ask.asking == self.ask?.asking else { return }
+        answering = true
+        answerError = nil
+        defer { answering = false; wake?.yield(()) }
+        do {
+            try await remote.answer(on: mac, AgentAnswer(to: ask, in: session, reply))
+            answered.insert(ask.asking)
+        } catch { answerError = error.localizedDescription }
+    }
+
     private func take(_ page: Transcript) {
+        if page.snapshot != nil {
+            let now = page.waiting
+            if now.first?.asking != asks.first?.asking { answerError = nil }
+            asks = now
+        }
         guard let snapshot = page.snapshot, page.revision != told || page.from != from else { return }
         loadedTurn = snapshot.isEmpty ? nil : page.latestTurn
         self.snapshot = snapshot
@@ -173,16 +214,15 @@ final class ConversationViewModel {
 
     /// The reader is near the first message there is here: those before it are read.
     func loadOlder() async {
-        guard older == .more, let from else { return }
+        guard older == .more || older == .failed, let from else { return }
         older = .loading
         do {
             let page = try await read(.next(from: from, older: true), since: nil, wait: nil)
             take(page)
             older = page.earlier == true && self.from != from ? .more : .none
         } catch {
-            // Asked again while the reader is still there. That the Mac is away is told by the other read.
-            try? await Task.sleep(for: .seconds(2))
-            older = .more
+            // Asked for again by the reader, or once the Mac that was away answers.
+            older = .failed
         }
     }
 
@@ -204,7 +244,6 @@ final class ConversationViewModel {
         guard !sending, !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let target = InputTarget(task: session.id, run: run, mode: .chat)
         let delivery = self.delivery
-        delivery.sync.select(run)
         delivery.sending = true
         delivery.error = nil
         // It is in the chat at once, and out of the box. A slash command is never in the transcript as it was typed.
@@ -216,20 +255,39 @@ final class ConversationViewModel {
         defer { delivery.sending = false }
         do {
             for file in files { try await file.arrives() }
-            try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
-            try await remote.sendChat(on: mac, target: target, text: text, files: files.map(\.id))
+            try await deliver(text, files: files.map(\.id), to: target, by: delivery.sync)
             wake?.yield(())
             // The web page, which VoiceOver reads, shows it only once the Mac has it.
             AccessibilityNotification.Announcement("Message sent").post()
-            if delivery.sync.run == run { delivery.sync.chatSent() }
+            delivery.sync.sent()
             Task { [weak self] in await self?.expire(message) }
         } catch {
-            if delivery.sync.run == run { delivery.sync.chatSendFailed() }
             delivery.error = error.localizedDescription
             sent.removeAll { $0.id == message.id }
             // Back in the box, before what was typed since.
             delivery.text = text.isEmpty || delivery.text.isEmpty ? text + delivery.text : text + "\n" + delivery.text
             delivery.files = files + delivery.files
+        }
+    }
+
+    /// A network lost for a moment is waited out: the Mac types a message once, however often it is asked with its `id`.
+    private func deliver(_ text: String, files: [UUID], to target: InputTarget, by sync: DraftSync) async throws {
+        await sync.settle()
+        let id = UUID(), until = ContinuousClock.now + .seconds(30)
+        var lost = false, brought = sync.synced == text
+        while true {
+            do {
+                return try await remote.sendChat(on: mac, target: target, text: text, files: files, id: id, was: sync.known(beside: text))
+            } catch let error as RemoteError where error.unreachable && !text.isEmpty && .now < until {
+                // An older Mac knows a repeated message by its draft, which is empty by then: one of files alone it would send twice.
+                lost = true
+                try await Task.sleep(for: .seconds(1))
+            } catch let refused where !brought && !lost && (refused as? RemoteError)?.unreachable != true {
+                // An older Mac, which sends only what its own draft is. One that did not answer may have sent it, and is not given it again.
+                do { try await sync.write(text, target: target, using: remote.draft(on: mac)) } catch is RemoteError { throw refused }
+                guard sync.synced == text else { throw refused }
+                brought = true
+            }
         }
     }
 
@@ -248,6 +306,8 @@ struct ConversationView: View {
     let visible: Bool
     /// The sidebar is over it until it is there, which it tells.
     let covered: Bool
+    /// An iPhone shows the list, with the chat gone from the screen.
+    var listed = false
     let arrived: () -> Void
     @State private var retry = 0
     @State private var renderedRevision: String?
@@ -303,7 +363,7 @@ struct ConversationView: View {
         if model.renderError == nil, RuneChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
             ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
-                         insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } },
+                         insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } }, steps: model.steps,
                          renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }
                 .overlay(alignment: .bottomTrailing) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
@@ -326,11 +386,16 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private var messageBox: some View {
-        if let composer {
+        if let ask = model.ask {
+            let cli = model.session.chatID == nil ? model.session.cli : sessions.state(for: model.session)?.cli
+            AgentAskCard(ask: ask, agent: cli.flatMap(SessionAgent.init(rawValue:))?.label ?? "The agent", busy: model.answering, error: model.answerError ?? ask.refusal) { reply in
+                Task { await model.answer(ask, reply) }
+            }.id(ask.asking)
+        } else if let composer {
             if let error = model.sendError {
                 Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
-            MessageComposer(model: composer, working: working)
+            MessageComposer(model: composer, working: working, listed: listed)
                 .id(composer.target.run)
         }
     }

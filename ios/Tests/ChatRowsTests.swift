@@ -26,6 +26,36 @@ struct ChatRowsTests {
         #expect(await rows.toggle("run:~tool:c", of: "another") == nil)
     }
 
+    /// A short row, as a task's transcript has them: what is in it is asked for once it is opened, and by the row again when it did not come.
+    @Test @MainActor func aStepIsReadAsItIsOpened() async throws {
+        let id = "steps-\(UUID().uuidString)"
+        let short = Self.snapshot().replacingOccurrences(of: #""input":{"command":"npm test"}"#, with: #""input":{"description":"Test"},"more":true"#)
+        #expect(await ChatRows.shared.load(short, revision: "1", of: id) != nil)
+        _ = await ChatRows.shared.toggle("run:~tool:c", of: id)
+        var asked: [String] = [], shown = 0, fails = true
+        let steps = ChatSteps { step in
+            asked.append(step)
+            if fails { throw RemoteError(message: "no") }
+            return #"{"status":"completed","data":{"toolName":"Bash","input":{"command":"npm test"}}}"#
+        }
+        func ask() async throws {
+            await steps.ask(for: id) { made in Task { if await made() != nil { shown += 1 } } }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try await ask()
+        #expect(asked.isEmpty, "a row that is not opened asks for nothing")
+        _ = await ChatRows.shared.toggle("~tool:c", of: id)
+        try await ask()
+        #expect(asked == ["c"] && shown == 1, "it says that it did not come")
+        try await ask()
+        #expect(asked == ["c"], "and is not asked for by itself")
+        fails = false
+        _ = await ChatRows.shared.toggle("again:c", of: id)
+        try await ask()
+        #expect(asked == ["c", "c"] && shown == 2)
+        await ChatRows.shared.forget(id)
+    }
+
     @Test func whatCannotBeReadIsTheWebPages() async {
         #expect(await ChatRows().load("{}", revision: "1", of: "t") == nil)
     }

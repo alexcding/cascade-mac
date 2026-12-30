@@ -306,6 +306,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
     ("tool-chevron-right", include_bytes!("../icons/tool-chevron-right.svg")),
     ("tool-paperclip", include_bytes!("../icons/tool-paperclip.svg")),
     ("tool-file", include_bytes!("../icons/tool-file.svg")),
+    ("tool-spinner", include_bytes!("../icons/tool-spinner.svg")),
 ];
 pub const BY_NAME: &[(&str, &str)] = &[
     ("package.json", "npm"),

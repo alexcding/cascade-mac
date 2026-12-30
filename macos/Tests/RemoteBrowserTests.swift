@@ -539,3 +539,175 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     #expect(told.map(\.1) == [CGSize(width: 4, height: 10), .zero])
     #expect(told.map(\.2) == [1, 1.25])
 }
+
+/// Typed on a paired Mac into a page here: its words and keys go to the field that was clicked, in order, and to a page
+/// with keys of its own when none was.
+@MainActor @Test(.timeLimit(.minutes(1))) func whatIsTypedOnAPairedMacGoesIntoThePage() async throws {
+    let store = ViewerStore()
+    defer { withExtendedLifetime(store) {} }
+    let context = store.restore(id: "task:type", url: "https://example.test/", title: "Example")
+    let page = try #require(context.activePage)
+    let web = page.materialize(load: false)
+    defer { page.evict() }
+    web.loadHTMLString("""
+        <style>body { margin:0 } input, textarea { position:absolute; left:0; width:400px; height:100px } textarea { top:200px }</style>
+        <form onsubmit="window.sent = field.value; return false"><input id=field></form><textarea id=area></textarea>
+        <script>window.sent = ''; window.keys = ''; addEventListener('keydown', e => { if (e.target === document.body) keys += e.key })</script>
+        """, baseURL: URL(string: "https://example.test/"))
+    for _ in 0..<200 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+    var request = RemoteBrowserRequest(task: "type", width: 400, height: 700)
+    var frame = try await BrowserViewport.frame(in: context, viewer: "mac", request: request)
+    #expect(frame.types == true && frame.page?.address == "https://example.test/" && frame.page?.loading == false)
+    func send(_ input: RemoteBrowserRequest.Input) async throws {
+        request.tab = frame.tab
+        request.cursor = frame.cursor
+        request.input = input
+        frame = try await BrowserViewport.frame(in: context, viewer: "mac", request: request)
+    }
+    func type(_ strokes: RemoteStroke...) async throws { try await send(.init(x: 0.5, y: 0.5, typed: strokes)) }
+    func says(_ script: String, _ wanted: String) async throws -> Bool {
+        var said: String?
+        for _ in 0..<100 {
+            said = try await web.evaluateJavaScript(script) as? String
+            if said == wanted { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("\(script) is \(said ?? "nothing"), not \(wanted)")
+        return false
+    }
+    try await type(.words("j/"))
+    #expect(try await says("keys", "j/"), "a page's own keys")
+    try await send(.init(x: 0.5, y: 0.07))
+    #expect(try await says("document.activeElement.id", "field"))
+    try await type(.words("héllo 你好!"), .key(.delete), .key(.left, [.shift]), .key(.delete))
+    #expect(try await says("field.value", "héllo 你"))
+    try await type(.letter("a", [.command]), .words("go"), .key(.enter))
+    #expect(try await says("sent", "go"))
+    try await type(.key(.tab), .words("one\ntwo"), .key(.enter), .words("three"))
+    #expect(try await says("area.value", "one\ntwo\nthree"))
+    #expect(try await says("keys", "j/"), "what is typed in a field is the field's")
+    #expect(web.window?.isKeyWindow == false, "this Mac's keyboard stayed where it was")
+}
+
+/// What is typed goes in the order it was made with a tap, once, and only to a Mac that says it takes it.
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func typingGoesInOrderAndOnlyToAMacThatTakesIt(types: Bool) async throws {
+    let bitmap = try #require(CGContext(data: nil, width: 400, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let picture = try #require(bitmap.makeImage())
+    let encoder = BrowserEncoder(), model = RemoteBrowserModel()
+    model.hasKeyboard = true
+    model.size = CGSize(width: 400, height: 800)
+    model.present = { _, shown in shown(true) }
+    var asked = [RemoteBrowserRequest]()
+    let stream = Task { @MainActor in
+        await model.stream(task: "one") { request in
+            guard request.close != true else { return RemoteBrowserFrame(cursor: "", tab: "", tabs: []) }
+            let packet = try await encoder.encode(picture, reset: request.cursor == nil, lowData: false, skipIdentical: false)
+            return try await MainActor.run {
+                asked.append(request)
+                if asked.count == 2 {
+                    model.type([.words("be")])
+                    model.type([.words("fore"), .key(.tab)])
+                    model.tap(at: CGPoint(x: 100, y: 200), seen: "1")
+                    model.type([.words("af")])
+                    model.type([.words("ter")])
+                }
+                // Lost on its way: it is not typed again, nor what was to follow it.
+                if types, asked.count == 5 {
+                    model.type([.words("rest")])
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                return RemoteBrowserFrame(cursor: "\(asked.count)", tab: "page", tabs: [], document: "page", acceptsInput: true,
+                                          packet: packet?.data, parameters: packet?.parameters, types: types ? true : nil)
+            }
+        }
+    }
+    for _ in 0..<500 where asked.count < 8 { try await Task.sleep(for: .milliseconds(10)) }
+    stream.cancel()
+    await stream.value
+    try #require(asked.count >= 8)
+    let typed = asked.map { $0.input?.typed }
+    if types {
+        #expect(typed[2] == [.words("before"), .key(.tab)])
+        #expect(asked[3].input?.isTap == true)
+        #expect(typed[4] == [.words("after")])
+        #expect(typed[5...].allSatisfy { $0 == nil } && asked[5].cursor == nil && model.lostTyping == 1)
+    } else {
+        #expect(typed.allSatisfy { $0 == nil } && asked[2].input?.isTap == true && model.lostTyping == 0)
+    }
+}
+
+/// What follows a tap that was not made is not typed into whatever has the page's focus: not by a tap the other Mac refused,
+/// nor one given up here, and nothing more until a tap is made.
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["there", "here", "elsewhere"]) func nothingIsTypedAfterATapThatMissed(missed: String) async throws {
+    let bitmap = try #require(CGContext(data: nil, width: 400, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let picture = try #require(bitmap.makeImage())
+    let encoder = BrowserEncoder(), model = RemoteBrowserModel()
+    model.hasKeyboard = true
+    model.size = CGSize(width: 400, height: 800)
+    model.present = { _, shown in shown(true) }
+    let place = CGPoint(x: 100, y: 200)
+    var asked = [RemoteBrowserRequest]()
+    let stream = Task { @MainActor in
+        await model.stream(task: "one") { request in
+            guard request.close != true else { return RemoteBrowserFrame(cursor: "", tab: "", tabs: []) }
+            let packet = try await encoder.encode(picture, reset: request.cursor == nil, lowData: false, skipIdentical: false)
+            return try await MainActor.run {
+                asked.append(request)
+                let count = asked.count
+                if count == 2 {
+                    model.type([.words("before")])
+                    // A picture no longer kept cannot be told to be the same.
+                    model.tap(at: place, seen: missed == "here" ? "gone" : "1")
+                    if missed == "elsewhere" { model.tap(at: CGPoint(x: 300, y: 700), seen: "1") }
+                    if missed != "there" { model.type([.words("secret"), .key(.enter)]) }
+                }
+                // As the tap is on its way.
+                if missed == "there", count == 4 { model.type([.words("secret"), .key(.enter)]) }
+                if count == 6 { model.type([.words("more"), .key(.enter)]) }
+                if count == 8 {
+                    model.tap(at: place, seen: "7")
+                    model.tap(at: place, seen: "7")
+                    model.type([.words("after")])
+                }
+                return RemoteBrowserFrame(cursor: "\(count)", tab: "page", tabs: [], document: "page", acceptsInput: true, packet: packet?.data,
+                                          parameters: packet?.parameters, missedTap: missed == "there" && count == 4 ? true : nil, types: true)
+            }
+        }
+    }
+    for _ in 0..<500 where asked.count < 12 { try await Task.sleep(for: .milliseconds(10)) }
+    stream.cancel()
+    await stream.value
+    try #require(asked.count >= 12)
+    #expect(asked.compactMap { $0.input?.typed } == [[.words("before")], [.words("after")]])
+    #expect(asked.filter { $0.input?.isTap == true }.count == (missed == "here" ? 1 : 2))
+    #expect(model.lostTyping == 2)
+}
+
+/// Keys go by their names and words as they are written, an input method's once they are chosen.
+@MainActor @Test func theKeyboardOverAPictureIsToldInWordsAndKeys() throws {
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 200), styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let view = RemoteBrowserView.Surface(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
+    window.contentView = view
+    #expect(!view.acceptsFirstResponder, "a tab that takes no typing leaves the keyboard where it is")
+    func event(_ code: UInt16, _ characters: String, plain: String? = nil, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: characters, charactersIgnoringModifiers: plain ?? characters, isARepeat: false, keyCode: code))
+    }
+    #expect(RemoteStroke(try event(36, "\r")) == .key(.enter))
+    #expect(RemoteStroke(try event(76, "\u{3}", .numericPad)) == .key(.enter), "the keypad's")
+    #expect(RemoteStroke(try event(123, "\u{F702}", [.shift, .option, .numericPad, .function])) == .key(.left, [.shift, .option]))
+    #expect(RemoteStroke(try event(8, "\u{3}", plain: "c", .control)) == .letter("c", [.control]))
+    for words in [try event(0, "a"), try event(0, "å", plain: "a", .option), try event(8, "c", .command)] { #expect(RemoteStroke(words) == nil) }
+    var told = [RemoteStroke]()
+    view.type = { told += $0 }
+    view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(view.hasMarkedText() && told.isEmpty)
+    view.insertText("你", replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(!view.hasMarkedText() && told == [.words("你")])
+    #expect(RemoteStroke.words(from: "a\r\nb\u{1b}[A\tc") == [.words("a\nb[A\tc")], "a pasted escape is no key")
+    let long = RemoteStroke.words(from: String(repeating: "é", count: 20_000))
+    #expect(long.count == 3 && long.allSatisfy { $0.text!.utf8.count <= RemoteStroke.mostWords } && long.compactMap(\.text).joined().count == 20_000)
+}

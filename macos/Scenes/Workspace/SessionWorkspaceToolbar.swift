@@ -20,25 +20,18 @@ import AppKit
         }
         if model.showsTerminal {
             // The pane draws its tabs in its own title-bar zone (`SessionWorkspacePane`), so the
-            // toolbar's items keep pace with the divider as it slides. New Tab, Maximize Panel and the
+            // toolbar's items keep pace with the divider as it slides. Maximize Panel and the
             // pane's toggle share one capsule at the window's edge.
             let shown = model.showsInspector
             let toggle = PaneControls.Button(id: "pane-visibility", label: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane"),
                                              symbol: "sidebar.right", width: PaneControls.toggleWidth, enabled: model.canToggleContext) { model.setContextPresented(!model.showsInspector) }
             if shown {
-                // What the strip can open, dropped from the "+"; with nothing listed, or no click to
-                // drop it under, it is New Tab itself.
-                let newTab = PaneControls.Button(id: "pane-new-tab", label: String(localized: "New Tab"), symbol: "plus", width: PaneControls.newTabWidth,
-                                                 help: String(localized: "Open a tab in this panel"), enabled: model.canOpenTab) {
-                    let choices = model.newTabItems()
-                    if choices.isEmpty || !ToolbarMenu.drop(choices) { model.newTab() }
-                }
                 // Folds the screen's column so the pane takes its room, and gives it back.
                 let maximized = model.paneMaximized
                 let maximize = PaneControls.Button(id: "pane-maximize", label: maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel"),
                                                    symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                                                    width: PaneControls.maximizeWidth) { model.toggleMaximizedPane() }
-                toolbar.pane = [.paneControls([newTab, maximize, toggle])]
+                toolbar.pane = [.paneControls([maximize, toggle])]
             } else {
                 toolbar.pane = [.paneControls([toggle])]
             }

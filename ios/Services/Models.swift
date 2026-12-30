@@ -93,6 +93,90 @@ struct Transcript: Codable, Sendable {
     /// The turn it starts at, and whether the Mac has more before it. An older Mac sends all of it and says neither.
     var from: String?
     var earlier: Bool?
+    /// What its agent waits on an answer to, the oldest first, as of the same revision. Nil from an older Mac.
+    var asks: [AgentAsk]?
+    /// The same of a chat, as its thread tells of it (`ChatRequest`).
+    var requests: JSONValue?
+    /// What is written in its message box, told with each answer. Nil from an older Mac.
+    var draft: SharedDraft?
+
+    var waiting: [AgentAsk] {
+        if let asks { return asks }
+        guard let requests else { return [] }
+        return ChatRequest.waiting(in: requests["activities"]?.array ?? [], settled: requests["pendingInteractions"]?.array).map(AgentAsk.init)
+    }
+}
+
+/// What a task's agent asks, as its Mac's own card has it.
+struct AgentAsk: Codable, Equatable, Sendable, Identifiable {
+    /// The answer names it, so that one given late answers nothing asked since.
+    let id: String
+    let request: AgentPermissionPrompt.Details
+    /// A chat's, which takes its answers in its own terms.
+    var chat: ChatRequest?
+
+    private enum CodingKeys: String, CodingKey { case id, request }
+
+    init(id: String, request: AgentPermissionPrompt.Details) { self.id = id; self.request = request }
+    init(_ chat: ChatRequest) {
+        let prompt = chat.prompt
+        id = chat.id
+        request = .init(tool: prompt.tool, kind: prompt.kind, detail: prompt.detail, reason: prompt.reason, old: prompt.old, new: prompt.new,
+                        truncated: prompt.truncated, prompt: prompt.prompt)
+        self.chat = chat
+    }
+
+    /// This asking of it: one whose answer did not get through is asked again.
+    var asking: String { "\(id):\(chat?.generation ?? ""):\(chat?.refusals.count ?? 0)" }
+    /// Why the answer before did not get through.
+    var refusal: String? { chat?.refusals.last.flatMap { $0.isEmpty ? nil : $0 } }
+
+    var kind: String { request.prompt?.kind ?? "approval" }
+    var questions: [AgentPrompt.Question] { kind == "question" ? request.prompt?.questions ?? [] : [] }
+    /// Shown whole, it may be allowed.
+    var whole: Bool { request.truncated == false }
+    /// The allow that lasts for this session alone. One that keeps a rule for later is given on the Mac.
+    var lasting: AgentPrompt.Choice? {
+        guard kind == "approval" else { return nil }
+        return request.prompt?.choices.first { $0.allows && $0.sessionOnly == true }
+    }
+    /// What is asked for: a plan's text, a change's two sides, else the command or the file.
+    var shown: String {
+        if let plan = request.prompt?.plan { return plan }
+        let sides = [request.old.map { Self.marked($0, "-") }, request.new.map { Self.marked($0, "+") }].compactMap(\.self)
+        return ([request.detail] + sides).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+    private static func marked(_ text: String, _ mark: String) -> String {
+        text.isEmpty ? "" : text.split(separator: "\n", omittingEmptySubsequences: false).map { "\(mark) \($0)" }.joined(separator: "\n")
+    }
+}
+
+struct AgentAnswer: Encodable, Equatable, Sendable {
+    var task: String?
+    let id: String
+    var reply: AgentPromptReply?
+    /// A chat's, with a decision for an approval or answers for its questions.
+    var thread: String?
+    var generation: String?
+    var decision: String?
+    var answers: [String: JSONValue]?
+
+    init(to ask: AgentAsk, in session: Session, _ reply: AgentPromptReply) {
+        id = ask.id
+        guard let thread = session.chatID, let chat = ask.chat else {
+            task = session.id
+            self.reply = reply
+            return
+        }
+        self.thread = thread
+        generation = chat.generation
+        if ask.kind == "question" {
+            // None declines them.
+            answers = reply.choice == "answer" ? chat.answers(reply.answers ?? [:]) : [:]
+        } else {
+            decision = switch reply.choice { case "allow": "accept"; case "allow-always": "acceptForSession"; default: "decline" }
+        }
+    }
 }
 
 extension Date {

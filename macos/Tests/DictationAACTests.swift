@@ -62,6 +62,36 @@ import Testing
         for _ in 0..<200 where recording.text.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
     }
 
+    /// A phone that did not hear an answer sends the same piece again.
+    @Test func aPieceThatComesTwiceIsTakenOnce() async throws {
+        let service = DictationService(), input = SessionInput(), id = UUID()
+        let target = InputTarget(task: "task", run: "run", mode: .chat)
+        service.resolve = { _ in input }
+        var written = [Int]()
+        service.transcribe = { written.append($0.count); return "Fix the test." }
+        let said = try await packets([(true, 0.8)])
+        let half = said.count / 2
+        let pieces: [DictationFrame] = [
+            .init(id: id, sequence: 0, action: .startAAC, target: target),
+            .init(id: id, sequence: 1, action: .audio, target: target, packets: Array(said[..<half].prefix(16))),
+            .init(id: id, sequence: 2, action: .finish, target: target, packets: Array(said[half...].prefix(16))),
+        ]
+        for piece in pieces {
+            async let once = service.exchange(piece, client: "phone")
+            async let again = service.exchange(piece, client: "phone")
+            let (first, second) = try await (once, again)
+            #expect(first == second)
+            #expect(try await service.exchange(piece, client: "phone") == first)
+        }
+        #expect(written == [min(half, 16) + min(said.count - half, 16)])
+        let words = InputRequest(target: target, recording: id, consume: true)
+        #expect(try service.input(words, client: "phone") == "Fix the test.")
+        #expect(try service.input(words, client: "phone") == "Fix the test.")
+        #expect(throws: DictationFailure.self) { try service.input(words, client: "other") }
+        // One that was missed is still told.
+        await #expect(throws: DictationFailure.self) { _ = try await service.exchange(pieces[1], client: "phone") }
+    }
+
     @Test func aPhraseIsWrittenAtItsPauseAndOnlyTheRestAtTheEnd() async throws {
         var sent = [Int]()
         let recording = try recording { sent.append($0.count); return sent.count == 1 ? "请帮我 review 一下。" : "Then merge it." }

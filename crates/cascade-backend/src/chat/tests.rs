@@ -790,6 +790,71 @@ async fn a_thread_is_read_in_parts() {
     assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
 }
 
+/// A page of history comes by itself, its first items under the turn they are of.
+#[tokio::test]
+async fn a_page_of_a_thread_is_read_by_its_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let mut lines = vec![json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}).to_string()];
+    lines.extend((0..120).map(|n| json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"model": "m", "content": [{"type": "text", "text": format!("step {n}")}]}}).to_string()));
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let read = |before: &str| {
+        let query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s", "before": before});
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf())
+    };
+    let (mut before, mut said) = (String::new(), Vec::new());
+    loop {
+        let page = read(&before).await;
+        let messages = page["snapshot"]["thread"]["messages"].as_array().unwrap().clone();
+        assert!(messages.len() <= 50 && messages.iter().all(|message| message["turnId"] == "turn:u"));
+        said.splice(0..0, messages.iter().map(|message| (message["id"].clone(), message["text"].clone())));
+        if page["earlier"] == false {
+            break;
+        }
+        before = page["before"].as_str().unwrap().to_owned();
+    }
+    assert_eq!((said.len(), &said[0].1, &said[120].1), (121, &json!("go"), &json!("step 119")));
+    let whole = transcript_thread_in(&app, serde_json::from_value(json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"})).unwrap(), home.path().to_path_buf()).await;
+    let whole = whole["snapshot"]["thread"]["messages"].as_array().unwrap().iter().map(|message| (message["id"].clone(), message["text"].clone())).collect::<Vec<_>>();
+    assert_eq!(said, whole, "the same names as a read of it all gives");
+    assert_eq!(read("1:5").await, json!({"gone": true}));
+}
+
+/// A reader that shows a row for each call is given no more, and what is in one by itself.
+#[tokio::test]
+async fn a_thread_comes_with_short_rows_and_a_step_by_itself() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let printed = "x".repeat(5_000);
+    let lines = [
+        json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "go"}}),
+        json!({"type": "assistant", "uuid": "a", "message": {"model": "m", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
+        json!({"type": "user", "uuid": "r", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": printed}]}}),
+    ];
+    std::fs::write(&file, lines.map(|line| line.to_string()).join("\n") + "\n").unwrap();
+    let read = async |more: Value| {
+        let mut query = json!({"cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "s"});
+        query.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        transcript_thread_in(&app, serde_json::from_value(query).unwrap(), home.path().to_path_buf()).await
+    };
+    for part in [json!({"brief": true}), json!({"brief": true, "last": 2, "lines": 100}), json!({"brief": true, "before": ""})] {
+        let short = read(part).await;
+        let steps = short["snapshot"]["thread"]["activities"].as_array().unwrap();
+        let steps: Vec<_> = steps.iter().filter(|step| step["payload"]["data"]["toolCallId"] == "t1").collect();
+        assert_eq!((steps.len(), &steps[0]["payload"]["data"]["more"], &steps[0]["payload"]["data"]["input"]), (1, &json!(true), &json!({"command": "ls"})));
+        assert!(!short.to_string().contains(&printed));
+    }
+    assert!(read(json!({})).await.to_string().contains(&printed), "one that asks for no rows has it all");
+    let step = read(json!({"step": "t1"})).await;
+    assert_eq!((&step["status"], step["data"]["result"]["content"].as_str().map(str::len)), (&json!("completed"), Some(5_000)));
+    assert_eq!(read(json!({"step": "t2"})).await, Value::Null);
+}
+
 #[tokio::test]
 async fn an_attachment_is_read_back_as_base64_and_only_by_its_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -1359,5 +1424,116 @@ async fn goes_over_acp(setting: &str, model: Value, direct: &str, over_acp: &str
     assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, over_acp);
     post(&router, "/api/config", json!({ setting: "false" })).await;
     assert_eq!(started(router, spawner, "chat-off-again").await, direct);
+    app.chat.shutdown().await;
+}
+
+#[test]
+fn a_phone_answers_only_what_a_chat_still_asks() {
+    let thread = |status: &str, more: Value| {
+        let mut payload = json!({ "requestId": "r1", "lifecycleGeneration": "g2", "requestKind": "command", "detail": "npm test" });
+        payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "id": "t1", "activities": [
+            { "kind": "approval.requested", "payload": { "requestId": "r1", "lifecycleGeneration": "g1", "detail": "rm -rf build" } },
+            { "kind": "approval.requested", "payload": payload },
+            { "kind": "user-input.requested", "payload": { "requestId": "q1", "questions": [] } }],
+            "pendingInteractions": [{ "requestId": "r1", "lifecycleGeneration": "g2", "status": status },
+                                    { "requestId": "q1", "lifecycleGeneration": null, "status": "pending" }] })
+    };
+    let ask = |thread: &Value, asked: Value| reply_to_request(thread, &asked).map(|command| json!(command)).map_err(|error| error.status.as_u16());
+    let allow = |generation: &str, decision: &str| json!({ "thread": "t1", "id": "r1", "generation": generation, "decision": decision });
+    let waits = thread("pending", json!({}));
+    let command = ask(&waits, allow("g2", "accept")).unwrap();
+    assert_eq!((command["type"].as_str(), command["threadId"].as_str(), command["requestId"].as_str(), command["lifecycleGeneration"].as_str(), command["decision"].as_str()),
+               (Some("thread.approval.respond"), Some("t1"), Some("r1"), Some("g2"), Some("accept")));
+    assert!(ask(&thread("retryable", json!({})), allow("g2", "acceptForSession")).is_ok());
+    assert_eq!(ask(&waits, allow("g1", "accept")), Err(410), "the asking before it");
+    assert_eq!(ask(&thread("responding", json!({})), allow("g2", "accept")), Err(410), "answered already");
+    assert_eq!(ask(&waits, json!({ "thread": "t1", "id": "other", "decision": "accept" })), Err(410));
+    assert_eq!(ask(&waits, allow("g2", "anything")), Err(403));
+    let long = thread("pending", json!({ "truncated": true }));
+    assert_eq!(ask(&long, allow("g2", "accept")), Err(403), "never allowed unseen");
+    assert!(ask(&long, allow("g2", "decline")).is_ok());
+    assert_eq!(ask(&thread("pending", json!({ "sessionApprovalAvailable": false })), allow("g2", "acceptForSession")), Err(403));
+    let mut unkept = waits.clone();
+    unkept["pendingInteractions"] = Value::Null;
+    assert!(ask(&unkept, allow("g2", "accept")).is_ok(), "read from what was asked, where no list is kept");
+    let failed = |more: Value| { let mut thread = unkept.clone(); thread["activities"].as_array_mut().unwrap().push(more); thread };
+    let respond = |status: &str| json!({ "kind": "provider.approval.respond.failed", "payload": { "requestId": "r1", "settlementStatus": status } });
+    assert!(ask(&failed(respond("retryable")), allow("g2", "accept")).is_ok());
+    assert_eq!(ask(&failed(respond("uncertain")), allow("g2", "accept")), Err(410));
+    assert_eq!(ask(&failed(json!({ "kind": "approval.resolved", "payload": { "requestId": "r1", "lifecycleGeneration": "g2" } })), allow("g2", "decline")), Err(410));
+    let said = ask(&waits, json!({ "thread": "t1", "id": "q1", "answers": { "a": "Yes" } })).unwrap();
+    assert_eq!((said["type"].as_str(), &said["answers"]), (Some("thread.user-input.respond"), &json!({ "a": "Yes" })));
+    assert_eq!(ask(&waits, json!({ "thread": "t1", "id": "q1", "decision": "accept" })), Err(400), "a question is not allowed");
+}
+
+/// Claude's own approval, asked in a real turn of the engine's: a phone's answer reaches the CLI, once.
+#[tokio::test]
+async fn a_phones_answer_reaches_the_chats_agent() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (dir, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let spawner = ScriptedSpawner::new();
+    let app = app_with_engine(dir.path(), &spawner).await;
+    let mut events = app.events.subscribe();
+    let router = build_app(app.clone());
+    rpc_call(&router, "orchestration.dispatchCommand", create("asked", work.path())).await;
+    let turn = json!({ "command": {
+        "type": "thread.turn.start", "commandId": "turn", "threadId": "asked",
+        "message": { "messageId": "m", "role": "user", "text": "Run it", "attachments": [] },
+        "assistantDeliveryMode": "streaming", "dispatchMode": "queue", "runtimeMode": "approval-required",
+        "interactionMode": "default", "createdAt": T0,
+    }});
+    let (status, sent) = rpc_call(&router, "orchestration.dispatchCommand", turn).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+
+    let mut child = timeout(WAIT, spawner.next()).await.unwrap();
+    let (heard, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let stdin = child.stdin;
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdin).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let _ = heard.send(serde_json::from_str::<Value>(&line).unwrap());
+        }
+    });
+    // Its requests are agreed to until it has the message; then the recorded turn, up to what it asks.
+    loop {
+        let line = timeout(WAIT, replies.recv()).await.unwrap().unwrap();
+        if line["type"] == "user" {
+            break;
+        }
+        if line["type"] == "control_request" {
+            let agreed = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": line["request_id"], "response": {} } });
+            child.stdout.write_all(format!("{agreed}\n").as_bytes()).await.unwrap();
+        }
+    }
+    let recorded = include_str!("../../../cascade-chat/tests/fixtures/claude-turn-with-approval.jsonl");
+    let asks = recorded.lines().position(|line| line.contains("\"can_use_tool\"")).unwrap();
+    for line in recorded.lines().take(asks + 1) {
+        child.stdout.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+    }
+    next_event(&mut events, |event| event["type"] == "chat-thread" && event.to_string().contains("approval.requested")).await;
+
+    let (_, read) = rpc_call(&router, "orchestration.getThreadDetailSnapshot", json!({ "threadId": "asked" })).await;
+    let activities = read["result"]["thread"]["activities"].as_array().unwrap().clone();
+    let payload = activities.iter().find(|activity| activity["kind"] == "approval.requested").unwrap()["payload"].clone();
+    let answer = json!({ "thread": "asked", "id": payload["requestId"], "generation": payload["lifecycleGeneration"], "decision": "accept" });
+    let mut other = answer.clone();
+    other["id"] = json!("other");
+    assert_eq!(answer_from_afar(&app, other).await.unwrap_err().status, StatusCode::GONE);
+    answer_from_afar(&app, answer.clone()).await.map_err(|error| error.message).unwrap();
+    let allowed = timeout(WAIT, async {
+        loop {
+            let line = replies.recv().await.unwrap();
+            if line["type"] == "control_response" {
+                return line;
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(allowed["response"]["response"]["behavior"], "allow", "{allowed}");
+    timeout(WAIT, async {
+        while answer_from_afar(&app, answer.clone()).await.err().map(|error| error.status) != Some(StatusCode::GONE) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("answered, it waits no longer");
     app.chat.shutdown().await;
 }

@@ -11,6 +11,8 @@ import WebKit
     private weak var context: WorkspaceContext?
     private weak var page: BrowserPage?
     private weak var capturedTerminal: TerminalSession?
+    /// The Simulator tab's own page, which is clicked to pick a device; what a device shows is touched on a line of its own.
+    private weak var devices: WKWebView?
     private let window: NSWindow
     let surface: NSView
     /// A tab that is no web page is drawn by a body of its own, held while it is watched.
@@ -50,6 +52,7 @@ import WebKit
             if case .tool(let tool) = selected, tool.tool == .terminal {
                 capturedTerminal = model.shell(for: tool)
             }
+            if case .tool(let tool) = selected, tool.tool == .simulator { devices = model.simulator?.webView }
             let body = WorkspaceBodyController(context: context, model: model, pinned: selected)
             self.body = body
             surface = body.view
@@ -72,6 +75,12 @@ import WebKit
         surface.frame = CGRect(origin: .zero, size: size)
         window.contentView = surface
         surface.autoresizingMask = []
+        show()
+    }
+
+    /// The page keeps the focus it has: a window that picks its first view by itself has WebKit go to the page's first field.
+    private func show() {
+        if let web = page?.webView { window.makeFirstResponder(web) }
         window.orderBack(nil)
     }
 
@@ -91,7 +100,7 @@ import WebKit
         host.documentView = nil
         window.contentView = surface
         surface.autoresizingMask = []
-        window.orderBack(nil)
+        show()
     }
 
     func end() {
@@ -146,6 +155,8 @@ import WebKit
         context.tabs.filter { tab in
             if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
             guard let model = context.workspaceViewModel else { return false }
+            // A build's log is this Mac's to read.
+            if case .tool(let tool) = tab, tool.tool == .output { return false }
             if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
             return true
         }
@@ -248,11 +259,25 @@ import WebKit
             return bitmap
         }
         var missedTap = false
-        if let input = request.input {
+        if let typed = request.input?.typed, let terminal = capturedTerminal {
+            guard terminal.ready, let shell = terminal.surface.attachedPlatformView, shell.window === surface.window else { throw Self.stale }
+            cursor = nil
+            for stroke in typed { shell.type(stroke) }
+        } else if let input = request.input, view == nil, let devices {
+            cursor = nil
+            // It has nothing to scroll or type in.
+            if input.isTap {
+                let current = try await PanelSnapshot.capture(surface, scale: scale)
+                let same = try await encoder.stillShows(current, near: CGPoint(x: input.x, y: input.y), within: 44 * scale, seen: request.seen)
+                missedTap = !(request.seen.map(pictures.contains) ?? true) || !same
+                guard context.remotePanel === self, context.tab(tab) != nil, surface.bounds.size == size, devices.window === surface.window else { throw Self.stale }
+                if !missedTap { try Self.click(devices, at: input, of: surface) }
+            }
+        } else if let input = request.input {
             guard let view else { throw Self.stale }
             let settled = address != nil && address == view.url && !view.isLoading && page?.dialogs.request == nil
             // A finger still scrolls as the page it scrolled leaves: there is nothing to do, and nothing wrong.
-            guard settled || !input.isTap else { throw Self.stale }
+            guard settled || !(input.isTap || input.typed != nil) else { throw Self.stale }
             let url = address, seen = document
             cursor = nil
             // The host may have scrolled, or a modal may have appeared, without
@@ -285,10 +310,15 @@ import WebKit
         }
         guard let cursor else { throw Self.stale }
         address = capturedDocument == document ? capturedURL : nil
-        return RemoteBrowserFrame(cursor: cursor, tab: tab, tabs: tabs, document: capturedDocument,
-                                  acceptsInput: address != nil && address == view?.url && page?.dialogs.request == nil,
+        let takesInput = view == nil ? devices != nil : address != nil && address == view?.url && page?.dialogs.request == nil
+        let place = view.map { view in
+            RemoteBrowserFrame.Page(address: String((view.url?.absoluteString ?? page?.url ?? "").prefix(4096)),
+                                    back: view.canGoBack, forward: view.canGoForward, loading: view.isLoading)
+        }
+        return RemoteBrowserFrame(cursor: cursor, tab: tab, tabs: tabs, document: capturedDocument, acceptsInput: takesInput,
                                   packet: packet?.data, parameters: packet?.parameters, unchanged: packet == nil ? true : nil,
-                                  missedTap: missedTap ? true : nil, zooms: view == nil ? nil : true)
+                                  missedTap: missedTap ? true : nil, zooms: view == nil ? nil : true,
+                                  types: view == nil ? capturedTerminal?.ready == true : takesInput, page: place)
     }
 
     /// Zooms as a pinch does, what is at `x` and `y` of the view staying there. WebKit's own centring puts the page
@@ -303,7 +333,33 @@ import WebKit
             arguments: ["x": x, "y": y, "left": place[0], "top": place[1]], in: nil, contentWorld: .defaultClient)
     }
 
+    /// Whether the page's focus is where words are written.
+    private static let inField = """
+        let at = document.activeElement;
+        while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+        if (!at || at.disabled || at.readOnly) return false;
+        return at.isContentEditable || at.tagName === 'TEXTAREA'
+            || at.tagName === 'INPUT' && !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(at.type);
+        """
+
     private func deliver(_ input: RemoteBrowserRequest.Input, to view: WKWebView) async throws {
+        let seen = document
+        if let typed = input.typed {
+            for (index, stroke) in typed.enumerated() {
+                // A Tab or a Return may have moved the page's focus: what follows waits until the page has taken what was
+                // before, or a Return is lost and words are taken for keys.
+                if index > 0 || stroke.text != nil {
+                    let inField = try await view.callAsyncJavaScript(Self.inField, arguments: [:], in: nil, contentWorld: .defaultClient) as? Bool
+                    // The page has a field just clicked before WebKit here does, and words would go to it as keys, those with no key lost.
+                    if inField == true, stroke.text != nil {
+                        for _ in 0..<50 where view.inputContext == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    }
+                }
+                guard document == seen, view.window === surface.window, page?.webView === view, page?.dialogs.request == nil else { throw Self.stale }
+                view.type(stroke)
+            }
+            return
+        }
         if !input.isTap {
             if let zoom = input.zoom {
                 let scale = min(Self.zooms.upperBound, max(Self.zooms.lowerBound, view.magnification * zoom))
@@ -323,18 +379,28 @@ import WebKit
                         e = e.parentElement;
                     return e || window;
                 };
-                if (down) scroller('scrollHeight', 'clientHeight', 'overflowY', 'scrollTop', down).scrollBy(0, down);
+                // To a place, never by a distance: WebKit takes half of one back, at twice the size, while it is not done with the zoom before.
+                const move = (at, right, down) => at === window
+                    ? at.scrollTo({ left: scrollX + right, top: scrollY + down, behavior: 'instant' })
+                    : at.scrollTo({ left: at.scrollLeft + right, top: at.scrollTop + down, behavior: 'instant' });
+                if (down) move(scroller('scrollHeight', 'clientHeight', 'overflowY', 'scrollTop', down), 0, down);
                 if (right && (zoomed || Math.abs(right) > Math.abs(down)))
-                    scroller('scrollWidth', 'clientWidth', 'overflowX', 'scrollLeft', right).scrollBy(right, 0);
+                    move(scroller('scrollWidth', 'clientWidth', 'overflowX', 'scrollLeft', right), right, 0);
                 """, arguments: ["x": input.x, "y": input.y, "dx": input.scrollX ?? 0, "dy": input.scroll ?? 0,
                                  "scale": view.magnification], in: nil, contentWorld: .defaultClient)
             return
         }
+        try Self.click(view, at: input, of: view)
+    }
+
+    /// Clicks `view` where `input` is in `whole`, which it is in or is.
+    private static func click(_ view: WKWebView, at input: RemoteBrowserRequest.Input, of whole: NSView) throws {
         // Target this web view directly, including cross-origin frames. Never post
         // to the application event queue or drive the Mac's system pointer.
         guard let window = view.window else { throw Self.stale }
-        let location = view.convert(NSPoint(x: input.x * view.bounds.width,
-                                            y: (view.isFlipped ? input.y : 1 - input.y) * view.bounds.height), to: nil)
+        let location = whole.convert(NSPoint(x: input.x * whole.bounds.width,
+                                             y: (whole.isFlipped ? input.y : 1 - input.y) * whole.bounds.height), to: nil)
+        guard view.bounds.contains(view.convert(location, from: nil)) else { return }
         for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
             guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

@@ -40,8 +40,14 @@ final class TerminalPipe: @unchecked Sendable {
     /// Told when the person types or pastes, while something is being written at the prompt for them.
     private var typingWatch: (@Sendable () -> Void)?
     private var typed = false
+    private var typingFollow: (@Sendable () -> Void)?
+    private var outputFollow: (@Sendable () -> Void)?
+    private var outputTold = false, outputAt = DispatchTime.now()
     private var latestViewport: PtyGeometry?
-    /// Another Mac's terminal (`TerminalSession.remote`): its size is that Mac's, so this pipe never
+    /// The grid the terminal has, whoever sized it.
+    private var shared: PtyGrid?
+    var sharedGrid: PtyGrid? { lock.withLock { shared } }
+    /// Another Mac's terminal (`TerminalSession.remote`): its app sizes it, so this pipe never
     /// asks to change it, and the view shows the terminal at the size it is given. Its colours are
     /// this Mac's theme: the ones that Mac's app gave it are not applied here, as its font is not.
     /// A program there asking for the colours (OSC 10/11, the colour-scheme report) is still
@@ -163,6 +169,8 @@ final class TerminalPipe: @unchecked Sendable {
             peakQueuedBytes = max(peakQueuedBytes, queuedBytes)
             guard queuedBytes <= 8 * 1024 * 1024 else { overflowLocked(String(localized: "Terminal output exceeded its buffer limit.")); return }
             if queuedBytes > 1024 * 1024 && !paused && !guest { flowLocked(true) }
+            outputAt = .now()
+            if let outputFollow, !outputTold { outputTold = true; outputFollow() }
         }
         if attaching {
             buffered.append(event)
@@ -187,6 +195,7 @@ final class TerminalPipe: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !failed else { return }
+        shared = PtyGrid(cols: header.cols, rows: header.rows)
         lastSequence = header.seq
         lastStateSequence = header.stateSeq
         // Import does not replay historical side effects. Live protocol replies
@@ -225,6 +234,7 @@ final class TerminalPipe: @unchecked Sendable {
                     failLocked(String(localized: "The terminal daemon returned an invalid ordered resize.")); return
                 }
                 lastStateSequence = next
+                shared = PtyGrid(cols: cols, rows: rows)
                 let stream = self.stream, pixels = latestViewport
                 outputQueue.async { [self] in
                     stream?.resize(cols, rows, width: pixels?.cellWidthPixels ?? 8, height: pixels?.cellHeightPixels ?? 17)
@@ -290,6 +300,19 @@ final class TerminalPipe: @unchecked Sendable {
         error(message)
     }
 
+    /// Told once as output comes, and again only for what comes after it was at rest (`outputRested`).
+    func followOutput(_ told: @escaping @Sendable () -> Void) { lock.withLock { outputFollow = told } }
+    func outputRested() -> Bool {
+        lock.withLock {
+            guard DispatchTime.now().uptimeNanoseconds - outputAt.uptimeNanoseconds > 400_000_000 else { return false }
+            outputTold = false
+            return true
+        }
+    }
+
+    /// Told of each key the person presses, for as long as the terminal is there.
+    func followTyping(_ told: @escaping @Sendable () -> Void) { lock.withLock { typingFollow = told } }
+
     /// Watches for the person's own keys from now on; nil stops.
     func watchTyping(_ told: (@Sendable () -> Void)?) {
         lock.withLock { typingWatch = told; typed = false }
@@ -331,10 +354,12 @@ final class TerminalPipe: @unchecked Sendable {
         let input = input
         inputEnqueues += 1
         var told: (@Sendable () -> Void)?
-        if let typingWatch, !typed, !Self.isReport(data) { typed = true; told = typingWatch }
+        let key = !Self.isReport(data), follow = key ? typingFollow : nil
+        if let typingWatch, !typed, key { typed = true; told = typingWatch }
         lock.unlock()
         told?()
         input?.enqueue(data)
+        follow?()
         lock.lock(); inputEnqueues -= 1; lock.unlock()
     }
 

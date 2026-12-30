@@ -1,43 +1,5 @@
 import AppKit
 
-/// What a new tab shows in place of a web view: a grid of cards in the middle of the pane, two
-/// across, for what the tab can become, each with a line on what it is for. A tool picked opens in
-/// this tab's place; Web Page makes the tab a web page.
-final class BrowserStartPage: ScrolledPage {
-    private let choices: () -> [CompactTabNewItem]
-    private var cards: [StartPageCard] = []
-
-    static let cardWidth: CGFloat = 176, spacing: CGFloat = 10
-
-    init(choices: @escaping () -> [CompactTabNewItem]) {
-        self.choices = choices
-        super.init()
-        page.setAccessibilityElement(true)
-        page.setAccessibilityRole(.group)
-        page.setAccessibilityLabel(String(localized: "New Tab"))
-    }
-
-    override func place(in size: NSSize) -> CGFloat {
-        let choices = choices()
-        if choices.map(\.id) != cards.map(\.choice.id) {
-            cards.forEach { $0.removeFromSuperview() }
-            cards = choices.map(StartPageCard.init)
-            cards.forEach(page.addSubview)
-        } else {
-            zip(cards, choices).forEach { $0.choice = $1 }
-        }
-        let width = min(Self.cardWidth, max(0, (size.width - 32 - Self.spacing) / 2)), height = StartPageCard.height
-        let rows = CGFloat((cards.count + 1) / 2)
-        let tall = rows * height + max(0, rows - 1) * Self.spacing + 32
-        let left = (size.width - 2 * width - Self.spacing) / 2, top = max(0, (size.height - tall) / 2) + 16
-        for (index, card) in cards.enumerated() {
-            card.frame = NSRect(x: left + CGFloat(index % 2) * (width + Self.spacing), y: top + CGFloat(index / 2) * (height + Self.spacing),
-                                width: width, height: height)
-        }
-        return tall
-    }
-}
-
 /// A page on the pane's surface that scrolls once it is taller than the pane. AppKit watches what `place` reads from
 /// the models, since it runs in `layout()`.
 class ScrolledPage: PaintedView {
@@ -84,64 +46,13 @@ private extension NSTextField {
     }
 }
 
-/// One thing a new tab can become: its icon over its name and what it is for, filled under the pointer.
-private final class StartPageCard: HoverTile {
-    var choice: CompactTabNewItem { didSet { show() } }
-    private let icon = NSImageView()
-    private let name = label(.systemFont(ofSize: 13, weight: .medium), .labelColor)
-    private let detail = label(.systemFont(ofSize: 11), Theme.palette.textTertiary.nsColor, lines: 2)
-
-    /// Room for a description on two lines, which a narrow pane or a longer language needs.
-    static let height: CGFloat = 108
-
-    init(choice: CompactTabNewItem) {
-        self.choice = choice
-        super.init(radius: 12, border: Theme.palette.border.nsColor)
-        icon.symbolConfiguration = .init(pointSize: 17, weight: .regular)
-        icon.imageAlignment = .alignLeft
-        for part in [icon, name, detail] as [NSView] {
-            part.setAccessibilityElement(false)
-            addSubview(part)
-        }
-        show()
-        hover(false)
-    }
-
-    private func show() {
-        icon.image = NSImage(systemSymbolName: choice.symbol, accessibilityDescription: nil)
-        name.stringValue = choice.title
-        detail.stringValue = choice.detail
-        describe([choice.title, choice.detail].filter { !$0.isEmpty }.joined(separator: ", "), identifier: "start-tool-\(choice.id)")
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        let width = max(0, bounds.width - 28)
-        icon.frame = NSRect(x: 14, y: 14, width: width, height: 22)
-        let detailHeight = detail.height(for: width)
-        detail.frame = NSRect(x: 14, y: bounds.height - 14 - detailHeight, width: width, height: detailHeight)
-        name.frame = NSRect(x: 14, y: detail.frame.minY - 2 - name.lineHeight, width: width, height: name.lineHeight)
-    }
-
-    override func hover(_ on: Bool) {
-        super.hover(on)
-        icon.contentTintColor = on ? .labelColor : Theme.palette.textSecondary.nsColor
-    }
-    override func press() { choice.action() }
-}
-
-/// Something a blank tab can open in its place.
+/// A tool the pane can open, for voice control to name.
 struct StartPageTool: Identifiable {
     let id: String
-    let title: String
-    /// A few words on what it is for.
-    let detail: String
-    let symbol: String
     let perform: () -> Void
 }
 
-/// What a tab made a web page shows until it loads one: the favorites as icon tiles, then this
+/// What a new web page shows until it loads one: the favorites as icon tiles, then this
 /// session's own pages, newest first. Another session's browsing is never shown here, and the
 /// worktree's files are not: a web tab is for the web. Clicking a tile loads it in this tab.
 final class BrowserWebStart: ScrolledPage {

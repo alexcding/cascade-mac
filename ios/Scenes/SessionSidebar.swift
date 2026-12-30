@@ -80,17 +80,6 @@ struct StatusDot: View {
     }
 }
 
-/// Over the chat behind the list: its colours fainter, and grey to the middle from the list's edge.
-struct SidebarVeil: View {
-    var body: some View {
-        ZStack {
-            Color(uiColor: .systemBackground).opacity(0.4)
-            LinearGradient(stops: [(0, 0.104), (0.12, 0.088), (0.32, 0.046), (0.55, 0.004), (0.62, 0)].map { .init(color: .primary.opacity($0.1), location: $0.0) },
-                           startPoint: .leading, endPoint: .trailing)
-        }.ignoresSafeArea().accessibilityHidden(true)
-    }
-}
-
 /// Where the sidebar's text begins, and what a pressed or chosen row's plate reaches past it.
 private enum SidebarMetrics {
     static let edge: CGFloat = 28, plate: CGFloat = 12, row: CGFloat = 50
@@ -108,7 +97,8 @@ private struct SidebarRow: ButtonStyle {
     }
 }
 
-/// The tasks and chats of every Mac, over the chat, as ChatGPT's sidebar lists its own.
+/// The tasks and chats of every Mac: a column on an iPad, the first screen on an iPhone. It paints nothing behind its rows,
+/// as the column's own material shows there.
 struct SessionSidebar: View {
     static let swipeEdge: CGFloat = 44
     let directory: SessionDirectory
@@ -116,13 +106,13 @@ struct SessionSidebar: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if directory.connected.allSatisfy({ $0.model.error != nil }) { nobody.padding(.top, 20) }
                 ForEach(directory.connected) { host in
                     // Scope lazy row identity to the Mac, even for identical task and chat IDs.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         HostSection(directory: directory, host: host)
                     }.padding(.top, 20)
                 }
-                if directory.connected.isEmpty { nobody.padding(.top, 20) }
             }
         }
         .scrollIndicators(.hidden)
@@ -131,13 +121,18 @@ struct SessionSidebar: View {
         .refreshable { await directory.refreshAll() }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(.rect)
-        .onTapGesture { directory.dismissOverlay() }
+        .onTapGesture { leave() }
         .safeAreaBar(edge: .top, spacing: 0) { Color.clear.frame(height: 1) }
-        // `SidebarBar` is over it there, and does not move with it.
-        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: SidebarBar.height) }
+        .safeAreaBar(edge: .bottom, spacing: 0) { SidebarBar(directory: directory) }
         .buttonStyle(.plain)
-        .accessibilityAction(.escape) { directory.sidebar = false }
+        .accessibilityAction(.escape) { leave() }
+        // The bar stays on an iPhone too: one hidden for the list is not back over the chat after a swipe let go of.
+        .navigationTitle("Tasks")
+        .navigationBarTitleDisplayMode(.inline)
     }
+
+    /// Uncovers the chat it is over. Where it is a screen of its own there is none under it.
+    private func leave() { if !directory.stacked { directory.dismissOverlay() } }
 
     /// No Mac is connected.
     private var nobody: some View {
@@ -158,7 +153,6 @@ struct SessionSidebar: View {
 
 /// New, search and Settings at the sidebar's foot.
 struct SidebarBar: View {
-    static let height: CGFloat = 60
     @Bindable var directory: SessionDirectory
     @State private var searching = false
     @FocusState private var typing: Bool
@@ -189,7 +183,6 @@ struct SidebarBar: View {
         .padding(.horizontal, searching ? 16 : 36).padding(.top, 8).padding(.bottom, typing ? 10 : 3)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: searching)
         .buttonStyle(.plain)
-        .accessibilityAction(.escape) { directory.sidebar = false }
         .onAppear { searching = !directory.search.isEmpty }
     }
 

@@ -117,6 +117,13 @@ public actor APIClient {
         try await send(Routes.AGENT_PERMISSION, method: "POST", body: Payload(id: id, decision: decision))
     }
 
+    /// Offers what an agent asks in its terminal alone. How it ends comes as `agent-permission-done`.
+    func offerPermission(id: String, runID: String, cli: String, prompt: ScreenPrompt) async throws {
+        struct Payload: Encodable, Sendable { let id, runId, cli, tool, detail, reason: String }
+        try await send(Routes.AGENT_PERMISSION_SCREEN, method: "POST",
+                       body: Payload(id: id, runId: runID, cli: cli, tool: prompt.tool, detail: prompt.detail, reason: prompt.reason))
+    }
+
     /// Answers a prompt with one of the choices it offered (`AgentPrompt`).
     func answerPermission(id: String, reply: AgentPromptReply) async throws {
         struct Payload: Encodable, Sendable { let id: String; let reply: AgentPromptReply }

@@ -44,8 +44,15 @@ pub(crate) const OFFER: Duration = Duration::from_secs(90);
 /// gone much sooner by itself (`ios/Transport`, `tunnel::watch`).
 const IDLE: Duration = Duration::from_secs(300);
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
-/// Streams a client may hold at once, each what a TLS connection is on the listener.
-const STREAMS: u32 = 16;
+/// Streams a client may hold at once, each what a TLS connection is on the listener: another Mac has one for each
+/// terminal it shows.
+const STREAMS: u32 = 64;
+/// What the Mac holds unread of a connection's streams together before a token was shown on it, and how many it may have: the
+/// port is open to anyone. More than a device opens before it asks anything (`pool::warm`), or it would wait on itself.
+const UNPROVEN: u32 = 64 * 1024;
+const UNPROVEN_STREAMS: u32 = 16;
+/// Sent before the first answer: a list goes in one trip.
+const FIRST: u64 = 32 * 1200;
 
 /// What a paired device asks its Mac to meet it with. `proof` shows it holds a token the Mac gave
 /// it, without carrying the token: another writer to the same iCloud zone cannot make one.
@@ -120,6 +127,19 @@ pub(crate) fn bind() -> Result<UdpSocket> {
         Ok::<_, std::io::Error>(socket)
     })
     .context("open a UDP socket")?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+/// A UDP socket at `address`, for both IP versions where that is every IPv6 one.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub(crate) fn bind_at(address: SocketAddr) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, Some(Protocol::UDP))?;
+    if address.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    socket.bind(&address.into())?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
 }
@@ -442,7 +462,7 @@ async fn search(fingerprint: &str, mac: Vec<SocketAddr>) -> Option<quinn::Connec
         tokio::select! {
             Some(open) = doors.join_next() => {
                 let Ok(Some((socket, address))) = open else { continue };
-                let Ok(endpoint) = client(socket, fingerprint) else { continue };
+                let Ok(endpoint) = client(socket, fingerprint, IDLE, KEEP_ALIVE) else { continue };
                 if let Ok(attempt) = endpoint.connect(address, "cascade") {
                     attempts.push(confirmed(attempt));
                 }
@@ -457,31 +477,44 @@ async fn search(fingerprint: &str, mac: Vec<SocketAddr>) -> Option<quinn::Connec
     }
 }
 
-fn transport() -> Arc<quinn::TransportConfig> {
+fn transport(idle: Duration, word: Duration) -> quinn::TransportConfig {
     let mut config = quinn::TransportConfig::default();
+    let mut pace = quinn::congestion::CubicConfig::default();
+    pace.initial_window(FIRST);
     config
-        .max_idle_timeout(Some(IDLE.try_into().expect("a short idle timeout")))
-        .keep_alive_interval(Some(KEEP_ALIVE))
+        .congestion_controller_factory(Arc::new(pace))
+        .max_idle_timeout(Some(idle.try_into().expect("a short idle timeout")))
+        .keep_alive_interval(Some(word))
         // The first packets often find the other router still shut: try again soon.
         .initial_rtt(Duration::from_millis(100))
         .max_concurrent_bidi_streams(STREAMS.into())
         .max_concurrent_uni_streams(0u32.into());
-    Arc::new(config)
+    config
+}
+
+/// A token was shown on `connection`: it has its streams from now on, each with a window of its own.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub(crate) fn proven(connection: &quinn::Connection) {
+    connection.set_receive_window(quinn::VarInt::MAX);
+    connection.set_max_concurrent_bi_streams(STREAMS.into());
 }
 
 /// The Mac's end: accepts on `socket` as the listener's certificate.
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub(crate) fn serve(socket: UdpSocket, tls: rustls::ServerConfig) -> Result<quinn::Endpoint> {
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport());
+    let mut limits = transport(IDLE, KEEP_ALIVE);
+    limits.receive_window(UNPROVEN.into()).max_concurrent_bidi_streams(UNPROVEN_STREAMS.into());
+    config.transport_config(Arc::new(limits));
     Ok(quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(config), socket, Arc::new(quinn::TokioRuntime))?)
 }
 
-fn client(socket: UdpSocket, fingerprint: &str) -> Result<quinn::Endpoint> {
+/// This end of connections that are closed once nothing was heard on them for `idle`, and are never quiet for longer than `word`.
+pub(crate) fn client(socket: UdpSocket, fingerprint: &str, idle: Duration, word: Duration) -> Result<quinn::Endpoint> {
     let mut endpoint = quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, Arc::new(quinn::TokioRuntime))?;
     let tls = quinn::crypto::rustls::QuicClientConfig::try_from(identity::pinned_client_config(fingerprint)?)?;
     let mut config = quinn::ClientConfig::new(Arc::new(tls));
-    config.transport_config(transport());
+    config.transport_config(Arc::new(transport(idle, word)));
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }
@@ -490,7 +523,7 @@ fn client(socket: UdpSocket, fingerprint: &str) -> Result<quinn::Endpoint> {
 /// with `fingerprint`. With `port_varies` (this network's), it searches for a port as well.
 #[cfg_attr(feature = "host", allow(dead_code))]
 pub(crate) async fn dial(socket: UdpSocket, fingerprint: &str, candidates: &[SocketAddr], port_varies: bool) -> Result<quinn::Connection> {
-    let endpoint = client(socket, fingerprint)?;
+    let endpoint = client(socket, fingerprint, IDLE, KEEP_ALIVE)?;
     let mut attempts: FuturesUnordered<_> =
         candidates.iter().filter_map(|candidate| endpoint.connect(*candidate, "cascade").ok()).map(confirmed).collect();
     let straight = async {
@@ -615,9 +648,9 @@ mod tests {
                 }
             }
         });
-        let phone = client(bind().unwrap(), &host.fingerprint()).unwrap();
+        let phone = client(bind().unwrap(), &host.fingerprint(), IDLE, KEEP_ALIVE).unwrap();
         assert!(phone.connect(shut, "cascade").unwrap().await.is_ok(), "this end takes it for made");
-        let phone = client(bind().unwrap(), &host.fingerprint()).unwrap();
+        let phone = client(bind().unwrap(), &host.fingerprint(), IDLE, KEEP_ALIVE).unwrap();
         assert!(confirmed(phone.connect(shut, "cascade").unwrap()).await.is_none());
         assert!(confirmed(phone.connect(mac, "cascade").unwrap()).await.is_some());
     }

@@ -5,6 +5,7 @@ The [iOS client](../../ios/README.md) now pairs with the Mac Remote listener ove
 | Document | Scope |
 |---|---|
 | [08-anywhere.md](08-anywhere.md) | Reaching a paired Mac from another network: iCloud introduction, direct connection, invitations, notifications, signing |
+| [09-realtime.md](09-realtime.md) | QUIC beside TCP, the live draft, a message typed once, dictation over a lost network |
 | [07-browser.md](07-browser.md) | Task tabs, shared viewport sizing and HEVC streaming on Mac and iOS |
 | [06-ios.md](06-ios.md) | iOS implementation, CloudKit invitations and WebRTC plan |
 | [05-mac-to-mac.md](05-mac-to-mac.md) | Mac host, code pairing, TLS listener and terminal relay |

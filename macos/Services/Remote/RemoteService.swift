@@ -111,6 +111,21 @@ protocol RemoteServing: Sendable {
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue
+    /// The same as this Mac's screen has it, kept with that Mac's and in a file here (`GET /api/session-chat`): `sessionTranscriptThread` is
+    /// for a Mac whose Cascade is older, which answers `BackendError.operation("Not found")`.
+    func sessionChat(peer id: String, session: String, since: String?, older: Bool, wait: Int) async throws -> JSONValue
+    /// What is in one of its steps, for which the thread has a short row, `{status, data}`.
+    func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue
+    /// What a session's agent there asks, held up to `wait` seconds until it is not `since`.
+    func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked
+    /// The person's answer to it, or to what a chat there asks.
+    func answer(peer id: String, _ answer: RemoteReply) async throws
+    /// The draft in the session's message box there, read or edited, and what it is then.
+    func sessionInput(peer id: String, _ request: InputRequest) async throws -> String
+    /// A message for the session's agent there, which that Mac types, once for its `id`.
+    func sendChat(peer id: String, _ chat: DictationService.ChatSend) async throws
+    /// `{commands}` for the session's agent there, or with `files` the files there that match, `{entries}`.
+    func completions(peer id: String, session: String, files: String?) async throws -> JSONValue
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
     /// at once (a rename), or handed to its app, whose answer comes as `session-command-done`.
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted
@@ -118,9 +133,13 @@ protocol RemoteServing: Sendable {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws
     /// Tells the backend this Mac's sessions' agent states, for paired Macs' sidebars.
     func setSessionStatus(_ report: RemoteSessionReport) async throws
+    /// What is in a session's message box here, for every screen that shows it; nil once it has none.
+    func setSessionDraft(_ draft: SharedDraft?, task: String) async throws
     /// Opens a connection to the paired Mac's session terminals and answers the local socket the
     /// app's terminal client connects to, once, as to its own daemon (`TerminalSession.remote`).
     func openTerminal(peer id: String) async throws -> String
+    /// The simulator a session there has open, as it moves, and touched from here.
+    @MainActor func simulator(peer id: String, session: String) -> RemoteLine
     /// Tells the backend where this app's terminal daemon listens, for paired Macs' terminals.
     func setTerminalDaemon(socket: String) async throws
     /// The paired Mac's chat engine, through this Mac's backend; the other Mac answers only reads.
@@ -204,9 +223,39 @@ struct APIRemoteService: RemoteServing {
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue {
-        var query = ["task": session, "format": "thread", "threadId": threadID].merging(part.query) { $1 }
+        var query = ["task": session, "format": "thread", "threadId": threadID, "brief": "true"].merging(part.query) { $1 }
         if let since { query["since"] = since }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
+    }
+    func sessionChat(peer id: String, session: String, since: String?, older: Bool, wait: Int) async throws -> JSONValue {
+        var query = ["task": session, "older": older ? "true" : "false", "wait": String(wait)]
+        query["since"] = since
+        return try await api.get(APIClient.query(Routes.remotePeerSessionChat(id), query), timeout: 20)
+    }
+    func sessionStep(peer id: String, session: String, step: String) async throws -> JSONValue {
+        try await api.get(APIClient.query(Routes.remotePeerSessionStep(id), ["task": session, "step": step]), timeout: 20)
+    }
+    func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked {
+        var query = ["task": session]
+        if let since { query["since"] = since; query["wait"] = String(wait) }
+        return try await api.get(APIClient.query(Routes.remotePeerSessionAsks(id), query), timeout: 20)
+    }
+    func answer(peer id: String, _ answer: RemoteReply) async throws {
+        let _: Bool = try await api.request(Routes.remotePeerSessionAnswer(id), method: "POST", body: answer, timeout: 20)
+    }
+    func sessionInput(peer id: String, _ request: InputRequest) async throws -> String {
+        struct Draft: Decodable, Sendable { let text: String }
+        let draft: Draft = try await api.request(Routes.remotePeerSessionInput(id), method: "POST", body: request, timeout: 20)
+        return draft.text
+    }
+    func sendChat(peer id: String, _ chat: DictationService.ChatSend) async throws {
+        // Asked again for half a minute by the backend while that Mac does not answer.
+        let _: Bool = try await api.request(Routes.remotePeerSessionSend(id), method: "POST", body: chat, timeout: 60)
+    }
+    func completions(peer id: String, session: String, files: String?) async throws -> JSONValue {
+        var query = ["task": session]
+        if let files { query["files"] = files }
+        return try await api.get(APIClient.query(Routes.remotePeerSessionCompletions(id), query), timeout: 20)
     }
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted {
         try await api.request(Routes.remotePeerSessionCommand(id), method: "POST", body: command, timeout: 20)
@@ -215,6 +264,18 @@ struct APIRemoteService: RemoteServing {
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let error: String?; let data: JSONValue? }
         let _: OK = try await api.request(Routes.REMOTE_COMMAND_RESULT, method: "POST", body: Body(key: key, ok: ok, error: error, data: data))
     }
+    func setSessionDraft(_ draft: SharedDraft?, task: String) async throws {
+        struct Written: Encodable, Sendable {
+            let task: String, draft: SharedDraft?
+            enum CodingKeys: CodingKey { case task, draft }
+            func encode(to encoder: any Encoder) throws {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(task, forKey: .task)
+                try fields.encode(draft, forKey: .draft)
+            }
+        }
+        let _: OK = try await api.request(Routes.REMOTE_SESSION_DRAFT, method: "POST", body: Written(task: task, draft: draft))
+    }
     func setSessionStatus(_ report: RemoteSessionReport) async throws {
         let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: report)
     }
@@ -222,6 +283,11 @@ struct APIRemoteService: RemoteServing {
         struct Opened: Decodable, Sendable { let socket: String }
         let opened: Opened = try await api.request(Routes.remotePeerTerminal(id), method: "POST", body: Empty(), timeout: 30)
         return opened.socket
+    }
+    @MainActor func simulator(peer id: String, session: String) -> RemoteLine {
+        RemoteLine(opening: { [api] in
+            try await api.request(Routes.remotePeerLive(id), method: "POST", body: ["task": session], timeout: 30)
+        })
     }
     func setTerminalDaemon(socket: String) async throws {
         let _: OK = try await api.request(Routes.REMOTE_TERMINAL_DAEMON, method: "POST", body: ["socket": socket])
@@ -297,10 +363,13 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var hasTabs: Bool?
     /// Those tabs, in the panel's order; empty when they have no name yet.
     var tabs: [RemoteBrowserFrame.Tab]?
+    /// What a paired Mac may open there as a tab (`AppViewModel.tabKinds`): `page`, or a tool's name. Absent from an
+    /// older Mac, whose tabs are only looked at.
+    var opens: [String]?
     var workingSince: Date? { since.map { Date(timeIntervalSince1970: $0) } }
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs, opens }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

@@ -86,10 +86,9 @@ private final class SessionHTTPFixture: URLProtocol, @unchecked Sendable {
     model.text = "https://jira.test/browse/RECORD-12"
     #expect(await model.resolve())
     #expect(model.hint?.text == "Opens RECORD-12 Native sidebar in existing on RECORD-12-existing")
+    // Any words will do for a branch: the Mac that makes it makes a name of them.
     model.text = "bad..name"
-    #expect(model.resolved == nil && model.hint == nil)
-    await model.submit()
-    #expect(model.hint?.isError == true && created == 0)
+    #expect(model.resolved == nil && model.hint == nil && model.canStart && created == 0)
     #expect(ProjectSessionStart.branchNameError("feature/ok-1") == nil)
     #expect(ProjectSessionStart.branchNameError("feature/.hidden") != nil)
     #expect(ProjectSessionStart.branchNameError("has space") != nil)

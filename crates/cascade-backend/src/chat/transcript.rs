@@ -54,11 +54,58 @@ pub(crate) async fn transcript_thread_in(app: &AppState, query: TranscriptQuery,
     let Some((agent, found)) = found else {
         return json!({"revision": "", "snapshot": null});
     };
+    if let Some(step) = &query.step {
+        return super::steps::step(page_of_transcript(agent, &query, found), step).unwrap_or_default();
+    }
+    if query.before.is_some() {
+        return brief(&query, page_of_transcript(agent, &query, found));
+    }
     if found.get("turns").is_none() {
         let revision = found["revision"].as_str().unwrap_or_default();
         return json!({ "revision": format!("{revision}:{changed}") });
     }
-    thread_of_transcript(app, agent, &query, found).await
+    brief(&query, thread_of_transcript(app, agent, &query, found).await)
+}
+
+/// With a short row for each call, for a reader that asked for no more.
+fn brief(query: &TranscriptQuery, mut answer: Value) -> Value {
+    if let Some(Value::Array(activities)) = answer.pointer_mut("/snapshot/thread/activities").filter(|_| query.brief) {
+        *activities = super::steps::rows(std::mem::take(activities));
+    }
+    answer
+}
+
+/// `{before, earlier, snapshot:{thread}}` for a page of history: what the agent asks and whether it works are not of it.
+/// `{gone}` when the conversation it was asked of is another by now.
+fn page_of_transcript(agent: Agent, query: &TranscriptQuery, found: Value) -> Value {
+    if found["gone"] == true {
+        return found;
+    }
+    let (thread_id, project_id) = names(agent, query);
+    let source = Source {
+        agent,
+        thread_id: &thread_id,
+        project_id: &project_id,
+        worktree: query.worktree(),
+        turns: found["turns"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        ask: found["ask"].as_str(),
+        at_prompt: &Value::Null,
+        waiting: &[],
+        written: DateTime::UNIX_EPOCH,
+    };
+    let thread = build(&source).inspect_err(|error| tracing::warn!(%error, "chat: a page did not make a thread")).ok();
+    json!({ "before": found["before"], "earlier": found["earlier"], "snapshot": { "thread": thread } })
+}
+
+/// The thread and project a conversation is told under: the reader's, or its own.
+fn names(agent: Agent, query: &TranscriptQuery) -> (String, String) {
+    let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
+        let run_id = query.run_id.as_deref().filter(|run| !run.is_empty());
+        let mut hasher = DefaultHasher::new();
+        (agent.profile().id, query.worktree(), run_id).hash(&mut hasher);
+        format!("transcript-{:016x}", hasher.finish())
+    });
+    (thread_id, query.project_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| STANDALONE_PROJECT_ID.to_owned()))
 }
 
 /// `{revision, snapshot:{snapshotSequence, thread}}` for `found`, what `agents::transcript` read
@@ -73,8 +120,8 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         None => (Vec::new(), DateTime::UNIX_EPOCH),
     };
     let turns = found["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let part = query.part(turns, found["partial"] != true);
     // A part starts where it does in the end of the conversation as in all of it: there is nothing to read again for.
+    let part = found.get("part");
     let partial = found["partial"] == true && part.is_none();
     let revision = found["revision"].as_str().unwrap_or_default();
     let revision = if partial { revision } else { revision.strip_prefix("end-").unwrap_or(revision) };
@@ -84,18 +131,14 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         .unwrap_or(0);
     // The whole of it, read next, is the newer of the two.
     let sequence = (written.max(changed.timestamp_millis()) - i64::from(partial)).max(0);
-    let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
-        let mut hasher = DefaultHasher::new();
-        (agent.profile().id, query.worktree(), run_id).hash(&mut hasher);
-        format!("transcript-{:016x}", hasher.finish())
-    });
-    let project_id = query.project_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| STANDALONE_PROJECT_ID.to_owned());
+    let (thread_id, project_id) = names(agent, query);
     let source = Source {
         agent,
         thread_id: &thread_id,
         project_id: &project_id,
         worktree: query.worktree(),
-        turns: &turns[part.as_ref().map_or(0, |part| part.start)..],
+        turns,
+        ask: None,
         at_prompt: &found["atPrompt"],
         waiting: &waiting,
         written: DateTime::from_timestamp_millis(written).unwrap_or(DateTime::UNIX_EPOCH),
@@ -110,8 +153,9 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
     json!({
         "revision": format!("{revision}:{}", changed.timestamp_millis()),
         "partial": partial,
-        "from": part.as_ref().map(|part| &part.from),
-        "earlier": part.as_ref().map_or(partial, |part| part.earlier),
+        "from": part.map(|part| &part["from"]),
+        "earlier": part.map_or(partial, |part| part["earlier"] == true),
+        "agent": { "atPrompt": found["atPrompt"], "asking": found["asking"] == true, "profile": found["agent"] },
         "snapshot": { "snapshotSequence": sequence, "thread": thread },
     })
 }
@@ -122,6 +166,8 @@ pub(super) struct Source<'a> {
     pub project_id: &'a str,
     pub worktree: &'a str,
     pub turns: &'a [Value],
+    /// The person's message the first of them answers, when they start in the middle of a turn.
+    pub ask: Option<&'a str>,
     pub at_prompt: &'a Value,
     pub waiting: &'a [Waiting],
     /// When the transcript was last written: the time of anything it gives none for.
@@ -224,7 +270,7 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
         event
     };
 
-    let mut turn_id: Option<String> = None;
+    let mut turn_id: Option<String> = source.ask.map(|ask| format!("turn:{ask}"));
     let mut latest: Option<Map<String, Value>> = None;
     let mut latest_user_at = Value::Null;
     let mut model = String::new();
@@ -262,11 +308,12 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
             model = name.to_owned();
         }
         for (index, block) in blocks.iter().enumerate() {
+            let key = block["key"].as_str().map_or_else(|| format!("{id}:{index}"), str::to_owned);
             let line_time = if block["at"].is_null() { &turn["timestamp"] } else { &block["at"] };
             match block["type"].as_str() {
                 Some("text") => {
                     let at = clock.next(line_time);
-                    let message_id = format!("assistant:{id}:{index}");
+                    let message_id = format!("assistant:{key}");
                     messages.push(json!({
                         "id": message_id, "role": "assistant", "text": block["text"], "turnId": current,
                         "streaming": false, "createdAt": at, "updatedAt": at,
@@ -277,12 +324,12 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
                 }
                 Some("thinking") => {
                     let at = clock.next(line_time);
-                    let item = format!("reasoning:{id}:{index}");
+                    let item = format!("reasoning:{key}");
                     let payload = json!({ "itemType": "reasoning", "status": "completed", "title": "Thinking", "detail": block["text"] });
                     project(runtime_event(format!("{item}:completed"), "item.completed", &current, &at, Some(&item), payload), &mut activities)?;
                 }
                 Some("tool") => {
-                    let call = block["id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{id}:{index}"));
+                    let call = block["id"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
                     let name = block["name"].as_str().unwrap_or("Tool");
                     let (item_type, item_title) = item_type(block["kind"].as_str().unwrap_or("other"));
                     let input = if block["input"].is_object() { block["input"].clone() } else { json!({}) };

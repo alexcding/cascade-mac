@@ -29,7 +29,7 @@ import AppKit
     }
 }
 
-/// What stands in the message box's place: its own glass, and its parts one under another.
+/// What stands in the message box's place: its own sheet, and its parts one under another.
 class BoxPanel: NSView {
     let parts = NSStackView()
     /// Off while an answer is on its way.
@@ -37,8 +37,7 @@ class BoxPanel: NSView {
 
     init(top: CGFloat, identifier: String) {
         super.init(frame: .zero)
-        let glass = ComposerGlass()
-        glass.fill(self)
+        RaisedSheet(radius: ComposerMetrics.radius).fill(self)
         parts.orientation = .vertical
         parts.alignment = .leading
         parts.spacing = 10
@@ -96,8 +95,8 @@ class BoxPanel: NSView {
     }
 }
 
-/// What the agent asks before it goes on, on the message box's own glass and in its place: a tool to allow or not, or its
-/// questions, one at a time. What is too long to show whole, and a plan, are approved in the terminal, which shows it all.
+/// What the agent asks before it goes on, on the message box's own sheet and in its place: a tool to allow or not, or its
+/// questions, one at a time. What is too long to show whole is approved in the terminal, which shows it all.
 final class AgentPromptPanel: BoxPanel {
     let prompt: AgentPermissionPrompt
     private let session: any ChatAsking
@@ -156,7 +155,7 @@ final class AgentPromptPanel: BoxPanel {
 
     /// The page's "Always allow" too is offered only where it lasts for this session alone.
     private var lasts: Bool { prompt.prompt.kind == "approval" && prompt.prompt.choices.contains { $0.allows && $0.sessionOnly == true } }
-    private var whole: Bool { !prompt.truncated && prompt.prompt.kind != "plan" }
+    private var whole: Bool { !prompt.truncated }
 
     private func approval() {
         let title = prompt.prompt.kind == "plan" ? String(localized: "\(session.agentName) has a plan to approve") : String(localized: "\(session.agentName) wants to use \(prompt.tool)")

@@ -11,6 +11,8 @@ extension AppViewModel {
         remoteTerminals = [:]
         reportingStates?.cancel(); reportingStates = nil
         reportedStates = nil
+        tellingDraft?.cancel(); tellingDraft = nil
+        toldDrafts = [:]
         remotePeers.onRead = { [weak self] in self?.remoteRead() }
         remotePeers.connect(service)
         settings?.remote.onStatus = { [weak self] in self?.advertiseHost($0) }
@@ -25,6 +27,7 @@ extension AppViewModel {
             // Before anything else: a paired Mac may open a session's terminal as soon as it can.
             if let daemon { try? await service.setTerminalDaemon(socket: daemon) }
             self?.reportSessionStates()
+            self?.reportDrafts()
             guard let status = try? await service.status(), let self, remotePeers.service != nil else { return }
             advertiseHost(status)
         }
@@ -137,13 +140,43 @@ extension AppViewModel {
         }
     }
 
+    /// Tells the backend what is in each session's message box as it changes, whoever writes it, one after another. The draft is
+    /// this app's (`SessionInput`), and the backend tells it to every screen with the rest of the session.
+    private func reportDrafts() {
+        draftReports = Observing(reading: { [weak self] in self?.drafts ?? [:] }, then: { [weak self] _ in self?.tellDraft() })
+    }
+
+    private var drafts: [String: SharedDraft] {
+        Dictionary(uniqueKeysWithValues: sessions.compactMap { session in
+            guard let terminal = terminals["task:\(session.id)"], terminal.termID != nil else { return nil }
+            return (session.id, terminal.chatInput.shared)
+        })
+    }
+
+    private func tellDraft() {
+        guard tellingDraft == nil, let service = remotePeers.service else { return }
+        let now = drafts
+        guard let id = now.keys.first(where: { now[$0] != toldDrafts[$0] }) ?? toldDrafts.keys.first(where: { now[$0] == nil }) else { return }
+        tellingDraft = Task { [weak self] in
+            let told = (try? await service.setSessionDraft(now[id], task: id)) != nil
+            // Not told, it is told again: a draft that was sent would stay on the other screens.
+            if !told { try? await Task.sleep(for: .seconds(2)) }
+            guard let self, !Task.isCancelled else { return }
+            tellingDraft = nil
+            if told { toldDrafts[id] = now[id] }
+            tellDraft()
+        }
+    }
+
     /// The states with what each agent asks or last said, for the row's second line there, and when.
     private func toldStates() -> [String: RemoteSessionStatus] {
         var states = sidebarStates
+        let kinds = Dictionary(sessions.map { ($0.id, tabKinds(for: $0)) }, uniquingKeysWith: { first, _ in first })
         for id in states.keys {
             states[id]?.promptCheck = true
             states[id]?.hasTabs = sharedTabs[id] != nil
             states[id]?.tabs = sharedTabs[id]
+            states[id]?.opens = kinds[id]
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
@@ -195,7 +228,7 @@ extension AppViewModel {
 
     /// Submit the synchronized draft as the Mac's own chat does, even when its tab isn't mounted: typed at once, mid-turn too,
     /// whatever is at the agent's prompt. Only a question or a list up in the terminal stops it, as its Return would answer that.
-    func sendRemoteChat(_ target: InputTarget, text: String, files: [ChatAttachment] = []) async throws {
+    func sendRemoteChat(_ target: InputTarget, text: String, files: [ChatAttachment] = [], was: [String]? = nil) async throws {
         let key = "task:\(target.task)"
         guard target.mode == .chat, let record = sessions.first(where: { $0.id == target.task }),
               let terminal = terminals[key], terminal.termID == target.run,
@@ -203,7 +236,7 @@ extension AppViewModel {
               let group = terminal.launchedAgentForeground?.pgid, group > 0 else { throw PtyError.closed }
         let turns = terminal.agentTurns
         let chat = viewer.contexts[key].flatMap { coordinator.workspaceCoordinator(for: $0)?.model.chat }
-        try await terminal.chatInput.sendChat(text, withFiles: !files.isEmpty) { @MainActor _ in
+        try await terminal.chatInput.sendChat(text, withFiles: !files.isEmpty, was: was) { @MainActor _ in
             var transcript: AgentTranscript?, promptSeen = false
             @MainActor func atPrompt() -> Bool { turns.idle || RemoteAgentPrompt.returned(transcript, since: turns.turnStarted) }
             /// The terminal's rows, once they show nothing the message would answer.
@@ -252,7 +285,15 @@ extension AppViewModel {
     /// Switches a session's agent to another model for a paired device, as its own model panel here does.
     func switchRemoteAgent(task: String, run: String, to asked: AgentSelection) async throws {
         let key = "task:\(task)", busy = BackendError.operation(String(localized: "The model was not switched: the agent is busy."))
-        let prompt = try await remoteAgentPrompt(task: task, run: run, pasted: nil)
+        let mirror = terminals[key]?.promptMirror
+        await mirror?.hold()
+        defer { mirror?.release() }
+        var prompt = try await remoteAgentPrompt(task: task, run: run, pasted: nil)
+        // The draft just taken out of it may show a moment more.
+        for _ in 0..<10 where prompt.draft && mirror != nil {
+            try await Task.sleep(for: .milliseconds(100))
+            prompt = try await remoteAgentPrompt(task: task, run: run, pasted: nil)
+        }
         // Typed after a draft, the command would be sent with it as a message.
         guard !prompt.draft else { throw BackendError.operation(String(localized: "Check Terminal for an unfinished message before sending.")) }
         guard prompt.ready, !prompt.busy, !prompt.screenWorking else { throw busy }
@@ -455,11 +496,22 @@ extension AppViewModel {
         }
         let model = RemoteTerminalModel(peer: peer, session: session, macName: mac.name, terminal: terminal)
         model.browserRead = { try await service.browserFrame(peer: peer, $0) }
+        model.simulator = { task, _ in service.simulator(peer: peer, session: task) }
         model.agentState = { [weak self] in self?.remotePeers.states[peer]?[id] }
+        model.tabCommand = { [weak self] op, args in
+            guard let self else { throw CancellationError() }
+            return try await remotePeers.perform(peer: peer, RemoteCommand(op: op, task: id, args: args), wait: .seconds(20))
+        }
+        model.askFit = { [weak self] grid in
+            _ = try await self?.remotePeers.perform(peer: peer, RemoteCommand(op: "fit-terminal", task: id, args: ["cols": .number(Double(grid.cols)), "rows": .number(Double(grid.rows))]), wait: .seconds(10))
+        }
+        model.onTabError = { [weak self] in self?.remoteFailed($0) }
         model.attemptedRun = model.availableRun
         if let cli = session.cli, !cli.isEmpty {
             model.makeChat = { [weak self, weak model] in
-                Self.remoteChat(peer: peer, session: session, cli: cli, service: service, terminal: terminal,
+                Self.remoteChat(peer: peer, session: session, cli: cli, service: service,
+                                away: { [weak self] in [.offline, .connecting].contains(self?.remotePeers.peer(peer)?.reach) },
+                                terminal: terminal,
                                 showTerminal: { model?.setChatShown(false) },
                                 openLink: { url in self?.desktop.openBrowser(url); return true })
             }
@@ -484,34 +536,80 @@ extension AppViewModel {
     }
 
     /// A paired Mac's session's Chat mode: its conversation as that Mac's transcript has it, and a
-    /// message typed into its terminal from here. Files on this Mac do not go with a message, nor
-    /// is the session forked or its approval answered here: that Mac's terminal answers it.
+    /// message given to that Mac, which types it into the CLI. What its agent asks is answered here too, and the draft is
+    /// the one in that Mac's own box. Files on this Mac do not go with a message, nor is the session forked here.
     static func remoteChat(peer: String, session: WorkspaceSession, cli: String, service: any RemoteServing,
+                                   away: @escaping @MainActor () -> Bool = { false },
                                    terminal: TerminalSession, showTerminal: @escaping () -> Void,
                                    openLink: @escaping (URL) -> Bool) -> TranscriptChatModel {
-        let threadID = "transcript-\(session.id)"
+        let threadID = "transcript-\(session.id)", id = session.id
+        let asks = RemoteAsks(peer: peer, session: id, service: service)
+        let draft = RemoteDraft(input: terminal.chatInput, key: "workspace.chatSynced.\(threadID)", target: { [weak terminal] in
+            terminal?.termID.map { InputTarget(task: id, run: $0, mode: .chat) }
+        }, exchange: { try await service.sessionInput(peer: peer, $0) })
+        // That Mac's Cascade is from before a session's chat was kept the same on every screen.
+        var before = false
+        // The last read told of an edit in that Mac's box.
+        var wrote = false
+        let read = { @MainActor (since: String?, part: ChatPart, wait: Int) async throws -> JSONValue in
+            if !before {
+                do {
+                    let reply = try await service.sessionChat(peer: peer, session: id, since: since, older: part.older, wait: wait)
+                    asks.told(reply["asks"], revision: Double(reply["revision"]?.string ?? "") ?? 0)
+                    // Saved, it says nothing of the draft.
+                    if reply["partial"] != .bool(true) { wrote = draft.hear(reply["draft"]) }
+                    return reply
+                } catch BackendError.operation("Not found") { before = true; asks.askApart(); _ = draft.hear(nil) }
+            }
+            return try await service.sessionTranscriptThread(peer: peer, session: id, threadID: threadID, since: since, part: part)
+        }
         return TranscriptChatModel(
             agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
             load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: nil) },
             loadNext: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: 10) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
+            hand: { text in
+                guard !before else { return false }
+                do {
+                    try await draft.send(text) { try await service.sendChat(peer: peer, .init(target: $0, text: text, files: nil, id: UUID(), was: $1)) }
+                    return true
+                } catch BackendError.operation("Not found") { return false }
+            },
             interrupt: TranscriptChatModel.interrupting { terminal },
+            commands: {
+                struct Commands: Decodable { let commands: [AgentCommand] }
+                return (try? await service.completions(peer: peer, session: id, files: nil).decode(Commands.self).commands) ?? []
+            },
             menus: AgentMenuModel(cli: cli, terminal: { terminal }),
             screen: { await terminal.liveGridText()?.components(separatedBy: "\n") },
             remoteDriver: AgentDrivers.of(cli),
             promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
             permissions: .init(
-                runID: { nil }, watch: { _, _ in }, unwatch: { _ in },
-                answer: { _, _ in throw BackendError.operation(String(localized: "Answer it in the terminal.")) }),
+                // By the session: the Mac there knows which terminal it runs in, a restarted one too.
+                runID: { id }, watch: { _, watcher in asks.watch(watcher) }, unwatch: { _ in asks.stop() },
+                answer: { try await asks.answer($0, $1) }, reply: { try await asks.reply($0, $1) }),
             thread: .init(
                 context: ChatPageContext(threadId: threadID, projectId: session.projectId, cwd: session.worktree,
                                          projectName: "", readOnly: true),
-                read: { since, part in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since, part: part) }),
+                read: { try await read($0, $1, 0) },
+                // Held there until there is something newer; an older Cascade's is not, but what `loadNext` reads after it.
+                next: { since, part in
+                    var reply: JSONValue
+                    // Letters come one after another, with nothing of them to draw here.
+                    repeat {
+                        wrote = false
+                        reply = try await read(since, part, 10)
+                    } while wrote && reply["snapshot"] == nil && !Task.isCancelled
+                    return reply
+                }, away: away,
+                step: { try await service.sessionStep(peer: peer, session: id, step: $0) },
+                files: { _, params in try await service.completions(peer: peer, session: id, files: params["query"]?.string ?? "") }),
             showTerminal: showTerminal,
             // Only a web link is followed: a file it names is on the other Mac.
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
             takesFiles: false,
             placeholder: session.agent.chatPlaceholder,
+            shared: terminal.chatInput, share: { await draft.follow(page: $0) },
             interval: .milliseconds(500))
     }
 
@@ -625,7 +723,7 @@ extension AppViewModel {
         // The other Mac's folders and home are not this Mac's: it is named by the Mac instead.
         let context = ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: shell.cwd,
                                       projectName: mac.name, readOnly: true, remote: true)
-        let chat = service.chat(peer: peer)
+        let chat = RemoteChatAnswers(chat: service.chat(peer: peer), peer: peer, service: service)
         return chatFactory.chat(threadID: threadID, shell: shell, context: context,
                                 backend: ChatServiceBackend(service: { chat }))
     }
