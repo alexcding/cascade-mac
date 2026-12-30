@@ -229,6 +229,10 @@ public enum Routes {
     }
     public static let WEBHOOK_GITHUB = "/webhook/github"
     public static let CLI_TOOLS = "/api/cli-tools"
+    public static let CODEX_SWAP_ACCOUNTS = "/api/codex-swap/accounts"
+    public static let CODEX_SWAP_INSTALL = "/api/codex-swap/install"
+    public static let CLAUDE_SWAP_ACCOUNTS = "/api/claude-swap/accounts"
+    public static let CLAUDE_SWAP_INSTALL = "/api/claude-swap/install"
     public static let AGENT_HOOKS = "/api/agent-hooks"
     public static let AGENT_HOOK = "/api/agent-hooks/:cli"
     public static func agentHook(_ value: String) -> String {

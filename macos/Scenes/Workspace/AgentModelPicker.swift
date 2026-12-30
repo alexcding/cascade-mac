@@ -1,4 +1,65 @@
 import Foundation
+import Observation
+
+/// A project's next session has a draft choice. An existing session's choice applies
+/// when its CLI next starts, never by replacing a process that may still be working.
+@MainActor @Observable final class SessionAccountPicker {
+    typealias Account = SessionAccount
+    let provider: AccountProvider
+    private let task: String?
+    private let defaults: UserDefaults
+    struct Choice: Equatable {
+        let account: Account
+        let owner: String?
+    }
+    private(set) var chosen: Choice?
+    private func resolve(_ choice: Choice) -> Account {
+        if case .saved(let name) = choice.account, choice.owner != provider.owner(of: name, in: defaults) { return .unavailable }
+        return choice.account
+    }
+    var selection: Account? {
+        guard provider.pickerNames(in: defaults) != nil else { return nil }
+        if let task {
+            access(keyPath: \.selection)
+            return provider.override(for: task, in: defaults)
+        }
+        return chosen.map(resolve)
+    }
+
+    var usage: AgentAccountUsage?
+    func menuTitle(_ account: Account) -> String {
+        guard case .saved(let name) = account, let usage, usage.enabled,
+              let row = usage.rows.first(where: { $0.selector == name }) else { return account.title }
+        return row.summary
+    }
+    init(_ provider: AccountProvider, task: String? = nil, defaults: UserDefaults = .standard, usage: AgentAccountUsage? = nil) {
+        self.provider = provider
+        self.usage = usage
+        self.task = task
+        self.defaults = defaults
+    }
+
+    var title: String { task == nil ? String(localized: "Account") : String(localized: "Account on restart") }
+    var value: String { selection?.title ?? String(localized: "Settings · \(provider.read(defaults).title)") }
+    func options(for agent: SessionAgent) -> [Account]? {
+        guard agent.driver?.accountProvider == provider, let names = provider.pickerNames(in: defaults) else { return nil }
+        return [.standard, .mapped] + names.map(Account.saved)
+    }
+    func choose(_ account: Account?) {
+        if let task {
+            withMutation(keyPath: \.selection) { provider.assign(account, to: task, in: defaults) }
+            return
+        }
+        var owner: String?
+        if case .saved(let name) = account { owner = provider.owner(of: name, in: defaults) }
+        chosen = account.map { Choice(account: $0, owner: owner) }
+    }
+    func created(_ id: String, account: Choice) {
+        if chosen == account { chosen = nil }
+        guard provider.pickerNames(in: defaults) != nil else { return }
+        provider.assign(resolve(account), to: id, in: defaults)
+    }
+}
 
 /// One row of the model panel, resolved to what picking it does: Synara's `ComposerModelPickerRow`
 /// (`macos/web/chat/vendor/synara/apps/web/src/components/chat/ComposerModelPicker.logic.ts`).

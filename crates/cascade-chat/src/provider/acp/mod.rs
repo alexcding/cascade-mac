@@ -1,11 +1,14 @@
-//! An agent driven over ACP, the Agent Client Protocol (v1), through the adapter its makers publish:
-//! `codex-acp` for Codex, `claude-agent-acp` for Claude. Not Synara's: `docs/ACP-CHAT.md` says what it
-//! is for and how far it has come.
+//! ACP v1 for standalone chats. The built-in endpoint owns one native CLI
+//! session. External adapters use the stdio client and the same chat contract.
+//! See docs/ACP-NATIVE.md for the port map and extension boundaries.
 
 pub mod adapter;
 pub mod claude;
 pub mod connection;
 pub mod events;
+pub mod extensions;
+pub mod native;
+mod ports;
 pub mod permissions;
 pub mod questions;
 
@@ -15,14 +18,14 @@ use std::sync::{atomic::AtomicBool, Arc};
 
 use crate::contracts::orchestration::ProviderKind;
 
-/// Whose chats go over ACP. Read as each session starts, and changed by whoever holds a copy.
+/// Which providers use external ACP helpers. Read as each session starts, and changed by whoever holds a copy.
 #[derive(Clone, Debug, Default)]
-pub struct OverAcp {
+pub struct ExternalAcp {
     pub codex: Arc<AtomicBool>,
     pub claude: Arc<AtomicBool>,
 }
 
-impl OverAcp {
+impl ExternalAcp {
     pub fn of(&self, agent: AcpAgent) -> &Arc<AtomicBool> {
         match agent {
             AcpAgent::Codex => &self.codex,
@@ -39,6 +42,11 @@ pub enum AcpAgent {
 }
 
 impl AcpAgent {
+    /// The external Codex adapter cannot enforce the native Ask policy.
+    pub fn external_supports(self, mode: crate::contracts::orchestration::RuntimeMode) -> bool {
+        self == Self::Claude || adapter::permission_mode(mode).is_some()
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",

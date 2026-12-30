@@ -14,6 +14,20 @@ import Observation
     private(set) var trayLoading = false
     private(set) var trayUpdated: Date?
     private(set) var usage: UsageSnapshot?
+    var accounts: [AccountProvider: AgentAccountUsage] = [:]
+    func accountUsage(for cli: String) -> AgentAccountUsage? {
+        guard let provider = AgentDrivers.of(cli)?.accountProvider, let usage = accounts[provider], usage.enabled else { return nil }
+        return usage
+    }
+    func quotaLabel(for cli: String, compact: Bool = false) -> String {
+        let name = AgentDrivers.of(cli)?.shortName ?? cli
+        if usage?.limits(of: cli)?.fromSessionLog == true {
+            let source = String(localized: "Session log")
+            return compact ? source : "\(name) · \(source)"
+        }
+        guard accountUsage(for: cli) != nil else { return name }
+        return compact ? String(localized: "\(name) default") : String(localized: "\(name) default login")
+    }
     private(set) var githubProfile: GitHubProfile?
     private(set) var githubAvatar: NSImage?
     /// Last known public identity for first paint only. Never used to classify a PR or authorize an action.
@@ -84,6 +98,9 @@ import Observation
     @ObservationIgnored private var lookPending = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let preferences: UserDefaults
+    func launchAccount(for agent: SessionAgent, task: String, origin: AgentLaunchOrigin) -> SessionAccount {
+        origin.account(for: agent, task: task, in: preferences)
+    }
     /// Where the chosen icon theme is loaded for the app's views; nil where nothing draws files.
     @ObservationIgnored private let fileIcons: FileIconStore?
     @ObservationIgnored private var pendingReviewOpens: [String: (repo: String, number: Int)] = [:]

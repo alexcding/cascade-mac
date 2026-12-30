@@ -42,6 +42,8 @@ struct AgentStatusLine: Equatable, Sendable {
 /// the backend knows of a CLI comes with its transcript instead (`AgentProfile`); the backend's
 /// registry lists the same CLIs (`every_cli_the_native_app_starts_is_known_here`).
 protocol AgentDriver: Sendable {
+    var accountProvider: AccountProvider { get }
+    func withAccount(_ chosen: SessionAccount) -> any AgentDriver
     /// Its id: what sessions, hooks and requests carry, and the backend's `Agent` answers to.
     var cli: String { get }
     /// Its name, as a person knows it.
@@ -145,6 +147,11 @@ extension AgentDriver {
 }
 
 struct ClaudeDriver: AgentDriver {
+    let accountProvider = AccountProvider.claude
+    var account: @Sendable () -> SessionAccount = { .standard }
+    func withAccount(_ chosen: SessionAccount) -> any AgentDriver {
+        return ClaudeDriver(account: { chosen })
+    }
     let cli = "claude"
     let name = "Claude Code"
     let shortName = "Claude"
@@ -176,7 +183,7 @@ struct ClaudeDriver: AgentDriver {
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {
-        var parts = ["claude"]
+        var parts = accountProvider.command(account())
         if let id = sessionID, !id.isEmpty { parts += [fresh ? "--session-id" : "--resume", AgentDrivers.quote(id)] }
         if let selection { parts += ["--model", AgentDrivers.quote(selection.alias)] }
         if let effort { parts += ["--effort", AgentDrivers.quote(effort)] }
@@ -187,7 +194,7 @@ struct ClaudeDriver: AgentDriver {
     /// `--resume` takes the source's transcript path, which finds it from the fork's own folder,
     /// and `--fork-session` keeps it as it was, writing on under `--session-id` instead.
     func forkCommand(from source: String, in directory: String, sessionID: String?, statusLine: AgentStatusLine?) -> String {
-        var parts = ["claude"]
+        var parts = accountProvider.command(account())
         if let id = sessionID, !id.isEmpty { parts += ["--session-id", AgentDrivers.quote(id)] }
         parts += ["--fork-session", "--resume", AgentDrivers.quote(source)]
         if let statusLine, let settings = Self.settings(statusLine) { parts += ["--settings", AgentDrivers.quote(settings)] }
@@ -281,6 +288,13 @@ enum ClaudePrompt {
 }
 
 struct CodexDriver: AgentDriver {
+    let accountProvider = AccountProvider.codex
+    var account: @Sendable () -> SessionAccount = { .standard }
+    func withAccount(_ chosen: SessionAccount) -> any AgentDriver {
+        var driver = self
+        driver.account = { chosen }
+        return driver
+    }
     let cli = "codex"
     let name = "Codex"
     let shortName = "Codex"
@@ -320,7 +334,7 @@ struct CodexDriver: AgentDriver {
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {
-        var parts = ["codex"]
+        var parts = accountProvider.command(account())
         if let id = sessionID, !id.isEmpty { parts += ["resume", AgentDrivers.quote(id)] }
         if yolo() { parts.append("--yolo") }
         if let selection { parts += ["-m", AgentDrivers.quote(selection.alias)] }
@@ -332,7 +346,7 @@ struct CodexDriver: AgentDriver {
     /// `codex fork` takes the source's id and names the new conversation itself; its hooks report it.
     /// Without `-C` it offers to go back to the directory the source ran in, and that is its default.
     func forkCommand(from source: String, in directory: String, sessionID: String?, statusLine: AgentStatusLine?) -> String {
-        (["codex", "fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)] + (yolo() ? ["--yolo"] : [])
+        (accountProvider.command(account()) + ["fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)] + (yolo() ? ["--yolo"] : [])
             + footerArguments(statusLine)).joined(separator: " ")
     }
 

@@ -24,8 +24,24 @@ import Observation
     @ObservationIgnored private let copy: (String) -> Void
     @ObservationIgnored private let openBrowser: (URL) -> Bool
 
-    init(copy: @escaping (String) -> Void, openBrowser: @escaping (URL) -> Bool) { self.copy = copy; self.openBrowser = openBrowser }
-    func connect(_ service: any CLISettingsService) { guard !retired else { return }; _ = disconnect(); self.service = service }
+    let accountUsage: [AccountProvider: AgentAccountUsage]
+    @ObservationIgnored private var accountTask: Task<Void, Never>?
+    private(set) var installingSwap: AccountProvider?
+    private(set) var installErrors: [AccountProvider: String] = [:]
+    private(set) var addingAccount: AccountProvider?
+    private(set) var accountErrors: [AccountProvider: String] = [:]
+    private(set) var accountNotes: [AccountProvider: String] = [:]
+
+    init(copy: @escaping (String) -> Void, openBrowser: @escaping (URL) -> Bool, defaults: UserDefaults = .standard) {
+        self.copy = copy; self.openBrowser = openBrowser
+        accountUsage = Dictionary(uniqueKeysWithValues: AccountProvider.allCases.map { ($0, AgentAccountUsage($0, defaults: defaults)) })
+    }
+    func connect(_ service: any CLISettingsService) {
+        guard !retired else { return }
+        _ = disconnect()
+        self.service = service
+        for usage in accountUsage.values { usage.service = service }
+    }
     func label(_ cli: ManagedCLI) -> String { availability[cli.rawValue]?.label(for: cli) ?? (probing ? String(localized: "Checking…") : String(localized: "Not checked")) }
     func hookLabel(_ cli: ManagedCLI) -> String {
         guard let status = hooks[cli.rawValue] else { return loadingHooks ? String(localized: "Checking…") : String(localized: "Not checked") }
@@ -38,7 +54,7 @@ import Observation
     func canChange(_ cli: ManagedCLI) -> Bool {
         !retired && cli.supportsHooks && service != nil && changing == nil && hooks[cli.rawValue] != nil
     }
-    func refresh() {
+    func refresh(includeHooks: Bool = true) {
         guard !retired, let service else { return }
         let requestGeneration = readGeneration
         if probeTask == nil {
@@ -50,10 +66,11 @@ import Observation
                     try Task.checkCancellation()
                     guard readGeneration == requestGeneration else { return }
                     availability = result; probeError = nil
+                    for provider in AccountProvider.allCases where result[provider.tool.rawValue]?.present == true { installErrors[provider] = nil }
                 } catch { if !Task.isCancelled && readGeneration == requestGeneration { probeError = error.localizedDescription } }
             }
         }
-        if hookTask == nil && changing == nil && !changingStatusLine {
+        if includeHooks && hookTask == nil && changing == nil && !changingStatusLine {
             loadingHooks = true
             hookTask = Task {
                 defer { if readGeneration == requestGeneration { hookTask = nil; loadingHooks = false } }
@@ -66,6 +83,70 @@ import Observation
             }
         }
     }
+    func installSwap(_ provider: AccountProvider) {
+        guard availability[provider.tool.rawValue]?.present == false else { return }
+        changeAccounts(provider, install: true, addition: nil)
+    }
+
+    func addAccount(_ addition: AccountAddition, to provider: AccountProvider, install: Bool) {
+        guard AccountAddition.valid(addition.alias), accountUsage[provider]?.loading == false else { return }
+        changeAccounts(provider, install: install, addition: addition)
+    }
+
+    private func changeAccounts(_ provider: AccountProvider, install: Bool, addition: AccountAddition?) {
+        guard !retired, canAct(), let service, accountTask == nil else { return }
+        let request = generation
+        installingSwap = install ? provider : nil
+        addingAccount = addition == nil ? nil : provider
+        installErrors[provider] = nil
+        accountErrors[provider] = nil
+        accountNotes[provider] = nil
+        accountTask = Task {
+            defer {
+                if generation == request { accountTask = nil; installingSwap = nil; addingAccount = nil }
+            }
+            do {
+                try Task.checkCancellation()
+                if install {
+                    let installed = try await service.installSwap(provider)
+                    // A probe started before the install finished may still say it was missing.
+                    await probeTask?.value
+                    guard generation == request else { return }
+                    availability[provider.tool.rawValue] = installed
+                    installingSwap = nil
+                }
+                guard let addition, generation == request else { return }
+                accountNotes[provider] = addition.login ? String(localized: "Complete sign-in in your browser…") : String(localized: "Saving current login…")
+                try await service.addAccount(addition, to: provider)
+                guard generation == request else { return }
+                accountNotes[provider] = String(localized: "Account saved. Choose it under Session account or in the model picker.")
+                accountUsage[provider]?.refresh()
+            } catch {
+                guard generation == request else { return }
+                accountNotes[provider] = nil
+                if installingSwap == provider { installErrors[provider] = error.localizedDescription }
+                else { accountErrors[provider] = error.localizedDescription }
+            }
+        }
+    }
+
+    func loadAccounts(_ provider: AccountProvider) {
+        guard !retired, canAct(), addingAccount != provider else { return }
+        accountErrors[provider] = nil
+        accountNotes[provider] = nil
+        accountUsage[provider]?.refresh()
+    }
+
+    func setAccountPicker(_ enabled: Bool, for provider: AccountProvider) {
+        guard !retired, canAct() else { return }
+        accountUsage[provider]?.setEnabled(enabled)
+    }
+
+    func chooseAccount(_ account: SessionAccount, for provider: AccountProvider) {
+        guard !retired, canAct() else { return }
+        accountUsage[provider]?.choose(account)
+    }
+
     private var statusLine: String? { hooks[APICLISettingsService.statusLineKey] }
     var statusLineInstalled: Bool { statusLine == "installed" }
     private(set) var changingStatusLine = false
@@ -137,13 +218,18 @@ import Observation
     private func reloadIfReconnected(since started: UUID) { if started != generation { refresh() } }
     func waitForMutation() async { await mutationTask?.value }
     @discardableResult func cancelReads() -> [Task<Void, Never>] {
-        let reads = [probeTask, hookTask].compactMap { $0 }
-        readGeneration = UUID(); probeTask?.cancel(); hookTask?.cancel()
+        let reads = [probeTask, hookTask].compactMap { $0 } + accountUsage.values.compactMap { $0.cancel(disconnecting: service == nil) }
+        readGeneration = UUID(); reads.forEach { $0.cancel() }
         probeTask = nil; hookTask = nil; probing = false; loadingHooks = false
         return reads
     }
     func disconnect() -> [Task<Void, Never>] {
         generation = UUID(); service = nil
+        installErrors = [:]; accountErrors = [:]; accountNotes = [:]
+        // A browser login can stay open for minutes. Embedded requests
+        // complete when the backend stops, so Quit must reach backend.stop().
+        accountTask?.cancel()
+        accountTask = nil; installingSwap = nil; addingAccount = nil
         return cancelReads() + [mutationTask].compactMap { $0 }
     }
     func retire() { retired = true; onAction = { _ in }; canAct = { false }; _ = disconnect() }

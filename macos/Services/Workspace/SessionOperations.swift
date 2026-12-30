@@ -2,6 +2,19 @@ import Foundation
 
 struct OperationOK: Decodable, Sendable { let ok: Bool? }
 
+enum AgentLaunchOrigin {
+    case interactive, automation
+
+    func account(for agent: SessionAgent, task: String, in defaults: UserDefaults = .standard) -> SessionAccount {
+        guard self == .interactive, let provider = agent.driver?.accountProvider else { return .standard }
+        return provider.override(for: task, in: defaults) ?? provider.read(defaults)
+    }
+
+    func canReuse(_ running: SessionAccount?) -> Bool {
+        self == .interactive || running == .standard
+    }
+}
+
 enum SessionAgent: String, CaseIterable, Identifiable, Sendable {
     case shell = "", claude, codex
     var id: String { rawValue }
@@ -23,8 +36,8 @@ enum SessionAgent: String, CaseIterable, Identifiable, Sendable {
     /// `gatewayProxy` is the app's `cascade-mcp-proxy.sh`: the agent is given the app's MCP server.
     func command(sessionID: String?, fresh: Bool = false, statusLine: AgentStatusLine? = nil, prompt: String? = nil,
                  forking: (source: String, directory: String)? = nil, launch: AgentLaunchChoice? = nil,
-                 gatewayProxy: String? = nil, handoff: String? = nil) -> String? {
-        guard let driver else { return nil }
+                 gatewayProxy: String? = nil, handoff: String? = nil, account: SessionAccount = .standard) -> String? {
+        guard account != .unavailable, let driver = driver?.withAccount(account) else { return nil }
         var command = if let forking {
             driver.forkCommand(from: forking.source, in: forking.directory, sessionID: sessionID, statusLine: statusLine)
         } else {

@@ -105,7 +105,9 @@ import Observation
     @ObservationIgnored private var fetchTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     @ObservationIgnored private var lookup: Task<SessionDraft?, Never>? { didSet { oldValue?.cancel() } }
 
-    init(project: Project, agent: SessionAgent, operations: (any SessionCreating)?) {
+    let accountPickers: [AccountProvider: SessionAccountPicker]
+    init(project: Project, agent: SessionAgent, operations: (any SessionCreating)?, defaults: UserDefaults = .standard) {
+        accountPickers = Dictionary(uniqueKeysWithValues: AccountProvider.allCases.map { ($0, SessionAccountPicker($0, defaults: defaults)) })
         self.project = project; self.agent = agent; self.operations = operations
     }
 
@@ -446,6 +448,8 @@ import Observation
         defer { creating = false }
         var creation = SessionDraft(); creation.agent = agent; creation.base = base
         let launch = launchChoice
+        let picker = agent.driver.flatMap { accountPickers[$0.accountProvider] }
+        let account = picker?.options(for: agent) == nil ? nil : picker?.chosen
         let message = message
         var prompt: String?
         var workedOnExisting = false
@@ -500,6 +504,7 @@ import Observation
         let usedBranch = pullRequestBranch
         do {
             let session = try await operations.create(project: project, draft: creation)
+            if let account { picker?.created(session.id, account: account) }
             guard !retired else { return }
             // Only what this session was made from is cleared: text or a page put here while it was
             // being created — Start opened on a link meanwhile — stays for the next one.

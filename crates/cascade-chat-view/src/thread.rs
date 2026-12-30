@@ -1,4 +1,4 @@
-//! A chat read into the view's rows, as the apps' Swift calls it (`macos/Services/Chat/ChatRows.swift`, which both compile): the
+//! A chat read into the view's rows, as the apps' Swift calls it (`macos/Services/Chat/ChatRowsBridge.swift`, which both compile): the
 //! same C functions in the Mac's library and the iPhone's, each of which has them from here by `thread_functions!()`.
 
 /// What Swift gave, `n` bytes of UTF-8 from `p`; nothing when it is none.

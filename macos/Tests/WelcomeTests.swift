@@ -8,6 +8,9 @@ actor WelcomeCLIFixture: CLISettingsService {
         self.availability = availability; self.hookStatuses = hookStatuses
     }
     func probe() async throws -> [String: CLIAvailability] { availability }
+    func installSwap(_ provider: AccountProvider) async throws -> CLIAvailability { throw BackendError.operation("Not available in Setup Assistant") }
+    func addAccount(_ addition: AccountAddition, to provider: AccountProvider) async throws { throw BackendError.operation("Not available in Setup Assistant") }
+    func swapAccounts(_ provider: AccountProvider) async throws -> [SwapAccount] { [] }
     func hooks() async throws -> [String: String] { hookStatuses }
     func setHook(_ cli: ManagedCLI, installed: Bool) async throws -> [String: String] { hookStatuses }
 }

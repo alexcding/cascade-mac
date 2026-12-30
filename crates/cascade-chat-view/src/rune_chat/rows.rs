@@ -245,6 +245,7 @@ impl Chat {
             .collect();
         let images = self.images.clone();
         let folder = (!self.folder.is_empty()).then(|| self.folder.clone());
+        let preview_folder = folder.clone();
         let raw = item.markdown().unwrap_or_default();
         let prepared = if item.is_user() {
             None
@@ -253,6 +254,8 @@ impl Chat {
         };
         let pictures = Rc::new(std::cell::RefCell::new(Vec::new()));
         let handles = pictures.clone();
+        let failures = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let failed_files = failures.clone();
         let frame = move |card, name: &str, lang: String, wrap: Option<El>, copy| {
             let head = row()
                 .w_full()
@@ -303,10 +306,27 @@ impl Chat {
                         .ok()?;
                     images.load_mime(bytes, &format!("image/{mime}"), 768., 2.)
                 } else {
-                    images.file(crate::markup::picture(url, folder.as_deref())?, 768., 2.)
+                    let file = images.file(crate::markup::picture(url, folder.as_deref())?, 768., 2.);
+                    if file.error().is_some() {
+                        failed_files.borrow_mut().push(file.id());
+                    }
+                    file
                 };
                 handles.borrow_mut().push(image.clone());
                 Some(image)
+            })
+            .image_frame(move |image, frame| {
+                if m.touch {
+                    return image;
+                }
+                let source = if frame.src.starts_with("data:image/") {
+                    frame.src.to_owned()
+                } else if let Some(path) = crate::markup::picture(frame.src, preview_folder.as_deref()) {
+                    path.to_string_lossy().into_owned()
+                } else {
+                    return image;
+                };
+                image.on_press(move |s: &mut Chat, _: &mut Tx| (s.tell)(12, &source))
             })
             .selectable(true)
             .hard_breaks(item.is_user())
@@ -479,6 +499,21 @@ impl Chat {
                     );
                 }
             }
+        }
+        if !failures.borrow().is_empty() {
+            let failed = failures.take();
+            body = body.child(row().child(
+                text("Retry image load")
+                    .role("button")
+                    .font(font(m.body, 500.))
+                    .color(color(0x409cff, 0x007aff))
+                    .on_press(move |s: &mut Chat, _: &mut Tx| {
+                        for id in &failed {
+                            s.images.evict(*id);
+                        }
+                        s.invalidate();
+                    }),
+            ));
         }
         if !pictures.borrow().is_empty() {
             self.pictures

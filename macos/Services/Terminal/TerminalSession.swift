@@ -155,6 +155,8 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored var startupCommandStarted: (() async -> Void)?
     /// The CLI this app launched in it, by its driver's id.
     @ObservationIgnored var launchedAgent: String?
+    /// Snapshot of this process's launch. A reattached process can have an unknown login.
+    @ObservationIgnored var launchedAccount: SessionAccount?
     @ObservationIgnored var launchedAgentForeground: ForegroundProcess?
     /// Another Mac's session terminal, reached through a socket the backend relays to that Mac's
     /// daemon (`RemoteServing.openTerminal`), asked for again on each connect: this session only

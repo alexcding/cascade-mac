@@ -18,7 +18,7 @@ use std::{
 /// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
 /// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`),
 /// 7 wake the canvas (can come from an image decoder thread), 8 near the first row,
-/// 9 first settled chat frame, 10 a wake in so many seconds, 11 an editor's text changed.
+/// 9 first settled chat frame, 10 a wake in so many seconds, 11 an editor's text changed, 12 preview a rendered image.
 type Told = extern "C" fn(u32, u8, *const u8, usize);
 
 enum Shown {

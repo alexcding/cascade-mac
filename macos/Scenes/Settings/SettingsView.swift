@@ -14,6 +14,7 @@ import AppKit
         case .shortcuts: ShortcutsSettings.sections(model)
         case .remote: RemoteSettings.sections(model.remote)
         case .clis: CLISettings.sections(model)
+        case .accounts: AgentAccountSettings.sections(model.clis)
         case .system: [ResourceUsageSettings.section(model.resources), DiagnosticsSettings.section(model.diagnostics)]
         case .activity: [FormSection]() // Not a form; `SettingsDetailController` shows it.
         }

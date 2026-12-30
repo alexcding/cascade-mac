@@ -25,7 +25,7 @@ use crate::contracts::provider_runtime::{
 const MAX_ACTIVITY_DATA_JSON_CHARS: usize = 16_000;
 pub(crate) const MAX_ACTIVITY_DATA_STRING_CHARS: usize = 2_000;
 /// What an approval asks for is shown whole up to here; over it the payload says `truncated`, and it cannot be allowed.
-const MAX_APPROVAL_CHARS: usize = 60_000;
+pub(crate) const MAX_APPROVAL_CHARS: usize = 60_000;
 const MAX_REASONING_DETAIL_CHARS: usize = 8_000;
 const MAX_ACTIVITY_DATA_ARRAY_ITEMS: usize = 24;
 const MAX_ACTIVITY_DATA_OBJECT_KEYS: usize = 64;

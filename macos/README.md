@@ -172,6 +172,14 @@ session. The session keeps its worktree, and the backend prepares a recap from
 the agents’ transcripts (`handoff.rs`). A returning agent resumes its own
 conversation with the turns it missed.
 
+In a Mac chat, click an image or a local image link to open a preview. Pinch or
+use **−** and **+** to zoom, **Fit** to reset, and **Esc** to close. Claude Code
+and Codex can both include screenshots in Markdown, for example
+`![Usage](screenshots/usage.png)`. Relative paths start in the chat's folder.
+The preview reads files inside that folder and images embedded in the message.
+Chat never downloads images from web addresses. If a file isn't ready yet,
+choose **Retry image load** after the agent finishes writing it.
+
 A chat is drawn by the view shared with the iPhone app (`crates/cascade-chat-view`), with the app's own message box over its
 foot; no web page is behind it. The view is a library of its own in `Contents/Frameworks`, built by
 `scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours. That takes minutes, so each one built is kept in
@@ -303,6 +311,8 @@ your existing font and theme choices. Debug has its own saved preferences.
 - **Integrations** probes CLI installation and sign-in state, installs/removes
   agent hooks, and configures polling and Jira. Hook changes preserve unrelated
   configuration. The first-launch guide can be reopened here.
+- **Agent Accounts** manages Claude Code and Codex logins for terminal
+  sessions, per-task selection in the model picker, and usage by account.
 - **Voice** configures live calls, phrase-by-phrase listening, screen sharing,
   and optional control of other apps. The sidebar waveform starts a call by
   default. For draft entry, see [Dictation](#dictation).
@@ -312,6 +322,124 @@ your existing font and theme choices. Debug has its own saved preferences.
 - **System** shows process resource usage and database/snapshot diagnostics.
 - **Activity** provides event search, category/error filtering, copy, and log
   clearing with confirmation.
+
+### Standalone chat adapters
+
+Claude and Codex chats use Cascade’s built-in [ACP adapter](../docs/ACP-NATIVE.md)
+by default. Install and sign in to the CLI for the provider you use. Each
+running chat has its own CLI process, and later turns in that chat keep it.
+
+For compatibility testing, open **Settings → Integrations** and enable
+**Use external ACP for Claude chats** or **Use external ACP for Codex chats**.
+Cascade remembers explicit choices and applies changes the next time the
+agent starts. Codex Ask always uses the built-in adapter to keep its approval
+policy and read-only sandbox. The switches leave terminal sessions and
+project automation unchanged.
+
+### What sessions share
+
+An account determines which login the agent uses. Directory mapping chooses
+that login from the session’s worktree folder or the nearest mapped parent.
+Choosing an account directly takes precedence over the mapping.
+
+New project tasks normally use separate Git worktrees. Their working files
+are separate, but they share the repository. Two agents working in the same
+folder can overwrite each other’s edits. Worktrees do not restrict access to
+other files available to the same macOS user.
+
+New conversations start separately. By default, Claude sessions launched
+with cswap share local transcripts, settings and instructions. Cascade’s
+managed Codex accounts share their own local history and configuration.
+Resuming or forking a conversation under another login can send earlier
+messages to that account.
+
+Refresh accounts after changing aliases outside Cascade. At refresh, Cascade
+checks saved choices against a locally stored fingerprint of the account.
+If the account is missing, its owner changed or the old choice has no
+fingerprint, choose the login again in Settings or the task’s model picker.
+Scheduled runs use the default login. They stop with an error if a running
+agent uses a managed login or Cascade cannot verify how it started.
+
+### Use another Claude Code account
+
+Under **Settings → Agent Accounts → Claude Code accounts**, choose the default
+login for new and resumed Claude terminal sessions.
+Its Chat view uses the same process. Running sessions, standalone chats, voice,
+automations, and the menu bar’s usage probe keep their existing behavior.
+
+1. Click **Install** beside [claude-swap](https://github.com/realiti4/claude-swap).
+   Cascade uses `uv tool install claude-swap` or, if uv is unavailable,
+   `pipx install claude-swap`. You need one of these tools on your PATH.
+2. Click **Add Account…** and enter an alias such as `work`. Choose **Save Current Login**
+   to save your existing Claude Code login or **Sign In** to use the Claude account
+   in your default browser. Cascade refreshes the list after saving.
+   This runs `cswap list --json`, which may request Keychain access and check
+   usage. The picker shows the percentage left over five hours and seven days
+   when available. Give accounts sharing an email distinct aliases with
+   `cswap alias 2 work`, substituting the appropriate slot and name.
+3. Pick an account or **Use directory mapping**. Mappings use the session’s
+   worktree path, so map that folder or a parent with `cswap map`. An unmapped
+   directory uses your default login. Choose **Default Claude login** to
+   launch Claude directly again.
+4. To run accounts side by side, turn on **Show accounts in the model picker and usage**.
+   In New Task, open the model picker, select Claude, and choose **Account**.
+   Repeat with another account for the second task. Each task remembers its
+   own choice across restarts, and a fork inherits the choice.
+
+In an existing session’s Chat view, **Account on restart** changes the next
+launch. The current process keeps its login. Choose **Use Settings** to follow
+the default again. **Refresh Accounts** updates the names offered in the picker.
+Turning the picker off clears those names and all per-session choices.
+
+With the picker enabled, **Overview → AI usage** and the Claude tab in the
+menu bar show each saved account’s five-hour and seven-day quota remaining.
+Use the refresh arrow in either place to update the list and the picker.
+The Default label marks the login cswap reported at the last refresh. A dash
+means that quota is unavailable or has expired. Quotas stay in memory until
+you quit. After a restart, refresh once to load them again. Opening a view
+doesn't run `cswap`.
+
+The sidebar and menu bar percentage still follow the Mac’s default Claude
+login, which may also be a saved account. Cost and token figures combine
+the local history that `ccusage` can read across accounts.
+
+Cascade stores the selection and enabled picker’s account names locally. Credentials
+stay with claude-swap. Keep its default shared history enabled for Chat, resume,
+and forks. A resumed conversation can include messages from the previous account.
+
+### Use another Codex account
+
+1. In **Settings → Agent Accounts → Codex accounts**, click **Install**.
+   Cascade builds [maddada/codex-swap](https://github.com/maddada/codex-swap)
+   0.3.9 with Cargo. The executable is `xswap`. If your terminal cannot find
+   it, use `~/.cargo/bin/xswap` or add that directory to your PATH.
+2. Click **Add Account…**, enter a distinct alias for each account and choose
+   **Sign In** to complete the ChatGPT sign-in in your browser. To save the
+   current file-based Codex login, close Codex sessions first and choose
+   **Save Current Login**. Cascade never stops running sessions for you.
+3. The list refreshes after saving. **Load Accounts** also lists previously
+   saved logins and checks quotas online.
+   Choose a session default or **Use directory mapping** to follow xswap’s
+   worktree mappings and launch default. **Default Codex login** runs Codex
+   directly. Standalone chats and automations keep their existing login.
+4. Turn on **Show accounts in the model picker and usage**. Start two tasks
+   with different Codex accounts to use them in parallel. **Account on restart**
+   applies the next time that task starts. A fork inherits the task’s choice.
+   The Claude and Codex settings and per-task choices are independent.
+
+Managed launches use `xswap run … --share-history -- …`. Credentials stay
+in xswap’s file-based account homes. The local Codex history is shared so
+Cascade can read, resume and fork conversations. A resumed thread can send
+earlier messages to a different account. Cascade never switches the Mac’s
+global login or merges a private history.
+
+Refresh saved quotas in Settings, Overview or the Codex menu-bar tab.
+The Default label marks the main login at the last refresh. Unavailable or
+expired windows show a dash. Cost and tokens cover local history across accounts.
+If the live Codex quota check fails, **Session log** shows the latest reading
+from shared history. It can belong to any account.
+
+### Menu bar and shortcuts
 
 The menu-bar popover shows pending review requests and available Claude/Codex usage.
 Its icon is the menu bar's own black or white.

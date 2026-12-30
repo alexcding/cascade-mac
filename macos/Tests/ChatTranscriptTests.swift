@@ -78,6 +78,57 @@ final class ChatTranscriptTests: XCTestCase {
         return try XCTUnwrap(read["done"]?["thread"] ?? read["thread"] ?? read["snapshot"]?["thread"])
     }
 
+    @MainActor func testImagePreview() async throws {
+        let name = "Account usage.png"
+        let directory = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(name)
+        let bitmap: NSBitmapImageRep
+        if let input = ProcessInfo.processInfo.environment["CASCADE_CHAT_PREVIEW"] {
+            bitmap = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: input))))
+        } else {
+            bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 260, bitsPerSample: 8,
+                                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                     bytesPerRow: 0, bitsPerPixel: 0))
+        }
+        let size = NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try data.write(to: file)
+        let path = directory.lastPathComponent + "/" + name.replacingOccurrences(of: " ", with: "%20")
+        let (chat, _, window, transcript, view) = try await open(try Self.long(reply: "- Results\n\n![Account usage](\(path))"))
+        try await Self.events(for: .milliseconds(600))
+        let foot = view.convert(NSPoint(x: 230, y: view.isFlipped ? view.bounds.maxY - transcript.foot : transcript.foot), to: nil)
+        for up in stride(from: CGFloat(100), to: 320, by: 24) where chat.chat.imagePreview == nil {
+            try await Self.click(window, view, [NSPoint(x: foot.x, y: foot.y + up)])
+        }
+        let panel = try XCTUnwrap(chat.chat.imagePreview)
+        try await Self.until { panel.isVisible && panel.title == name }
+        let picture = try XCTUnwrap(panel.scroll.documentView as? NSImageView)
+        XCTAssertEqual(picture.image?.size, size)
+        XCTAssertGreaterThan(picture.bounds.width, 0)
+        if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] {
+            panel.showInSight()
+            try await Self.events(for: .milliseconds(250))
+            try Self.picture(of: panel, to: folder, "preview.png")
+        }
+        panel.scroll.magnification = 2
+        panel.cancelOperation(nil)
+        XCTAssertFalse(panel.isVisible)
+        transcript.told(12, "data:image/png;base64," + data.base64EncodedString())
+        try await Self.until { panel.isVisible && picture.image != nil }
+        XCTAssertEqual(picture.image?.size, size)
+        XCTAssertEqual(panel.scroll.magnification, 1)
+        panel.close()
+        transcript.told(1, path)
+        try await Self.until { panel.isVisible && panel.title == name }
+        XCTAssertEqual(picture.image?.size, size)
+        XCTAssertNil(ChatImagePreview.load(file.path, folder: "/tmp/elsewhere"))
+        XCTAssertNil(ChatImagePreview.load("https://example.com/image.png", folder: "/tmp"))
+        chat.retire()
+        XCTAssertFalse(panel.isVisible)
+    }
+
     @MainActor func testTheConversationIsDrawnBehindTheBox() async throws {
         let environment = ProcessInfo.processInfo.environment
         let (chat, _, window, transcript, view) = try await open(try Self.fixture())

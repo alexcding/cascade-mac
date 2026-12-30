@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a chat's message box needs to know of its thread, read from the snapshot the backend gives
-/// (`orchestration.getThreadDetailSnapshot`). What the conversation shows of it is the chat view's to read (`ChatRows`).
+/// (`orchestration.getThreadDetailSnapshot`). What the conversation shows of it is the chat view's to read (`ChatRowsBridge`).
 struct ChatThread: Equatable, Sendable {
     struct Usage: Equatable, Sendable {
         var used: Double

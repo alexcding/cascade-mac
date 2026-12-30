@@ -15366,6 +15366,83 @@
         }
       }
     },
+    "Agent Accounts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এজেন্টের অ্যাকাউন্ট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuentas de agentes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comptes des agents"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "एजेंट खाते"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account degli agenti"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントのアカウント"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 계정"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contas de agentes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Аккаунты агентов"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agentkonton"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能体账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理程式帳號"
+          }
+        }
+      }
+    },
     "Agent analysis failed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28410,78 +28487,78 @@
         }
       }
     },
-    "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+    "Chats use built-in ACP by default. Enable codex-acp for the next session. Ask mode always uses built-in ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex-এর সঙ্গে চ্যাট codex-acp প্রোগ্রামের মাধ্যমে চলে। সবকিছুর আগে অনুমতি চায় এমন চ্যাট এখনও সরাসরি Codex ব্যবহার করে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+            "value" : "চ্যাটে ডিফল্টভাবে বিল্ট-ইন ACP ব্যবহৃত হয়। পরবর্তী সেশনের জন্য codex-acp চালু করুন। Ask মোডে সবসময় বিল্ট-ইন ACP ব্যবহৃত হয়।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los chats con Codex pasan por el programa codex-acp. Los chats que preguntan antes de todo siguen usando Codex directamente. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+            "value" : "Los chats usan el ACP integrado por defecto. Activa codex-acp para la próxima sesión. El modo Preguntar siempre usa el ACP integrado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les discussions avec Codex passent par le programme codex-acp. Les discussions qui demandent avant chaque action utilisent toujours Codex directement. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+            "value" : "Les discussions utilisent l’ACP intégré par défaut. Activez codex-acp pour la prochaine session. Le mode Demander utilise toujours l’ACP intégré."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex के साथ चैट codex-acp प्रोग्राम से होकर जाती हैं। हर काम से पहले पूछने वाली चैट अब भी सीधे Codex का उपयोग करती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+            "value" : "चैट में डिफ़ॉल्ट रूप से बिल्ट-इन ACP इस्तेमाल होता है। अगले सत्र के लिए codex-acp चालू करें। Ask मोड हमेशा बिल्ट-इन ACP इस्तेमाल करता है।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le chat con Codex passano per il programma codex-acp. Le chat che chiedono prima di ogni azione usano ancora Codex direttamente. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+            "value" : "Le chat usano l’ACP integrato per impostazione predefinita. Attiva codex-acp per la prossima sessione. La modalità Chiedi usa sempre l’ACP integrato."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexとのチャットはcodex-acpプログラムを経由します。すべての操作の前に確認するチャットは、引き続きCodexを直接使用します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+            "value" : "通常は内蔵 ACP を使用します。オンにすると次のセッションから codex-acp を使用します。 確認モードでは常に内蔵 ACP を使用します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex와의 채팅이 codex-acp 프로그램을 거칩니다. 모든 작업 전에 묻는 채팅은 계속 Codex를 직접 사용합니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+            "value" : "채팅은 기본적으로 내장 ACP를 사용합니다. 켜면 다음 세션부터 codex-acp 프로그램을 사용합니다. 묻기 모드에서는 항상 내장 ACP를 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As conversas com o Codex passam pelo programa codex-acp. As conversas que perguntam antes de tudo continuam usando o Codex diretamente. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+            "value" : "As conversas usam o ACP integrado por padrão. Ative codex-acp para a próxima sessão. O modo Perguntar sempre usa o ACP integrado."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Чаты с Codex идут через программу codex-acp. Чаты, которые спрашивают перед каждым действием, по-прежнему используют Codex напрямую. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+            "value" : "По умолчанию чаты используют встроенный ACP. Включите codex-acp для следующего сеанса. В режиме «Спрашивать» всегда используется встроенный ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chattar med Codex går via programmet codex-acp. Chattar som frågar före allt använder fortfarande Codex direkt. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+            "value" : "Chattar använder inbyggd ACP som standard. Aktivera codex-acp för nästa session. Frågeläget använder alltid inbyggd ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "与 Codex 的聊天会通过 codex-acp 程序进行。每步都先询问的聊天仍直接使用 Codex。在聊天的代理下次启动时生效；终端会话不受影响。"
+            "value" : "聊天默认使用内置 ACP。开启后，下次会话将使用 codex-acp。 询问模式始终使用内置 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "與 Codex 的聊天會透過 codex-acp 程式進行。每步都先詢問的聊天仍直接使用 Codex。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+            "value" : "聊天預設使用內建 ACP。開啟後，下次工作階段將使用 codex-acp。 詢問模式一律使用內建 ACP。"
           }
         }
       }
@@ -31024,6 +31101,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在設定中選擇外部 App。"
+          }
+        }
+      }
+    },
+    "Choose another account" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "অন্য অ্যাকাউন্ট বেছে নিন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige otra cuenta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir un autre compte"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दूसरा खाता चुनें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegli un altro account"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のアカウントを選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 계정 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha outra conta"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите другую учётную запись"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välj ett annat konto"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择其他账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇其他帳號"
           }
         }
       }
@@ -47990,6 +48144,83 @@
         }
       }
     },
+    "Default login" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ডিফল্ট লগইন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicio de sesión predeterminado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion par défaut"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिफ़ॉल्ट लॉगिन"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accesso predefinito"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デフォルトのログイン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기본 로그인"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Login padrão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Основная учётная запись"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardinloggning"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认登录账户"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設登入帳號"
+          }
+        }
+      }
+    },
     "Default session agent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -54696,78 +54927,78 @@
         }
       }
     },
-    "Experimental. Chats with Claude go through the claude-agent-acp program. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+    "Chats use built-in ACP by default. Enable claude-agent-acp for the next session." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "পরীক্ষামূলক। Claude-এর সঙ্গে চ্যাট claude-agent-acp প্রোগ্রামের মাধ্যমে চলে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+            "value" : "চ্যাটে ডিফল্টভাবে বিল্ট-ইন ACP ব্যবহৃত হয়। পরবর্তী সেশনের জন্য claude-agent-acp চালু করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimental. Los chats con Claude pasan por el programa claude-agent-acp. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+            "value" : "Los chats usan el ACP integrado por defecto. Activa claude-agent-acp para la próxima sesión."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Expérimental. Les discussions avec Claude passent par le programme claude-agent-acp. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+            "value" : "Les discussions utilisent l’ACP intégré par défaut. Activez claude-agent-acp pour la prochaine session."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "प्रायोगिक। Claude के साथ चैट claude-agent-acp प्रोग्राम से होकर जाती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+            "value" : "चैट में डिफ़ॉल्ट रूप से बिल्ट-इन ACP इस्तेमाल होता है। अगले सत्र के लिए claude-agent-acp चालू करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sperimentale. Le chat con Claude passano per il programma claude-agent-acp. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+            "value" : "Le chat usano l’ACP integrato per impostazione predefinita. Attiva claude-agent-acp per la prossima sessione."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "試験的な機能です。Claudeとのチャットはclaude-agent-acpプログラムを経由します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+            "value" : "通常は内蔵 ACP を使用します。オンにすると次のセッションから claude-agent-acp を使用します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "실험적 기능입니다. Claude와의 채팅이 claude-agent-acp 프로그램을 거칩니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+            "value" : "채팅은 기본적으로 내장 ACP를 사용합니다. 켜면 다음 세션부터 claude-agent-acp 프로그램을 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimental. As conversas com o Claude passam pelo programa claude-agent-acp. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+            "value" : "As conversas usam o ACP integrado por padrão. Ative claude-agent-acp para a próxima sessão."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Экспериментально. Чаты с Claude идут через программу claude-agent-acp. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+            "value" : "По умолчанию чаты используют встроенный ACP. Включите claude-agent-acp для следующего сеанса."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Experimentellt. Chattar med Claude går via programmet claude-agent-acp. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+            "value" : "Chattar använder inbyggd ACP som standard. Aktivera claude-agent-acp för nästa session."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "实验性功能。与 Claude 的聊天会通过 claude-agent-acp 程序进行。在聊天的代理下次启动时生效；终端会话不受影响。"
+            "value" : "聊天默认使用内置 ACP。开启后，下次会话将使用 claude-agent-acp。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "實驗性功能。與 Claude 的聊天會透過 claude-agent-acp 程式進行。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+            "value" : "聊天預設使用內建 ACP。開啟後，下次工作階段將使用 claude-agent-acp。"
           }
         }
       }
@@ -66119,154 +66350,154 @@
         }
       }
     },
-    "Install claude-agent-acp, or Claude chats cannot start." : {
+    "Install claude-agent-acp or turn off external ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp ইনস্টল করুন, নইলে Claude চ্যাট শুরু হবে না।"
+            "value" : "claude-agent-acp ইনস্টল করুন বা বাহ্যিক ACP বন্ধ করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instala claude-agent-acp; sin él, los chats de Claude no pueden iniciarse."
+            "value" : "Instala claude-agent-acp o desactiva el ACP externo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installez claude-agent-acp, sinon les discussions Claude ne peuvent pas démarrer."
+            "value" : "Installez claude-agent-acp ou désactivez l’ACP externe."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp इंस्टॉल करें, नहीं तो Claude चैट शुरू नहीं हो सकतीं।"
+            "value" : "claude-agent-acp इंस्टॉल करें या बाहरी ACP बंद करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installa claude-agent-acp, altrimenti le chat di Claude non possono avviarsi."
+            "value" : "Installa claude-agent-acp o disattiva l’ACP esterno."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acpをインストールしてください。ないとClaudeのチャットを開始できません。"
+            "value" : "claude-agent-acp をインストールするか、外部 ACP をオフにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "claude-agent-acp를 설치하세요. 없으면 Claude 채팅을 시작할 수 없습니다."
+            "value" : "claude-agent-acp 프로그램을 설치하거나 외부 ACP를 끄세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale o claude-agent-acp; sem ele, as conversas do Claude não podem começar."
+            "value" : "Instale claude-agent-acp ou desative o ACP externo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите claude-agent-acp, иначе чаты Claude не запустятся."
+            "value" : "Установите claude-agent-acp или отключите внешний ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installera claude-agent-acp, annars kan Claude-chattar inte starta."
+            "value" : "Installera claude-agent-acp eller stäng av extern ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请安装 claude-agent-acp，否则 Claude 聊天无法启动。"
+            "value" : "请安装 claude-agent-acp 或关闭外部 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請安裝 claude-agent-acp，否則 Claude 聊天無法啟動。"
+            "value" : "請安裝 claude-agent-acp 或關閉外部 ACP。"
           }
         }
       }
     },
-    "Install codex-acp, or Codex chats cannot start." : {
+    "Install codex-acp or turn off external ACP." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp ইনস্টল করুন, নইলে Codex চ্যাট শুরু হবে না।"
+            "value" : "codex-acp ইনস্টল করুন বা বাহ্যিক ACP বন্ধ করুন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instala codex-acp; sin él, los chats de Codex no pueden iniciarse."
+            "value" : "Instala codex-acp o desactiva el ACP externo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installez codex-acp, sinon les discussions Codex ne peuvent pas démarrer."
+            "value" : "Installez codex-acp ou désactivez l’ACP externe."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp इंस्टॉल करें, नहीं तो Codex चैट शुरू नहीं हो सकतीं।"
+            "value" : "codex-acp इंस्टॉल करें या बाहरी ACP बंद करें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installa codex-acp, altrimenti le chat di Codex non possono avviarsi."
+            "value" : "Installa codex-acp o disattiva l’ACP esterno."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acpをインストールしてください。ないとCodexのチャットを開始できません。"
+            "value" : "codex-acp をインストールするか、外部 ACP をオフにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "codex-acp를 설치하세요. 없으면 Codex 채팅을 시작할 수 없습니다."
+            "value" : "codex-acp 프로그램을 설치하거나 외부 ACP를 끄세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instale o codex-acp; sem ele, as conversas do Codex não podem começar."
+            "value" : "Instale codex-acp ou desative o ACP externo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Установите codex-acp, иначе чаты Codex не запустятся."
+            "value" : "Установите codex-acp или отключите внешний ACP."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installera codex-acp, annars kan Codex-chattar inte starta."
+            "value" : "Installera codex-acp eller stäng av extern ACP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请安装 codex-acp，否则 Codex 聊天无法启动。"
+            "value" : "请安装 codex-acp 或关闭外部 ACP。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請安裝 codex-acp，否則 Codex 聊天無法啟動。"
+            "value" : "請安裝 codex-acp 或關閉外部 ACP。"
           }
         }
       }
@@ -120066,6 +120297,83 @@
         }
       }
     },
+    "Scheduled runs require an agent using the default login." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "নির্ধারিত কাজ চালাতে এজেন্টকে ডিফল্ট লগইন ব্যবহার করতে হবে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las ejecuciones programadas requieren un agente que use el inicio de sesión predeterminado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les exécutions planifiées nécessitent un agent utilisant la connexion par défaut."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शेड्यूल किए गए कामों के लिए एजेंट को डिफ़ॉल्ट लॉगिन का इस्तेमाल करना होगा।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le esecuzioni pianificate richiedono un agente che utilizzi l’accesso predefinito."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スケジュール実行には、デフォルトのログインを使用するエージェントが必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "예약 실행에는 기본 로그인을 사용하는 에이전트가 필요합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As execuções agendadas exigem um agente que use o login padrão."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для запуска по расписанию агент должен использовать основную учётную запись."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schemalagda körningar kräver en agent som använder standardinloggningen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定时运行需要使用默认登录账户的智能体。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排程執行需要使用預設登入帳號的代理程式。"
+          }
+        }
+      }
+    },
     "Scheduled Templates" : {
       "localizations" : {
         "bn" : {
@@ -123513,6 +123821,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工作階段無法使用。"
+          }
+        }
+      }
+    },
+    "Session log" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "সেশনের লগ"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro de sesión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Journal de session"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सत्र लॉग"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro della sessione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションログ"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "세션 로그"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registro da sessão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Журнал сеанса"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sessionslogg"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作階段記錄"
           }
         }
       }
@@ -159636,154 +160021,154 @@
         }
       }
     },
-    "Use ACP for Claude chats" : {
+    "Use external ACP for Claude chats" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude চ্যাটের জন্য ACP ব্যবহার করুন"
+            "value" : "Claude চ্যাটের জন্য বাহ্যিক ACP ব্যবহার করুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP para los chats de Claude"
+            "value" : "Usar ACP externo para los chats de Claude"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utiliser ACP pour les discussions Claude"
+            "value" : "Utiliser un ACP externe pour les discussions Claude"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude चैट के लिए ACP का उपयोग करें"
+            "value" : "Claude चैट के लिए बाहरी ACP इस्तेमाल करें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usa ACP per le chat di Claude"
+            "value" : "Usa ACP esterno per le chat di Claude"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ClaudeのチャットにACPを使用"
+            "value" : "Claude チャットで外部 ACP を使用"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 채팅에 ACP 사용"
+            "value" : "Claude 채팅에 외부 ACP 사용"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP nas conversas do Claude"
+            "value" : "Usar ACP externo nas conversas do Claude"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Использовать ACP для чатов Claude"
+            "value" : "Использовать внешний ACP для чатов Claude"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Använd ACP för Claude-chattar"
+            "value" : "Använd extern ACP för Claude-chattar"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 聊天使用 ACP"
+            "value" : "为 Claude 聊天使用外部 ACP"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude 聊天使用 ACP"
+            "value" : "為 Claude 聊天使用外部 ACP"
           }
         }
       }
     },
-    "Use ACP for Codex chats" : {
+    "Use external ACP for Codex chats" : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex চ্যাটের জন্য ACP ব্যবহার করুন"
+            "value" : "Codex চ্যাটের জন্য বাহ্যিক ACP ব্যবহার করুন"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP para los chats de Codex"
+            "value" : "Usar ACP externo para los chats de Codex"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Utiliser ACP pour les discussions Codex"
+            "value" : "Utiliser un ACP externe pour les discussions Codex"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex चैट के लिए ACP का उपयोग करें"
+            "value" : "Codex चैट के लिए बाहरी ACP इस्तेमाल करें"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usa ACP per le chat di Codex"
+            "value" : "Usa ACP esterno per le chat di Codex"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CodexのチャットにACPを使用"
+            "value" : "Codex チャットで外部 ACP を使用"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 채팅에 ACP 사용"
+            "value" : "Codex 채팅에 외부 ACP 사용"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Usar ACP nas conversas do Codex"
+            "value" : "Usar ACP externo nas conversas do Codex"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Использовать ACP для чатов Codex"
+            "value" : "Использовать внешний ACP для чатов Codex"
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Använd ACP för Codex-chattar"
+            "value" : "Använd extern ACP för Codex-chattar"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 聊天使用 ACP"
+            "value" : "为 Codex 聊天使用外部 ACP"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 聊天使用 ACP"
+            "value" : "為 Codex 聊天使用外部 ACP"
           }
         }
       }

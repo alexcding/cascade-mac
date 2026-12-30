@@ -155,10 +155,10 @@ fn find_limits(value: &Value) -> Option<Value> {
 /// Codex's rate limits: live from its CLI, or failing that (no `codex`, signed out, offline) the
 /// last ones a session log recorded.
 pub(crate) async fn codex_limits() -> Option<Value> {
-    match codex_live_limits().await {
-        Some(limits) => Some(limits),
-        None => tokio::task::spawn_blocking(codex_logged_limits).await.ok().flatten(),
-    }
+    let live = codex_live_limits().await;
+    if live.is_some() { return live; }
+    let root = home()?.join(".codex/sessions");
+    tokio::task::spawn_blocking(move || codex_logged_limits(root)).await.ok().flatten()
 }
 
 /// The limits as `codex app-server` reports them over JSON-RPC right now, the way Codex's own
@@ -195,8 +195,7 @@ fn is_response(line: &str, id: u64) -> bool {
 /// The last limits a session log recorded, from the newest log that has any. A session just
 /// opened has none until its first turn, so this walks back through older logs rather than
 /// report nothing.
-fn codex_logged_limits() -> Option<Value> {
-    let root = home()?.join(".codex/sessions");
+fn codex_logged_limits(root: PathBuf) -> Option<Value> {
     let logs = numbered(&root)
         .into_iter()
         .flat_map(|year| numbered(&year))
@@ -213,7 +212,10 @@ fn codex_logged_limits() -> Option<Value> {
             files.into_iter().map(|(_, path)| path)
         });
     let value = logs.take(20).find_map(|path| latest_limits(&path))?;
-    codex_windows([&value["primary"], &value["secondary"]], "used_percent", "window_minutes", "resets_at")
+    let mut limits = codex_windows([&value["primary"], &value["secondary"]], "used_percent", "window_minutes", "resets_at")?;
+    // xswap shares these logs across logins. They identify no current account.
+    limits["source"] = json!("sessionLog");
+    Some(limits)
 }
 
 /// Codex's windows as session and weekly. Codex names them primary and secondary, and which is
@@ -269,6 +271,20 @@ fn latest_limits(path: &std::path::Path) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logged_fallback_keeps_the_source_of_the_newest_limits() {
+        let root = tempfile::tempdir().unwrap();
+        for (day, used, login) in [("01", 10, "default"), ("02", 75, "alternate")] {
+            let dir = root.path().join("2026/12").join(day);
+            fs::create_dir_all(&dir).unwrap();
+            let row = json!({"rate_limits":{"primary":{"used_percent":used,"window_minutes":300}}});
+            fs::write(dir.join(format!("{login}.jsonl")), row.to_string()).unwrap();
+        }
+        let limits = codex_logged_limits(root.path().to_owned()).unwrap();
+        assert_eq!(limits["session"]["usedPct"], 75.0);
+        assert_eq!(limits["source"], "sessionLog");
+    }
 
     // Both spellings land in the same lanes, by window length: a lone seven-day window is
     // weekly even when Codex calls it primary.

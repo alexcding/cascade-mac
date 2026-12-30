@@ -792,6 +792,22 @@ mod tests {
     }
 
     #[test]
+    fn both_agents_keep_image_markdown_for_the_chat_renderer() {
+        let reply = "Usage\n\n![Account usage](macos/.build/usage%20preview.png)";
+        let mut claude = Builder::new("/w");
+        claude.claude(&json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"text","text":reply}
+        ]}}), "a".into());
+        let mut codex = Builder::new("/w");
+        codex.codex(&json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[
+            {"type":"output_text","text":reply}
+        ]}}), "b".into());
+        for builder in [claude, codex] {
+            assert_eq!(builder.turns[0]["blocks"][0]["text"], reply);
+        }
+    }
+
+    #[test]
     fn claude_groups_an_agent_run_into_one_turn_with_results_attached() {
         let mut builder = Builder::new("/w");
         for (index, line) in [

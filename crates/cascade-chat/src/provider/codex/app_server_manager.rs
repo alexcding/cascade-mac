@@ -101,16 +101,6 @@ pub fn is_non_fatal_codex_error_message(message: &str) -> bool {
     NON_FATAL_CODEX_ERROR_SNIPPETS.iter().any(|snippet| normalized.contains(snippet))
 }
 
-/// Synara `approvalSessionGrantWidensSessionPolicy` (packages/shared/src/approvalSessionGrant.ts:15):
-/// whether "always allow this session" on a request of this kind widens the whole session.
-pub fn approval_session_grant_widens_session_policy(request_kind: Option<ProviderRequestKind>) -> bool {
-    match request_kind {
-        Some(ProviderRequestKind::Command | ProviderRequestKind::FileRead | ProviderRequestKind::FileChange) => true,
-        Some(ProviderRequestKind::Permissions | ProviderRequestKind::Tool) => false,
-        None => true,
-    }
-}
-
 /// Synara `PendingApprovalRequest` (codexAppServerManager.ts:128)
 #[derive(Clone, Debug)]
 struct PendingApprovalRequest {
@@ -591,13 +581,6 @@ pub fn map_codex_runtime_mode_to_turn_overrides(runtime_mode: RuntimeMode) -> Co
     }
 }
 
-/// Synara `CODEX_ALWAYS_ALLOW_SESSION_TURN_OVERRIDES` (codexAppServerManager.ts:819)
-pub const CODEX_ALWAYS_ALLOW_SESSION_TURN_OVERRIDES: CodexTurnOverrides = CodexTurnOverrides {
-    approval_policy: "never",
-    approvals_reviewer: "user",
-    sandbox_policy_type: "dangerFullAccess",
-};
-
 /// Synara `resolveCodexModelForAccount` (codexAppServerManager.ts:838)
 pub fn resolve_codex_model_for_account(model: Option<String>, account: &CodexAccountSnapshot) -> Option<String> {
     if model.as_deref() != Some(CODEX_SPARK_MODEL) || account.spark_enabled {
@@ -953,7 +936,6 @@ pub struct CodexAppServerManager {
     terminate: Mutex<Option<Box<dyn FnMut() + Send>>>,
     pending_approvals: Vec<PendingApprovalRequest>,
     pending_user_inputs: Vec<PendingUserInputRequest>,
-    session_approval_override: Option<CodexTurnOverrides>,
     collab_receiver_turns: RecentCache<TurnId>,
     collab_receiver_parents: RecentCache<String>,
     /// Synara `reviewTurnIds`: the turns of a native review run (`review/start`).
@@ -1017,7 +999,6 @@ impl CodexAppServerManager {
             terminate: Mutex::new(None),
             pending_approvals: Vec::new(),
             pending_user_inputs: Vec::new(),
-            session_approval_override: None,
             collab_receiver_turns: RecentCache::default(),
             collab_receiver_parents: RecentCache::default(),
             review_turn_ids: HashSet::new(),
@@ -1224,6 +1205,14 @@ impl CodexAppServerManager {
     pub async fn send_turn(&mut self, input: CodexAppServerSendTurnInput) -> Result<ProviderTurnStartResult> {
         self.require_session()?;
 
+        if input.input.as_deref() == Some(crate::provider::acp::adapter::COMPACT)
+            && input.attachments.as_ref().is_none_or(Vec::is_empty)
+            && input.skills.as_ref().is_none_or(Vec::is_empty)
+            && input.mentions.as_ref().is_none_or(Vec::is_empty)
+        {
+            return self.compact_thread().await;
+        }
+
         // Normal sends never interrupt active work. The orchestration layer decides when a queued
         // follow-up is ready to become a provider turn.
         let turn_input = build_codex_turn_input(CodexTurnInputParts {
@@ -1344,6 +1333,33 @@ impl CodexAppServerManager {
             turn_id,
             resume_cursor: self.session.resume_cursor.clone(),
         })
+    }
+
+    /// A compact request acknowledges with {}. Only the parent turn/started
+    /// notification carries its id. Route other events as usual while waiting.
+    async fn compact_thread(&mut self) -> Result<ProviderTurnStartResult> {
+        self.handle_queued_incoming().await;
+        self.require_session()?;
+        if self.session.active_turn_id.is_some() {
+            return Err(anyhow!("Wait for the current turn before compacting."));
+        }
+        let thread_id = self.provider_thread_id().ok_or_else(|| anyhow!("Missing thread id for compaction."))?;
+        self.send_request("thread/compact/start", json!({ "threadId": thread_id })).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(JSONRPC_STDIO_REQUEST_TIMEOUT_MS);
+        loop {
+            let incoming = tokio::time::timeout_at(deadline, self.next_incoming()).await
+                .map_err(|_| anyhow!("Codex did not report a compaction turn."))?;
+            if !self.handle_incoming(incoming).await {
+                return Err(anyhow!("Codex exited before compaction started."));
+            }
+            if let Some(turn_id) = self.session.active_turn_id.clone() {
+                return Ok(ProviderTurnStartResult {
+                    thread_id: self.session.thread_id.clone(),
+                    turn_id,
+                    resume_cursor: self.session.resume_cursor.clone(),
+                });
+            }
+        }
     }
 
     /// Synara `startReview` (codexAppServerManager.ts:1798): a native review of `target`, run
@@ -1612,19 +1628,6 @@ impl CodexAppServerManager {
         Ok(())
     }
 
-    /// Synara `resolveRemainingSessionApprovalRequests` (codexAppServerManager.ts:2793)
-    async fn resolve_remaining_session_approval_requests(&mut self) -> Result<()> {
-        let (remaining, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_approvals)
-            .into_iter()
-            .partition(|request| approval_session_grant_widens_session_policy(Some(request.request_kind)));
-        self.pending_approvals = kept;
-        for pending_request in remaining {
-            self.resolve_approval_request(&pending_request, ProviderApprovalDecision::AcceptForSession, false)
-                .await?;
-        }
-        Ok(())
-    }
-
     /// Synara `respondToRequest` (codexAppServerManager.ts:2805)
     pub async fn respond_to_request(
         &mut self,
@@ -1639,21 +1642,11 @@ impl CodexAppServerManager {
             .ok_or_else(|| anyhow!("Unknown pending approval request: {request_id}"))?;
         let pending_request = self.pending_approvals.remove(index);
         let is_permission_request = is_permission_approval_request(&pending_request);
-        // The session override widens every later approval, so only a command/file prompt may
-        // set it. A tool call keeps its own channel (`_meta.persist: "session"`).
-        let overrides_session_policy = decision == ProviderApprovalDecision::AcceptForSession
-            && approval_session_grant_widens_session_policy(Some(pending_request.request_kind));
-        if overrides_session_policy {
-            self.session_approval_override = Some(CODEX_ALWAYS_ALLOW_SESSION_TURN_OVERRIDES);
-        }
         self.resolve_approval_request(&pending_request, decision, false).await?;
         if decision == ProviderApprovalDecision::Cancel
             && (is_permission_request || pending_request.request_kind == ProviderRequestKind::Tool)
         {
             self.interrupt_turn(pending_request.turn_id.clone(), pending_request.provider_thread_id.clone()).await?;
-        }
-        if overrides_session_policy {
-            self.resolve_remaining_session_approval_requests().await?;
         }
         Ok(())
     }
@@ -1750,11 +1743,9 @@ impl CodexAppServerManager {
     }
 
     /// Not in Synara, whose ProviderService restarts a session for a new mode. Codex takes its
-    /// permissions on every `turn/start`, so the next turn runs under the new mode; a deliberate
-    /// mode change also ends an "always allow" grant.
+    /// permissions on every `turn/start`, so the next turn runs under the new mode.
     pub fn set_runtime_mode(&mut self, runtime_mode: RuntimeMode) -> Result<()> {
         self.require_session()?;
-        self.session_approval_override = None;
         self.update_session(|session| session.runtime_mode = runtime_mode);
         Ok(())
     }
@@ -2244,12 +2235,6 @@ impl CodexAppServerManager {
                     .flatten(),
                 mcp_session_persistence_advertised,
             };
-            // A session grant answers the command/file prompts it came from.
-            if self.session_approval_override.is_some() && approval_session_grant_widens_session_policy(Some(request_kind)) {
-                return self
-                    .resolve_approval_request(&pending_request, ProviderApprovalDecision::AcceptForSession, false)
-                    .await;
-            }
             self.pending_approvals.push(pending_request);
             request_id = Some(approval_id);
         }
@@ -2406,11 +2391,10 @@ impl CodexAppServerManager {
         }
     }
 
-    /// Synara `resolveCodexTurnOverrides` (codexAppServerManager.ts:827): "always allow" is live
-    /// session state, re-sent on every turn.
     fn resolve_codex_turn_overrides(&self) -> CodexTurnOverrides {
-        self.session_approval_override
-            .unwrap_or_else(|| map_codex_runtime_mode_to_turn_overrides(self.session.runtime_mode))
+        // Codex owns the scope of acceptForSession. A tool grant must never
+        // change the sandbox or the approval policy for the next turn.
+        map_codex_runtime_mode_to_turn_overrides(self.session.runtime_mode)
     }
 
     /// Synara `resolveCollaborationRoute` (codexAppServerManager.ts:4957)

@@ -135,6 +135,7 @@ private actor SessionBackend: BackendTransport {
 /// `conversation-<id>` in a stub agent.
 @MainActor private final class SessionHarness {
     let fixture: DaemonFixture
+    let defaults = TestDefaults.store("session-app")
     let runtime: SessionRuntime
     let model: AppViewModel
     private let ids: [String]
@@ -149,7 +150,7 @@ private actor SessionBackend: BackendTransport {
         self.ids = ids
         runtime = SessionRuntime(worktree: fixture.directory.path, ids: ids, unreserved: unreserved, missing: missingOnDisk)
         model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }), backendRuntime: runtime,
-            shellFactory: NativeShellFeatureFactory(preferences: TestDefaults.store("session-app"), fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
+            shellFactory: NativeShellFeatureFactory(preferences: defaults, fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
             welcomeStore: TransientWelcomeStore(shown: true),
             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     }
@@ -207,6 +208,28 @@ private actor SessionBackend: BackendTransport {
         control.close()
         if let daemon { kill(daemon, SIGTERM) }
         fixture.remove()
+    }
+}
+
+@MainActor struct ScheduledAccountTests {
+    @Test(.timeLimit(.minutes(1))) func scheduledPromptRefusesAnAlreadyRunningManagedAgent() async throws {
+        let app = try SessionHarness(sessions: ["scheduled"])
+        defer { app.tearDown() }
+        let bin = app.fixture.directory.appendingPathComponent("bin")
+        try FileManager.default.copyItem(at: bin.appendingPathComponent("claude"), to: bin.appendingPathComponent("cswap"))
+        AccountProvider.claude.store(.saved("work"), in: app.defaults)
+        try await app.start()
+        try await app.openAll()
+        let terminal = try #require(app.terminal("scheduled"))
+        #expect(terminal.launchedAccount == .saved("work"))
+        #expect(app.launches().first?.contains("run work --") == true)
+        AccountProvider.claude.store(.standard, in: app.defaults)
+        app.model.automationLaunch(.init(taskID: "scheduled", prompt: "scheduled prompt", fresh: false,
+                                         automation: "Daily", automationID: "daily", key: "run"))
+        let reason = String(localized: "Scheduled runs require an agent using the default login.")
+        try await sessionEventually { app.model.error?.contains(reason) == true }
+        #expect(app.launches().count == 1)
+        try await app.finish()
     }
 }
 

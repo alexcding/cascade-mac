@@ -335,6 +335,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/automations/{id}/run", post(automation::routes::run_now))
         .route("/api/automations/{id}/launch", post(automation::routes::launch_report))
         .route("/api/cli-tools", get(integrations::cli_tools))
+        .route("/api/codex-swap/accounts", get(integrations::codex_swap_accounts).post(integrations::add_codex_account))
+        .route("/api/codex-swap/install", post(integrations::install_codex_swap))
+        .route("/api/claude-swap/accounts", get(integrations::claude_swap_accounts).post(integrations::add_claude_account))
+        .route("/api/claude-swap/install", post(integrations::install_claude_swap))
         .route("/api/agent-hooks", get(integrations::agent_hooks).post(integrations::update_hooks))
         .route(
             "/api/agent-hooks/{cli}",

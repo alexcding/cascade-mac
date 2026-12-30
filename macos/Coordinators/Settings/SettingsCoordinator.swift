@@ -107,8 +107,11 @@ extension AppCoordinator {
             guard let child, !child.retired, child.isOwned() else { return false }
             return child.canPresent()
         }
-        model.clis.canAct = { [weak child] in
-            guard let child, !child.retired, child.isOwned(), child.model.active, child.model.section == .clis else { return false }
+        model.clis.canAct = { [weak self, weak child] in
+            guard let child, !child.retired, child.isOwned(), child.model.active, child.model.section.usesCLITools else { return false }
+            // An authorized account action belongs to this Settings window. A sheet on
+            // another window, or the account sheet finishing dismissal, must not drop it.
+            if child.model.section == .accounts { return self?.settingsPresented == true }
             return child.canPresent()
         }
         settingsCoordinator = child

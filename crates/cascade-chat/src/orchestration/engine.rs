@@ -49,9 +49,8 @@ use crate::{
         attachment_projection::{
             attachment_relative_path, resolve_attachment_path_by_id, resolve_attachment_relative_path, StoredAttachment,
         },
-        acp::OverAcp,
-        claude_driver::ClaudeDriver,
-        codex_driver::CodexDriver,
+        acp::{AcpAgent, ExternalAcp},
+        driver::ChatDriver,
         process::Spawner,
     },
     text_generation::TextGeneration,
@@ -73,7 +72,7 @@ pub const STREAMING_SAVE_INTERVAL: Duration = Duration::from_millis(250);
 /// How many threads the engine keeps in memory beyond those with work in flight; the least
 /// recently used idle one is let go past it, and read again from `chat.db` when next needed.
 pub const MAX_IDLE_THREADS_IN_MEMORY: usize = 32;
-/// As Alma's (`acpsession/manager.go`): an agent over ACP, which is two or three processes, is ended once
+/// As Alma's (`acpsession/manager.go`): an external ACP agent, which is two or three processes, is ended once
 /// it has done nothing this long, and sooner when more than this many wait. The next message resumes it.
 pub const AGENT_IDLE: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_AGENTS_KEPT: usize = 4;
@@ -88,8 +87,8 @@ pub struct ChatEngineConfig {
     pub spawner: Arc<dyn Spawner>,
     /// The providers; `None` is Claude and Codex, reading attachments from `data_dir/attachments`.
     pub adapters: Option<Vec<Arc<dyn ProviderAdapter>>>,
-    /// Whose sessions start over ACP; read as each starts.
-    pub over_acp: OverAcp,
+    /// Which providers launch an external ACP helper; read as each starts.
+    pub external_acp: ExternalAcp,
     /// Hears every [`ChatEngineEvent`], on the engine's task: it must not block.
     pub publish: Arc<dyn Fn(ChatEngineEvent) + Send + Sync>,
     /// How checkpoints run git; `None` is the `git` on `PATH`.
@@ -108,7 +107,7 @@ impl ChatEngineConfig {
             data_dir: data_dir.into(),
             spawner: Arc::new(crate::provider::process::ProcessSpawner),
             adapters: None,
-            over_acp: Default::default(),
+            external_acp: Default::default(),
             publish,
             git: None,
             text_generation: None,
@@ -179,7 +178,7 @@ enum Request {
     ShellSnapshot { reply: oneshot::Sender<Result<OrchestrationShellSnapshot>> },
     Conversations { reply: oneshot::Sender<Result<HashSet<String>>> },
     RunningTurn { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<TurnId>>> },
-    OverAcp { thread_id: ThreadId, reply: oneshot::Sender<Option<bool>> },
+    ExternalAcp { thread_id: ThreadId, reply: oneshot::Sender<Option<bool>> },
     LiveTurnPatch {
         thread_id: ThreadId,
         turn_id: TurnId,
@@ -215,10 +214,9 @@ impl ChatEngine {
         let attachments_dir = config.data_dir.join("attachments");
         let store = ChatStore::open(&config.data_dir.join("chat.db"))?;
         let adapters: Vec<Arc<dyn ProviderAdapter>> = config.adapters.unwrap_or_else(|| {
-            vec![
-                Arc::new(ClaudeDriver::new(attachments_dir.clone(), config.over_acp.claude.clone())) as Arc<dyn ProviderAdapter>,
-                Arc::new(CodexDriver::new(attachments_dir.clone(), config.over_acp.codex.clone())),
-            ]
+            [AcpAgent::Claude, AcpAgent::Codex].into_iter()
+                .map(|agent| Arc::new(ChatDriver::new(agent, &attachments_dir, config.external_acp.of(agent).clone())) as Arc<dyn ProviderAdapter>)
+                .collect()
         });
         let live_diff: HashSet<String> = adapters
             .iter()
@@ -433,9 +431,9 @@ impl ChatEngine {
         self.ask(|reply| Request::RunningTurn { thread_id, reply }).await?
     }
 
-    /// Whether the thread's session is driven over ACP, or `None` with no session running.
-    pub async fn over_acp(&self, thread_id: ThreadId) -> Result<Option<bool>> {
-        self.ask(|reply| Request::OverAcp { thread_id, reply }).await
+    /// Whether the thread uses an external ACP helper, or `None` with no session running.
+    pub async fn external_acp(&self, thread_id: ThreadId) -> Result<Option<bool>> {
+        self.ask(|reply| Request::ExternalAcp { thread_id, reply }).await
     }
 
     /// Appends `activity` to the thread for `turn_id`, as Synara's gateway does with
@@ -772,8 +770,8 @@ impl Actor {
             Request::Conversations { reply } => {
                 let _ = reply.send(self.store.provider_conversation_ids().await);
             }
-            Request::OverAcp { thread_id, reply } => {
-                let _ = reply.send(self.live_session(&thread_id).map(|live| live.handle.is_over_acp()));
+            Request::ExternalAcp { thread_id, reply } => {
+                let _ = reply.send(self.live_session(&thread_id).map(|live| live.handle.uses_external_acp()));
             }
             Request::RunningTurn { thread_id, reply } => {
                 let running = |thread: &OrchestrationThread| {
@@ -1214,10 +1212,10 @@ impl Actor {
         }
     }
 
-    /// Asks the agents over ACP that have been at rest too long whether they are at nothing.
+    /// Asks external ACP agents that have been at rest too long whether they are at nothing.
     fn ask_idle_agents(&self) {
         let now = Instant::now();
-        let resting = self.sessions.iter().filter(|(id, live)| live.handle.is_over_acp() && live.handle.is_alive() && self.at_rest(id));
+        let resting = self.sessions.iter().filter(|(id, live)| live.handle.uses_external_acp() && live.handle.is_alive() && self.at_rest(id));
         let mut resting: Vec<_> = resting.map(|(id, live)| (live.heard, id, live)).collect();
         resting.sort_by_key(|(heard, ..)| *heard);
         let past_kept = resting.len().saturating_sub(IDLE_AGENTS_KEPT);

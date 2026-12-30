@@ -396,10 +396,10 @@ import XCTest
         let shown = native.rowsShown
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("toggled") { native.rowsShown == shown + 1 }
-        for index in 0...ChatRows.kept { _ = await ChatRows.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
+        for index in 0...ChatRowsBridge.kept { _ = await ChatRowsBridge.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("read again and toggled") { native.rowsShown == shown + 3 }
-        for index in 0...ChatRows.kept { await ChatRows.shared.forget("other-\(index)") }
+        for index in 0...ChatRowsBridge.kept { await ChatRowsBridge.shared.forget("other-\(index)") }
     }
 
     /// A step is a row alone, and what is in it is asked for as it is opened: a wheel while it takes a while, and another try when it fails.

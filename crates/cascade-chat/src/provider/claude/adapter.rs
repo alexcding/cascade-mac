@@ -1784,7 +1784,6 @@ struct ClaudeSessionContext {
     current_auto_compact_window: Option<u64>,
     resume_session_id: Option<String>,
     pending_approvals: HashMap<String, PendingApproval>,
-    approvals_always_allowed_for_session: bool,
     pending_user_inputs: HashMap<String, PendingUserInput>,
     turn_count: u64,
     in_flight_tools: Vec<(i64, ToolInFlight)>,
@@ -1916,7 +1915,6 @@ async fn run_session(
         current_auto_compact_window: plan.auto_compact_window,
         resume_session_id: plan.session_id.clone(),
         pending_approvals: HashMap::new(),
-        approvals_always_allowed_for_session: false,
         pending_user_inputs: HashMap::new(),
         turn_count: resume_state.turn_count.unwrap_or(0),
         in_flight_tools: Vec::new(),
@@ -2803,17 +2801,7 @@ impl ClaudeSessionContext {
 
         let result = match decision {
             ProviderApprovalDecision::Accept | ProviderApprovalDecision::AcceptForSession => {
-                // Only command and file prompts widen the whole session; a tool grant stays
-                // scoped to that tool through the CLI's permission suggestions.
-                let widens = matches!(
-                    pending.request_type,
-                    CanonicalRequestType::CommandExecutionApproval
-                        | CanonicalRequestType::FileReadApproval
-                        | CanonicalRequestType::FileChangeApproval
-                );
-                if decision == ProviderApprovalDecision::AcceptForSession && self.session.runtime_mode != RuntimeMode::Auto && widens {
-                    self.approvals_always_allowed_for_session = true;
-                }
+                // Let Claude apply only the requested session-scoped suggestions.
                 PermissionResult::Allow {
                     updated_input: pending.tool_input.clone(),
                     updated_permissions: if decision == ProviderApprovalDecision::AcceptForSession {
@@ -4460,7 +4448,6 @@ impl ClaudeSessionContext {
         // draws the turn's checklist, and a prompt for every step would bury the work.
         let runtime_mode = self.session.runtime_mode;
         if runtime_mode == RuntimeMode::FullAccess
-            || self.approvals_always_allowed_for_session
             || request.tool_name == CLAUDE_UPDATE_PLAN_TOOL_NAME
         {
             let allow = PermissionResult::Allow { updated_input: tool_input, updated_permissions: None };
@@ -4529,6 +4516,7 @@ impl ClaudeSessionContext {
         let interaction_turn_id = self
             .current_turn_id()
             .or_else(|| request.agent_id.as_ref().and(self.last_turn_id.clone()));
+        let mut field_ids = HashSet::new();
         let questions: Vec<UserInputQuestion> = request
             .input
             .get("questions")
@@ -4537,9 +4525,13 @@ impl ClaudeSessionContext {
             .flatten()
             .enumerate()
             .map(|(idx, q)| {
-                let header = q.get("header").and_then(Value::as_str);
+                let header = q.get("header").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let mut id = header.map(str::to_owned).unwrap_or_else(|| format!("q-{idx}"));
+                while !field_ids.insert(id.clone()) {
+                    id.push_str(&format!("-{idx}"));
+                }
                 UserInputQuestion {
-                    id: header.map(str::to_owned).unwrap_or_else(|| format!("q-{idx}")),
+                    id,
                     header: header.map(str::to_owned).unwrap_or_else(|| format!("Question {}", idx + 1)),
                     question: q.get("question").and_then(Value::as_str).unwrap_or_default().to_owned(),
                     options: q
@@ -5013,7 +5005,8 @@ impl ClaudeSessionContext {
 
     /// Synara `respondToUserInput` (ClaudeAdapter.ts:7449)
     async fn respond_to_user_input(&mut self, request_id: &ApprovalRequestId, answers: ProviderUserInputAnswers) -> Result<()> {
-        if !self.settle_pending_user_input(request_id.as_str(), answers, false).await {
+        let cancelled = answers.is_empty();
+        if !self.settle_pending_user_input(request_id.as_str(), answers, cancelled).await {
             bail!("Unknown pending user-input request: {request_id}");
         }
         Ok(())
@@ -5027,9 +5020,6 @@ impl ClaudeSessionContext {
         self.session.runtime_mode = mode;
         let permission_mode = claude_permission_mode(mode, None);
         self.base_permission_mode = permission_mode;
-        if mode != RuntimeMode::FullAccess {
-            self.approvals_always_allowed_for_session = false;
-        }
         let in_plan = self.turn_state.as_ref().is_some_and(|t| t.interaction_mode == ProviderInteractionMode::Plan);
         if !in_plan {
             let mode = permission_mode.unwrap_or("default");
@@ -6167,19 +6157,25 @@ mod tests {
         let ask = json!({
             "type": "control_request", "request_id": "ask-1",
             "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_q",
-                "input": { "questions": [{ "header": "Color", "question": "Which color?", "options": [{ "label": "red", "description": "" }] }] } },
+                "input": { "questions": [
+                    { "header": "Color", "question": "Which color?", "options": [{ "label": "red", "description": "" }] },
+                    { "header": "Color", "question": "Which background?", "options": [{ "label": "blue", "description": "" }] }
+                ] } },
         });
         child.stdout.write_all(format!("{ask}\n").as_bytes()).await.unwrap();
         let mut seen = Vec::new();
         let requested = next_until(&mut events, &mut seen, "user-input.requested").await;
         let request_id = ApprovalRequestId::new(requested.request_id.unwrap().as_str());
         let mut answers = BTreeMap::new();
-        answers.insert("Color".to_owned(), ProviderUserInputAnswer::Text("red".into()));
+        let ProviderRuntimeEventBody::UserInputRequested(form) = requested.body else { unreachable!() };
+        assert_ne!(form.questions[0].id, form.questions[1].id);
+        answers.insert(form.questions[0].id.clone(), ProviderUserInputAnswer::Text("red".into()));
+        answers.insert(form.questions[1].id.clone(), ProviderUserInputAnswer::Text("blue".into()));
         handle.respond_to_user_input(request_id, answers).await.unwrap();
         let response = read_json_line(&mut stdin).await;
         assert_eq!(response["response"]["request_id"], "ask-1");
         assert_eq!(response["response"]["response"]["behavior"], "allow");
-        assert_eq!(response["response"]["response"]["updatedInput"]["answers"], json!({ "Which color?": "red" }));
+        assert_eq!(response["response"]["response"]["updatedInput"]["answers"], json!({ "Which color?": "red", "Which background?": "blue" }));
 
         let exit_plan = json!({
             "type": "control_request", "request_id": "plan-1",

@@ -69,17 +69,8 @@ const AUTH_REQUIRED: i32 = -32000;
 /// Codex's own command that makes a conversation's context smaller.
 pub(crate) const COMPACT: &str = "/compact";
 
-/// `codex-acp`'s name for what a runtime mode allows; `None` for one it has no equal of. Codex's
-/// "ask before everything" (`untrusted`) is one the adapter cannot ask for: its `read-only` leaves
-/// it to Codex when to ask, which is less often.
-pub fn permission_mode(mode: RuntimeMode) -> Option<&'static str> {
-    match mode {
-        RuntimeMode::ApprovalRequired => None,
-        RuntimeMode::Auto => Some("agent"),
-        RuntimeMode::FullAccess => Some(FULL_ACCESS),
-    }
-}
-const FULL_ACCESS: &str = "agent-full-access";
+pub use super::ports::codex::agent_mode::mode as permission_mode;
+use super::ports::codex::agent_mode::FULL_ACCESS;
 
 fn plans(input: &ProviderSendTurnInput) -> bool {
     input.interaction_mode == Some(ProviderInteractionMode::Plan)
@@ -262,7 +253,7 @@ impl AcpAdapter {
 
     pub fn start_session(&self, input: ProviderSessionStartInput, events: EventSink, spawner: Arc<dyn Spawner>) -> ProviderSessionHandle {
         let (commands_tx, commands) = mpsc::unbounded_channel();
-        let handle = ProviderSessionHandle::new_over_acp(input.thread_id.clone(), commands_tx);
+        let handle = ProviderSessionHandle::new_external_acp(input.thread_id.clone(), commands_tx);
         let adapter = self.clone();
         tokio::spawn(async move { adapter.run(input, events, spawner, commands).await });
         handle
@@ -446,7 +437,7 @@ impl AcpAdapter {
         let connection = AcpConnection::open(spawner, &spec).await.map_err(|error| {
             let missing = error.kind() == std::io::ErrorKind::NotFound && !error.to_string().starts_with("Working directory");
             if missing {
-                format!("{name} chats are set to use ACP, but {program} is not installed. Install it with `{install}`, or turn off \"Use ACP for {name} chats\" in Settings → Integrations.")
+                format!("{name} chats are set to use external ACP, but {program} is not installed. Install it with `{install}`, or turn off \"Use external ACP for {name} chats\" in Settings → Integrations.")
             } else {
                 format!("Failed to start {program}: {error}")
             }

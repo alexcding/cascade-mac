@@ -128,7 +128,7 @@ Shells survive a self-relaunch or unexpected app exit. Quit and update restart s
 
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with Rune by one view for the Mac and the iPhone,
 with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff"), an open pull request ("The Pull Requests page") and the file editor ("The file editor") are in it too. It reads a thread itself and lays its work out as Alma does
-(`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
+(`src/output.rs`); both apps give it one through `Services/Chat/ChatRowsBridge.swift`. There is no web page behind a chat, and none to fall back
 to. `SOURCES.md` there says what is from where and how Rune is embedded. Built, it is kept on the
 Mac that built it under a fingerprint of its source (`library.sh`), so a build that finds the same source takes it from there. See "The chat screen".
 
@@ -574,16 +574,15 @@ its `parentThreadId`: lists leave it out (`ChatListStore.visible`), its row in t
 it shows read-only. To take Synara's newer code, port the mapped Rust
 files' upstream diffs by hand.
 
-Chats have a second driver, on by default for Codex where the app brings its program (`chat.rs` `over_acp_unasked`) and off for Claude: ACP, through the `codex-acp` and `claude-agent-acp` programs (`provider/acp/`,
-ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats" and "Use ACP for Claude chats", `chat_acp_codex`, `chat_acp_claude`). `CodexDriver`
-and `ClaudeDriver` (`provider/codex_driver.rs`, `claude_driver.rs`) pick one as a session starts; both name a conversation the same way, so a chat
-moves between them. Codex's Ask mode always takes today's driver, as ACP has no equal of
-it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
-its place, and never with one that writes a rule for later conversations. `codex-acp` comes with the app
-(`Contents/Helpers`, pinned in `macos/scripts/build-codex-acp.sh`; `cli.rs` `locate` takes the app's own copy of a program first); Claude's adapter
-is the person's to install, since its licence does not let us pass it on. `docs/ACP-CHAT.md` has the plan, what to do next and how to
-test it on the real programs (`acp_live.sh`). An agent over ACP at rest ten minutes is ended and
-resumed by the next message, never while a command it left runs (`engine.rs` `ask_idle_agents`).
+Standalone Claude and Codex chats start through `ChatDriver` (`provider/driver.rs`). The default is a native
+ACP v1 session (`provider/acp/native.rs`) per running chat, backed by Claude stream-json or Codex app-server.
+Keep upstream mappings in `acp/ports/` and Cascade policy in `acp/extensions/`. Ask on Codex must enforce
+`untrusted`, reviewer `user` and a read-only sandbox even if an external adapter was selected. Never widen
+one approval to unrelated tools or persist a session grant. Settings → Integrations can opt into external
+helpers for each provider (`chat_acp_codex`, `chat_acp_claude`). A change takes effect at the next agent start.
+The app bundles `codex-acp`. Users can install `claude-agent-acp` separately. Only external sessions have
+the ten-minute idle retirement policy (`engine.rs` `ask_idle_agents`). See `docs/ACP-NATIVE.md` for current
+coverage and `docs/ACP-CHAT.md` for the external adapters and live CLI tests.
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
 own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own that works in the

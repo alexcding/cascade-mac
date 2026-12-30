@@ -137,9 +137,6 @@ pub struct Profile {
     /// The prompt that compacts its conversation, when a prompt can (`provider.compactThread`).
     #[serde(skip)]
     pub compact_prompt: Option<&'static str>,
-    /// The one that does when its chat is driven over ACP, for a CLI that has none of its own.
-    #[serde(skip)]
-    pub acp_compact_prompt: Option<&'static str>,
 }
 
 /// How a CLI takes Cascade's hooks (`integrations`).

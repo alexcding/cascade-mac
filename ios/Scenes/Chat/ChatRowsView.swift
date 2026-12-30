@@ -130,7 +130,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var reading: Task<Void, Never>?
     /// The rows given to the view, and those waiting for it to be this chat's.
     private var shownThread: String?, shownRevision: String?
-    private var waiting: (rows: ChatRows.Rows, thread: String, revision: String?)?
+    private var waiting: (rows: ChatRowsBridge.Rows, thread: String, revision: String?)?
     private var toRender: String?
     private var jumps: Int?, sends: (count: Int, thread: String)?
     private var openedAt: CFTimeInterval = 0, sentAt: CFTimeInterval = 0
@@ -312,7 +312,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let sending = sending
         reading?.cancel()
         reading = Task { [weak self] in
-            let rows = await ChatRows.shared.load(snapshot, revision: revision, of: thread, sending: sending)
+            let rows = await ChatRowsBridge.shared.load(snapshot, revision: revision, of: thread, sending: sending)
             guard !Task.isCancelled, let self else { return }
             guard let rows else { onFailed?(); return }
             waiting = (rows, thread, revision)
@@ -418,7 +418,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             gliding = false
             let thread = shownThread
             Task { [weak self] in
-                guard let thread, let rows = await ChatRows.shared.toggle(key, of: thread), let self, shownThread == thread else { return }
+                guard let thread, let rows = await ChatRowsBridge.shared.toggle(key, of: thread), let self, shownThread == thread else { return }
                 waiting = (rows, thread, nil)
                 give()
                 await askForSteps(of: thread)

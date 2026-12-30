@@ -36,7 +36,7 @@ const SIZE: usize = 1024 * 1024;
 /// How long a session nobody asks for is kept, for one who is back soon.
 const KEPT: Duration = Duration::from_secs(60);
 
-/// How many of this app's own screens are kept: the chats it keeps (`ChatRows.kept`), so one gone back to is as it was left.
+/// How many of this app's own screens are kept: the chats it keeps (`ChatRowsBridge.kept`), so one gone back to is as it was left.
 const SCREENS: usize = 24;
 
 /// The sessions somebody looks at, each read under a lock of its own, and this app's own screens: of its sessions by their ID, and of a

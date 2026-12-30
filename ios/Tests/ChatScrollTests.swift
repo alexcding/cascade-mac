@@ -372,7 +372,7 @@ struct ChatScrollTests {
             let tall = scroller.contentSize.height, y = scroller.contentOffset.y
             let all = Self.thread("parts", turns: 60, from: from)
             // Big ones that are read first keep this one waiting.
-            if late { for n in 0..<60 { Task { [big = ChatPages.mix] in await ChatRows.shared.load(big, revision: "1", of: "big\(from)-\(n)") } } }
+            if late { for n in 0..<60 { Task { [big = ChatPages.mix] in await ChatRowsBridge.shared.load(big, revision: "1", of: "big\(from)-\(n)") } } }
             page.take(thread: "parts", snapshot: all, revision: "1#\(from)", sending: [])
             page.older = more ? .more : .none
             try await Task.sleep(for: .seconds(1.5))

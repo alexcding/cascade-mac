@@ -84,6 +84,7 @@ import AppKit
     private func observeUsage() {
         withObservationTracking {
             let shell = model.shell
+            _ = shell.accountUsage(for: shell.usageAgent)?.snapshot
             _ = shell.usageAgent; _ = shell.usage; _ = shell.usageLoading; _ = shell.usageError
         } onChange: { [weak self] in
             Task { @MainActor in self?.resizeIfOpen(); self?.observeUsage() }

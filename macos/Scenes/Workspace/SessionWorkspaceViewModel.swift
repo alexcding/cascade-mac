@@ -276,6 +276,7 @@ extension WorkspaceServing {
     private var reportedSelection: AgentSelection? {
         agentStatus.flatMap { status in status.model.map { AgentSelection(model: $0, effort: status.effort) } }
     }
+    var accountUsage: [AccountProvider: AgentAccountUsage] = [:]
     /// What the agent is running, as far as anyone can tell: a pending switch, else its status.
     var agentSelection: AgentSelection? { pendingSelection ?? reportedSelection }
     /// Changes whenever the agent finishes a turn, which is when the readout goes stale.

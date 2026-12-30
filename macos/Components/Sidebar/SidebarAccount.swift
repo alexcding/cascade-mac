@@ -232,6 +232,7 @@ final class SidebarUsageRing: NSView {
     let agent: any AgentDriver
     private let shell: ShellStore
     private let ring = Ring()
+    private let title = NSTextField.line(font: .systemFont(ofSize: 12, weight: .medium))
     private let figure = NSTextField.line(font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular), color: .secondaryLabelColor)
     private var observing: Observing?
 
@@ -244,7 +245,7 @@ final class SidebarUsageRing: NSView {
         self.shell = shell
         self.agent = agent
         super.init(frame: .zero)
-        let words = NSStackView(views: [NSTextField.line(agent.shortName, font: .systemFont(ofSize: 12, weight: .medium)), figure])
+        let words = NSStackView(views: [title, figure])
         words.orientation = .vertical
         words.alignment = .leading
         words.spacing = 0
@@ -282,10 +283,12 @@ final class SidebarUsageRing: NSView {
     var ringPercentage: Double? { allowances.first?.remaining }
 
     var details: String {
-        var parts = [agent.shortName]
+        let shared = shell.accountUsage(for: agent.cli) != nil
+        var parts = [shell.quotaLabel(for: agent.cli)]
         parts += allowances.map { String(localized: "\($0.title) \(Int($0.remaining.rounded()))% left") }
         if let usage = shell.usage?.usage(of: agent.cli) {
-            parts.append(String(localized: "\(UsageStats.money(usage.cost)) today"))
+            let cost = String(localized: "\(UsageStats.money(usage.cost)) today")
+            parts.append(shared ? String(localized: "\(cost) across all accounts") : cost)
         } else if parts.count == 1 {
             parts.append(DashboardUsage.loading(shell) ? String(localized: "Loading usage…") : String(localized: "Usage is unavailable"))
         }
@@ -294,6 +297,9 @@ final class SidebarUsageRing: NSView {
 
     private func show() {
         let left = ringPercentage
+        title.stringValue = left == nil && shell.accountUsage(for: agent.cli) != nil
+            ? String(localized: "All accounts") : shell.quotaLabel(for: agent.cli, compact: true)
+        toolTip = details
         ring.isHidden = left == nil
         ring.part = (left ?? 0) / 100
         ring.color = agent.sidebarTint

@@ -29,7 +29,7 @@ extension AppViewModel: PullRequestsCoordinating {
                 // As a scheduled run's prompt goes: typed to the agent at work there, or what the
                 // session's agent starts with. The session is shown once it is on its way.
                 automationLaunch(AutomationLaunch(taskID: session.id, prompt: prompt, fresh: false,
-                                                  automation: request.title, automationID: "", key: ""))
+                                                  automation: request.title, automationID: "", key: ""), origin: .interactive)
             } else if canStartSession {
                 openStart(in: request.projectID, text: prompt)
             } else {

@@ -26,7 +26,7 @@
         { "path": "../macos/Scenes/Remote/Browser/BrowserVideoRenderer.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Chat/ChatRequest.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Chat/JSONValue.swift", "target-membership": [ "Cascade/compile-sources" ] },
-        { "path": "../macos/Services/Chat/ChatRows.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Services/Chat/ChatRowsBridge.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/ComposerRequest.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/DraftSync.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Voice/DictationAAC.swift", "target-membership": [ "Cascade/compile-sources" ] },

@@ -1,14 +1,12 @@
-# Moving chats to ACP
+# External ACP adapters
 
-The plan for driving Cascade's own chats over the [Agent Client Protocol](https://agentclientprotocol.com)
-(ACP) instead of each CLI's private protocol. Written 2026-12-26 to be read cold. "ADC" in older notes
-means ACP. **Codex and Claude are built; Codex is on by default, Claude is off** (phases 1 to 5, see [Codex as built](#codex-as-built) and
-[Claude as built](#claude-as-built)); the rest is a plan.
-`docs/ACP-WORKERS.md` is a different feature that also uses ACP.
+[Native ACP](ACP-NATIVE.md) is now the default for both chat providers. Settings → Integrations can switch
+one provider to an external helper on the next agent start. Codex Ask always uses the built-in session.
+[Project automation](ACP-WORKERS.md) has its own policy.
 
-## Next time, start here
+The notes below record the external adapter rollout of 2026-12-26 and its compatibility tests.
 
-**Where it stands (2026-12-26).** Codex chats go over ACP by default, Claude's when a person turns it on. Terminal sessions are not touched.
+## External adapter checks
 
 **Open, in this order:**
 
@@ -95,12 +93,10 @@ Questions, subagents, plan mode and compaction were tested the same way later th
 
 ## Codex as built
 
-Settings → Integrations → "Use ACP for Codex chats" (`chat_acp_codex`; with nothing stored, on where the
-app brings `codex-acp`, and a stored choice is kept). `CodexDriver`
-(`provider/codex_driver.rs`) is the one adapter for Codex and holds both drivers. A session picks one when it is
-started and keeps it until it ends; both keep the same cursor, `{threadId}`, so a chat changes driver whenever a
-session of it starts. Everything goes over ACP but the Ask mode (`ApprovalRequired`), which always takes today's
-driver. A missing `codex-acp` is said in the chat, and nothing else is tried.
+Settings → Integrations → “Use external ACP for Codex chats” (`chat_acp_codex`, off by default).
+`ChatDriver` (`provider/driver.rs`) checks this preference when the agent starts. Both paths keep
+the same `{threadId}` cursor. Ask always uses the native adapter. A missing external helper is
+reported in the chat when the helper is required.
 
 - **Subagents** (`Child` in `acp/adapter.rs`): each is a session of its own inside the chat's, `<chat>:subagent:<thread>`, and fills the
   engine's `subagent:<parent>:<thread>`. Its turns are told by its state, `running` to `idle` (or `unknown`, when Codex has lost it), and it may work on past the turn that
@@ -135,8 +131,8 @@ a command and answered (2026-12-26, 7.5 s).
 
 ## Claude as built
 
-Settings → Integrations → "Use ACP for Claude chats" (`chat_acp_claude`, off), beside Codex's. `ClaudeDriver`
-(`provider/claude_driver.rs`) holds both drivers as `CodexDriver` does. Every permission mode goes over ACP. The session, its turns and its
+Settings → Integrations → “Use external ACP for Claude chats” (`chat_acp_claude`, off by default).
+`ChatDriver` supports the external helper in all three permission modes. The session, its turns and its
 subagents are the same code as Codex's (`acp/adapter.rs`, `AcpAgent` tells them apart); what is only Claude's is in `acp/claude.rs`, made with
 today's driver's own functions, so a tool, an approval and a subagent look the same whichever ran them. Both write today's cursor,
 `{threadId, resume, turnCount}`, without `resumeSessionAt`, so a chat changes driver whenever a session of it starts.

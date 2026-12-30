@@ -34,10 +34,10 @@ struct ChatPart: Equatable, Sendable {
     }
 }
 
-/// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the
-/// main thread. It keeps the last few, with what the reader opened in each, so going back to one shows it at once.
-actor ChatRows {
-    static let shared = ChatRows()
+/// Bridges thread snapshots to Rust (`crates/cascade-chat-view/src/output.rs`), which builds rows off the main thread.
+/// Cached threads keep their expanded steps when the reader switches chats.
+actor ChatRowsBridge {
+    static let shared = ChatRowsBridge()
 
     /// Rows for the view, which takes them once.
     final class Rows: @unchecked Sendable {
@@ -152,17 +152,17 @@ actor ChatRows {
     static let late = Duration.milliseconds(200)
 
     /// Asks for what is open in `chat` and not here. `change` is given what makes the new rows, for its host to show in their turn.
-    func ask(for chat: String, change: @escaping @MainActor (@escaping @Sendable () async -> ChatRows.Rows?) -> Void) async {
-        for step in await ChatRows.shared.wants(chat) {
+    func ask(for chat: String, change: @escaping @MainActor (@escaping @Sendable () async -> ChatRowsBridge.Rows?) -> Void) async {
+        for step in await ChatRowsBridge.shared.wants(chat) {
             let waits = Task {
                 try await Task.sleep(for: Self.late)
-                change { await ChatRows.shared.late(step, of: chat) }
+                change { await ChatRowsBridge.shared.late(step, of: chat) }
             }
             Task {
                 let inside = try? await read(step)
                 waits.cancel()
                 change {
-                    let rows = await ChatRows.shared.told(inside, in: step, of: chat)
+                    let rows = await ChatRowsBridge.shared.told(inside, in: step, of: chat)
                     // One that ended while it was read is asked for once more.
                     if rows != nil, inside != nil { Task { await ask(for: chat, change: change) } }
                     return rows

@@ -451,20 +451,424 @@ pub async fn cli_tools() -> ApiResult<Value> {
             .is_ok_and(|list| lists_gh_webhook(&list))
     };
     let agents = futures_util::future::join_all(Agent::ALL.map(|agent| probe(agent.profile().command, None)));
-    let (agents, gh, acli, codex_acp, claude_acp, gh_webhook) = tokio::join!(
+    let (agents, gh, acli, codex_acp, claude_acp, cswap, xswap, gh_webhook) = tokio::join!(
         agents,
         probe("gh", Some(vec!["auth", "status"])),
         probe("acli", Some(vec!["jira", "auth", "status"])),
         probe(AcpAgent::Codex.program(), None),
         probe(AcpAgent::Claude.program(), None),
+        probe("cswap", None),
+        probe("xswap", None),
         gh_webhook
     );
     let mut found = json!({"gh":gh,"acli":acli,"codexAcp":codex_acp,"claudeAcp":claude_acp,"ghWebhook":{"present":gh_webhook}});
+    found["cswap"] = cswap;
+    found["xswap"] = xswap;
     // Each agent's CLI under its own name.
     for (agent, probed) in Agent::ALL.into_iter().zip(agents) {
         found[agent.profile().id] = probed;
     }
     Ok(Json(found))
+}
+
+/// Fixed, user-local installs. Never accept a package, command or flags from a caller.
+async fn present(tool: &str) -> bool {
+    cli::run(tool, ["--version"], Duration::from_secs(4)).await.is_ok()
+}
+
+async fn install_swap(tool: &str, installer: &str, args: &[&str], seconds: u64) -> ApiResult<Value> {
+    cli::run(installer, args, Duration::from_secs(seconds)).await.map_err(|error| {
+        let reason = if cli::Failure::of(&error) == Some(cli::Failure::TimedOut) {
+            "Installation timed out"
+        } else {
+            "Installation failed"
+        };
+        ApiError::status(StatusCode::BAD_GATEWAY, format!("{reason}. Run {installer} {} in Terminal for details.", args.join(" ")))
+    })?;
+    if !present(tool).await {
+        return Err(ApiError::precondition(format!("The installer finished but Cascade cannot run {tool}. Check your PATH and refresh.")));
+    }
+    Ok(Json(json!({"present":true})))
+}
+
+pub async fn install_claude_swap(headers: axum::http::HeaderMap, Json(_): Json<Value>) -> ApiResult<Value> {
+    if headers.contains_key("origin") {
+        return Err(ApiError::forbidden("Only Cascade can install claude-swap"));
+    }
+    if present("cswap").await {
+        Ok(Json(json!({"present":true})))
+    } else if present("uv").await {
+        install_swap("cswap", "uv", &["tool", "install", "claude-swap"], 90).await
+    } else if present("pipx").await {
+        install_swap("cswap", "pipx", &["install", "claude-swap"], 90).await
+    } else {
+        Err(ApiError::precondition("Install uv or pipx first, then try again."))
+    }
+}
+
+pub async fn install_codex_swap(headers: axum::http::HeaderMap, Json(_): Json<Value>) -> ApiResult<Value> {
+    if headers.contains_key("origin") {
+        return Err(ApiError::forbidden("Only Cascade can install codex-swap"));
+    }
+    if present("xswap").await {
+        return Ok(Json(json!({"present":true})));
+    }
+    if !present("cargo").await {
+        return Err(ApiError::precondition("Install Rust and Cargo first, then try again."));
+    }
+    // maddada/codex-swap v0.3.9. Other projects also publish an executable named xswap.
+    let args = ["install", "--git", "https://github.com/maddada/codex-swap", "--rev",
+                "dacfb15078bd327cc27db40bbd803ea234d248c1", "--locked"];
+    install_swap("xswap", "cargo", &args, 300).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAccount {
+    alias: String,
+    login: bool,
+}
+
+impl NewAccount {
+    fn check(&self, headers: &axum::http::HeaderMap) -> Result<(), ApiError> {
+        if headers.contains_key("origin") {
+            return Err(ApiError::forbidden("Only Cascade can add accounts"));
+        }
+        let name = &self.alias;
+        if name.is_empty() || name.len() > 64 || name.starts_with('-') || name.eq_ignore_ascii_case("default")
+            || name.bytes().all(|c| c.is_ascii_digit())
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        {
+            return Err(ApiError::bad_request("Choose a different account alias."));
+        }
+        Ok(())
+    }
+}
+
+/// The helpers own the browser callback and credentials. Neither their output nor
+/// their diagnostics (which can include sign-in URLs) go back to the app.
+async fn save_account(tool: &str, args: &[&str], login: bool) -> ApiResult<Value> {
+    let timeout = Duration::from_secs(if login { 300 } else { 30 });
+    // A user's shell can opt xswap into stopping running agents. A Settings
+    // action must never end sessions to take a snapshot of the current login.
+    let env: &[(&str, &str)] = if tool == "xswap" { &[("XSWAP_STOP_CODEX", "never")] } else { &[] };
+    cli::run_in_env(tool, args, timeout, None, env).await.map_err(|error| {
+        let message = if cli::Failure::of(&error) == Some(cli::Failure::TimedOut) {
+            "Adding the account timed out. Refresh accounts before trying again."
+        } else if login {
+            "Sign-in did not finish. Check that the agent CLI is installed, choose a new alias and use a different account in your browser."
+        } else if tool == "xswap" && error.to_string().contains("Codex is running") {
+            "Saving the current login requires closing Codex sessions. Use Sign In to add a login while Codex is running."
+        } else {
+            "Could not save the current login. Check that the CLI is signed in and the alias is available."
+        };
+        ApiError::status(StatusCode::BAD_GATEWAY, message)
+    })?;
+    Ok(Json(json!({"saved": true})))
+}
+
+pub async fn add_claude_account(headers: axum::http::HeaderMap, Json(account): Json<NewAccount>) -> ApiResult<Value> {
+    account.check(&headers)?;
+    if account.login {
+        save_account("cswap", &["login", "--browser", "--alias", &account.alias], true).await
+    } else {
+        save_account("cswap", &["add", "--alias", &account.alias], false).await
+    }
+}
+
+pub async fn add_codex_account(headers: axum::http::HeaderMap, Json(account): Json<NewAccount>) -> ApiResult<Value> {
+    account.check(&headers)?;
+    let mut args = vec!["add", "--alias", &account.alias, "--share-history"];
+    if account.login {
+        // Without --any-account xswap prompts for an email on stdin.
+        args.extend(["--login", "--any-account"]);
+    }
+    save_account("xswap", &args, account.login).await
+}
+
+/// Stable across slot changes and renames. Keep raw provider IDs out of
+/// preferences and the UI, even when two logins share an email.
+fn account_owner(provider: &str, email: &str, account: Option<&str>, user: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = json!([provider, email.to_lowercase(), account, user]);
+    format!("{:x}", Sha256::digest(identity.to_string()))
+}
+
+/// The list is authoritative. Quotas are optional, and a single failed account
+/// makes xswap exit 1 even when the others have usable JSON. Never forward the
+/// raw response, home paths, identity IDs or diagnostic text to the app.
+pub async fn codex_swap_accounts() -> ApiResult<Value> {
+    fn accounts(raw: &str) -> Option<Vec<Value>> {
+        #[derive(Deserialize)]
+        struct Listing {
+            #[serde(rename = "schemaVersion")]
+            version: u32,
+            accounts: Vec<Value>,
+        }
+        let listing = serde_json::from_str::<Listing>(raw).ok()?;
+        (listing.version == 1).then_some(listing.accounts)
+    }
+    let list = cli::run("xswap", ["list", "--json"], Duration::from_secs(8)).await.ok()
+        .and_then(|raw| accounts(&raw))
+        .ok_or_else(|| ApiError::status(StatusCode::BAD_GATEWAY, "Could not load Codex accounts. Check xswap list --json in Terminal."))?;
+    // xswap resolves an email against the entire registry, including
+    // unavailable logins. Return ambiguous rows so Settings can suggest a rename.
+    let mut email_counts = HashMap::new();
+    for email in list.iter().filter_map(|a| a["email"].as_str()) {
+        *email_counts.entry(email.to_lowercase()).or_insert(0usize) += 1;
+    }
+    let available: Vec<_> = list.iter().filter(|a| a["enabled"] == true && a["loginStatus"] == "present").collect();
+    if available.is_empty() {
+        return Ok(Json(json!([])));
+    }
+    let reports = cli::run_accepting("xswap", ["usage", "--all", "--json"], None, Duration::from_secs(35), &[1])
+        .await.ok().and_then(|raw| accounts(&raw)).unwrap_or_default();
+    let mut rows = Vec::new();
+    for account in available {
+        let email = account["email"].as_str().unwrap_or_default();
+        let ambiguous = email_counts.get(&email.to_lowercase()).is_some_and(|&count| count > 1);
+        // The registry may have changed between commands. Never join by slot alone.
+        let report = reports.iter().find(|r| account["number"].is_u64() && account["accountId"].is_string()
+            && ["number", "accountId", "userId", "email"].iter().all(|key| r[*key] == account[*key]));
+        let windows = report.and_then(|r| r["usage"]["windows"].as_array());
+        let window = |seconds: u64| windows.and_then(|values| values.iter().find(|w| {
+            w["scope"] == "codex" && w["windowSeconds"] == seconds
+        })).unwrap_or(&Value::Null);
+        let session = window(18_000);
+        let week = window(604_800);
+        rows.push(json!({
+            "email": email,
+            "emailAmbiguous": ambiguous,
+            "owner": account_owner("codex", email, account["accountId"].as_str(), account["userId"].as_str()),
+            "alias": account["alias"].as_str(),
+            "active": account["isMainLogin"].as_bool(),
+            "fiveHour": session["usedPercent"].as_f64(),
+            "sevenDay": week["usedPercent"].as_f64(),
+            "fiveHourReset": session["resetsAt"].as_str(),
+            "sevenDayReset": week["resetsAt"].as_str(),
+        }));
+    }
+    Ok(Json(json!(rows)))
+}
+
+/// Listing can read Keychain and fetch usage. Only do it on request, separately from the
+/// installation probe. Keep diagnostics, organization details and the raw output out of the API.
+pub async fn claude_swap_accounts() -> ApiResult<Value> {
+    #[derive(Deserialize)]
+    struct Listing {
+        #[serde(rename = "schemaVersion")]
+        version: u32,
+        accounts: Vec<Account>,
+    }
+    #[derive(Deserialize)]
+    struct Account {
+        email: String,
+        alias: Option<String>,
+        #[serde(rename = "organizationUuid")]
+        organization: Option<String>,
+        #[serde(default)]
+        active: bool,
+        #[serde(default)]
+        usage: Value,
+    }
+    let output = cli::run("cswap", ["list", "--json"], Duration::from_secs(25))
+        .await
+        .map_err(|_| ApiError::status(StatusCode::BAD_GATEWAY, "Could not load Claude accounts. Check cswap list --json in Terminal."))?;
+    let listing = serde_json::from_str::<Listing>(&output)
+        .ok()
+        .filter(|list| list.version == 1)
+        .ok_or_else(|| ApiError::status(StatusCode::BAD_GATEWAY, "Unrecognized account list. Check your claude-swap version."))?;
+    let accounts: Vec<_> = listing.accounts.into_iter().map(|account| {
+        json!({
+            "email": account.email,
+            "owner": account_owner("claude", &account.email, account.organization.as_deref(), None),
+            "alias": account.alias,
+            "active": account.active,
+            "fiveHourReset": account.usage["fiveHour"]["resetsAt"].as_str(),
+            "sevenDayReset": account.usage["sevenDay"]["resetsAt"].as_str(),
+            "fiveHour": account.usage["fiveHour"]["pct"].as_f64(),
+            "sevenDay": account.usage["sevenDay"]["pct"].as_f64(),
+        })
+    }).collect();
+    Ok(Json(json!(accounts)))
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn adding_accounts_uses_only_the_requested_login_flow() {
+        let runner = Arc::new(cli::ScriptedRunner::new()
+            .on("cswap", |_| Some(Ok(b"private".to_vec())))
+            .on("xswap", |_| Some(Ok(b"private".to_vec()))));
+        let request = |name: &str, login| Json(NewAccount { alias: name.into(), login });
+        cli::scoped(runner.clone(), async {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("origin", "https://example.org".parse().unwrap());
+            assert!(add_claude_account(headers, request("work", true)).await.is_err());
+            for bad in ["", "--login", "123", "a b", "default", "a;other", "../x"] {
+                assert!(add_codex_account(Default::default(), request(bad, false)).await.is_err());
+            }
+            for login in [true, false] {
+                let claude = add_claude_account(Default::default(), request("work", login)).await.unwrap();
+                let codex = add_codex_account(Default::default(), request("work", login)).await.unwrap();
+                assert_eq!(claude.0, json!({"saved":true}));
+                assert_eq!(codex.0, claude.0);
+            }
+        }).await;
+        let calls = runner.asked.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].args, ["login", "--browser", "--alias", "work"]);
+        assert_eq!(calls[1].args, ["add", "--alias", "work", "--share-history", "--login", "--any-account"]);
+        assert_eq!(calls[2].args, ["add", "--alias", "work"]);
+        assert_eq!(calls[3].args, ["add", "--alias", "work", "--share-history"]);
+        assert_eq!(calls[3].env, [("XSWAP_STOP_CODEX".into(), "never".into())]);
+    }
+
+    #[tokio::test]
+    async fn codex_installs_only_the_pinned_project_and_verifies_the_executable() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ready = Arc::new(AtomicBool::new(false));
+        let installed = ready.clone();
+        let runner = Arc::new(cli::ScriptedRunner::new()
+            .on("xswap", move |args| {
+                assert_eq!(args, ["--version"]);
+                ready.load(Ordering::Relaxed).then(|| Ok(b"xswap 0.3.9".to_vec()))
+            })
+            .on("cargo", move |args| {
+                if args != ["--version"] {
+                    assert_eq!(args, ["install", "--git", "https://github.com/maddada/codex-swap",
+                                       "--rev", "dacfb15078bd327cc27db40bbd803ea234d248c1", "--locked"]);
+                    assert!(!installed.swap(true, Ordering::Relaxed));
+                }
+                Some(Ok(vec![]))
+            }));
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("origin", "https://example.org".parse().unwrap());
+        assert!(cli::scoped(runner.clone(), install_codex_swap(headers, Json(json!({})))).await.is_err());
+        assert!(runner.asked.lock().unwrap().is_empty());
+        for _ in 0..2 {
+            let install = install_codex_swap(Default::default(), Json(json!({})));
+            assert_eq!(cli::scoped(runner.clone(), install).await.unwrap().0["present"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_limits_are_matched_by_owner_and_duration_and_keep_no_private_fields() {
+        let runner = Arc::new(cli::ScriptedRunner::new().on("xswap", |args| {
+            let rows = if args == ["list", "--json"] {
+                json!([
+                    {"number":1,"alias":"work","email":"a@example.org","enabled":true,"loginStatus":"present",
+                     "isMainLogin":true,"accountId":"private","home":"private"},
+                    {"number":2,"enabled":false,"loginStatus":"present","email":"same@example.org"},
+                    {"number":5,"enabled":true,"loginStatus":"present","email":"SAME@example.org","accountId":"first"},
+                    {"number":6,"enabled":true,"loginStatus":"present","email":"same@example.org","accountId":"second"},
+                    {"number":7,"enabled":true,"loginStatus":"present","email":"disabled@example.org"},
+                    {"number":8,"enabled":false,"loginStatus":"present","email":"disabled@example.org"},
+                    {"number":3,"enabled":true,"loginStatus":"login_required"},
+                    {"number":4,"enabled":true,"alias":"other","accountId":"b","loginStatus":"present"}
+                ])
+            } else {
+                assert_eq!(args, ["usage", "--all", "--json"]);
+                json!([
+                    {"number":4,"accountId":"other-owner","usage":{"windows":[{"scope":"codex","windowSeconds":18000,"usedPercent":22}]}},
+                    {"number":1,"accountId":"private","email":"a@example.org","usage":{"windows":[
+                        {"scope":"code_review","windowSeconds":18000,"usedPercent":8},
+                        {"scope":"codex","windowSeconds":604800,"usedPercent":19,"resetsAt":"2026-12-31T00:00:00Z"}]}}
+                ])
+            };
+            Some(Ok(json!({"schemaVersion":1,"accounts":rows}).to_string().into_bytes()))
+        }));
+        let mut rows = cli::scoped(runner, codex_swap_accounts()).await.unwrap().0;
+        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_ne!(rows[1]["owner"], rows[2]["owner"]);
+        for i in 1..=3 {
+            assert_eq!(rows[i]["emailAmbiguous"], true);
+            assert!(rows[i]["alias"].is_null());
+        }
+        rows.as_array_mut().unwrap().drain(1..4);
+        assert_eq!(rows, json!([
+            {"owner":account_owner("codex","a@example.org",Some("private"),None),"email":"a@example.org","emailAmbiguous":false,"alias":"work","active":true,"fiveHour":null,"fiveHourReset":null,
+             "sevenDay":19.0,"sevenDayReset":"2026-12-31T00:00:00Z"},
+            {"owner":account_owner("codex","",Some("b"),None),"email":"","emailAmbiguous":false,"alias":"other","active":null,"fiveHour":null,"fiveHourReset":null,"sevenDay":null,"sevenDayReset":null}
+        ]));
+    }
+
+    #[tokio::test]
+    async fn install_uses_one_tool_and_checks_the_result() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for installer in ["uv", "pipx"] {
+            let installed = Arc::new(AtomicBool::new(false));
+            let ready = installed.clone();
+            let runner = Arc::new(cli::ScriptedRunner::new()
+                .on("cswap", move |args| {
+                    assert_eq!(args, ["--version"]);
+                    ready.load(Ordering::Relaxed).then(|| Ok(b"cswap 1.9.0".to_vec()))
+                })
+                .on(installer, move |args| {
+                    if args != ["--version"] {
+                        if installer == "uv" {
+                            assert_eq!(args, ["tool", "install", "claude-swap"]);
+                        } else {
+                            assert_eq!(args, ["install", "claude-swap"]);
+                        }
+                        assert!(!installed.swap(true, Ordering::Relaxed));
+                    }
+                    Some(Ok(vec![]))
+                }));
+            for _ in 0..2 {
+                let install = install_claude_swap(Default::default(), Json(json!({})));
+                assert_eq!(cli::scoped(runner.clone(), install).await.unwrap().0["present"], true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn install_refuses_web_pages_and_checks_for_a_working_executable() {
+        let runner = Arc::new(cli::ScriptedRunner::new().on("uv", |_| Some(Ok(vec![]))));
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("origin", "https://example.org".parse().unwrap());
+        let install = install_claude_swap(headers, Json(json!({})));
+        assert!(cli::scoped(runner.clone(), install).await.is_err());
+        assert!(runner.asked.lock().unwrap().is_empty());
+        let install = install_claude_swap(Default::default(), Json(json!({})));
+        assert!(cli::scoped(runner, install).await.unwrap_err().to_string().contains("PATH"));
+    }
+
+    #[tokio::test]
+    async fn probing_never_lists_accounts_and_listing_only_returns_picker_fields() {
+        let runner = Arc::new(cli::ScriptedRunner::new().on("cswap", |args| {
+            if args == ["--version"] {
+                return Some(Ok(b"cswap 1.9.0".to_vec()));
+            }
+            assert_eq!(args, ["list", "--json"]);
+            Some(Ok(br#"{"schemaVersion":1,"accounts":[
+                {"email":"a@example.org","alias":"dev","active":true,"organizationUuid":"private",
+                 "usage":{"fiveHour":{"pct":42.5,"resetsAt":"2026-12-01T12:00:00Z"},"sevenDay":{"pct":17},"spend":{}}},
+                {"email":"b@example.org","usage":null,"lastError":"private"}
+            ]}"#.to_vec()))
+        }));
+        let tools = cli::scoped(runner.clone(), cli_tools()).await.unwrap().0;
+        assert_eq!(tools["cswap"]["present"], true);
+        assert_eq!(runner.asked.lock().unwrap().iter().filter(|i| i.program == "cswap").count(), 1);
+        let accounts = cli::scoped(runner, claude_swap_accounts()).await.unwrap().0;
+        assert_eq!(accounts, json!([
+            {"owner":account_owner("claude","a@example.org",Some("private"),None),"email":"a@example.org","alias":"dev","active":true,"fiveHour":42.5,"sevenDay":17.0,
+             "fiveHourReset":"2026-12-01T12:00:00Z","sevenDayReset":null},
+            {"owner":account_owner("claude","b@example.org",None,None),"email":"b@example.org","alias":null,"active":false,"fiveHour":null,"sevenDay":null,
+             "fiveHourReset":null,"sevenDayReset":null}
+        ]));
+    }
+
+    #[tokio::test]
+    async fn errors_never_relay_raw_account_data() {
+        for output in [r#"{"schemaVersion":2,"accounts":[]}"#, "private diagnostics"] {
+            let runner = cli::ScriptedRunner::new().on("cswap", move |_| Some(Ok(output.as_bytes().to_vec())));
+            let error = cli::scoped(Arc::new(runner), claude_swap_accounts()).await.unwrap_err();
+            assert!(!error.to_string().contains(output));
+        }
+    }
 }
 
 const MARKER: &str = "cascade-workflow-hook";

@@ -71,7 +71,7 @@ import Testing
 
     @Test func claudeLaunchCarriesTheStatusLineWithoutTouchingUserSettings() throws {
         let line = AgentStatusLine(script: "/Apps/Cascade Dev.app/it's.sh", taskID: "task-1")
-        let command = ClaudeDriver().launchCommand(sessionID: "new", fresh: true, selection: nil, effort: nil, statusLine: line)
+        let command = ClaudeDriver(account: { .standard }).launchCommand(sessionID: "new", fresh: true, selection: nil, effort: nil, statusLine: line)
         #expect(command.hasPrefix("claude --session-id 'new' --settings '"))
         // Undo the shell quoting: what Claude receives must be the JSON naming the wrapper and task.
         let quoted = String(command.dropFirst("claude --session-id 'new' --settings ".count))
@@ -83,10 +83,93 @@ import Testing
         #expect(value["statusLine"]?["refreshInterval"] as? Int == AgentStatusLine.refreshInterval)
     }
 
+    @Test func claudeSwapForwardsClaudeArgumentsAndQuotesTheAccount() throws {
+        var driver = ClaudeDriver(account: { .saved("o'brien+$USER@example.org") })
+        let path = try #require(Self.shellWords(#"PATH="$PATH:$HOME/.local/bin""#).first)
+        let prefix = [path, "cswap", "run", "o'brien+$USER@example.org", "--"]
+        let line = AgentStatusLine(script: "/tmp/script", taskID: "task")
+        let launch = try Self.shellWords(driver.launchCommand(sessionID: "new", fresh: true, selection: opus, effort: "high", statusLine: line))
+        #expect(Array(launch.dropLast()) == prefix + ["--session-id", "new", "--model", "opus", "--effort", "high", "--settings"])
+        #expect(launch.last?.contains("statusLine") == true)
+        #expect(try Self.shellWords(driver.launchCommand(sessionID: "old", fresh: false, selection: nil, effort: nil, statusLine: nil))
+                == prefix + ["--resume", "old"])
+        #expect(try Self.shellWords(driver.forkCommand(from: "/a b/source", in: "/r", sessionID: "fork", statusLine: nil))
+                == prefix + ["--session-id", "fork", "--fork-session", "--resume", "/a b/source"])
+        driver.account = { .mapped }
+        #expect(try Self.shellWords(driver.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: nil))
+                == [path, "cswap", "run", "--"])
+        for bad in ["", "--help", "a\nb", "a\u{1b}b", "2"] { #expect(!SessionAccount.valid(bad)) }
+    }
+
+    @Test func managedClaudeFindsLocalInstallOnMinimalPath() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bin = home.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let tool = bin.appendingPathComponent("cswap")
+        try "#!/bin/sh\n[ \"$1\" = run ] && [ \"$2\" = work ] && [ \"$3\" = -- ]\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        let driver = ClaudeDriver(account: { .saved("work") })
+        process.arguments = ["-c", driver.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: nil)]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    @MainActor @Test func scheduledLaunchUsesExistingLoginDespiteTaskAccount() throws {
+        let defaults = TestDefaults.store("scheduled-accounts")
+        for agent in [SessionAgent.claude, .codex] {
+            let provider = try #require(agent.driver?.accountProvider)
+            let task = UUID().uuidString
+            provider.store(.saved("personal"), in: defaults)
+            provider.setPicker(["private-work", "personal"], in: defaults)
+            provider.assign(.saved("private-work"), to: task, in: defaults)
+            let interactive = AgentLaunchOrigin.interactive.account(for: agent, task: task, in: defaults)
+            let automatic = AgentLaunchOrigin.automation.account(for: agent, task: task, in: defaults)
+            #expect(AgentLaunchOrigin.interactive.account(for: agent, task: "other", in: defaults) == .saved("personal"))
+            #expect(!AgentLaunchOrigin.automation.canReuse(interactive))
+            #expect(!AgentLaunchOrigin.automation.canReuse(.mapped))
+            #expect(!AgentLaunchOrigin.automation.canReuse(nil))
+            #expect(AgentLaunchOrigin.automation.canReuse(automatic))
+            for fresh in [true, false] {
+                let manual = try #require(agent.command(sessionID: "thread", fresh: fresh, account: interactive))
+                #expect(manual.contains("private-work"))
+                let scheduled = try #require(agent.command(sessionID: "thread", fresh: fresh, prompt: "scheduled job",
+                                                           account: automatic))
+                let words = try Self.shellWords(scheduled)
+                #expect(words.first == agent.rawValue && words.last == "scheduled job")
+                #expect(!scheduled.contains("private-work"))
+            }
+        }
+    }
+
+    @Test func codexSwapWrapsFreshResumeAndForkWithoutChangingArguments() throws {
+        var driver = CodexDriver(account: { .saved("o'brien+$USER@example.org") }, userConfig: { nil }, yolo: { false })
+        let prefix = ["xswap", "run", "o'brien+$USER@example.org", "--share-history", "--"]
+        let plain = CodexDriver(account: { .standard }, userConfig: { nil }, yolo: { false })
+        for id in [nil, "old"] {
+            func launch(_ agent: CodexDriver) throws -> [String] {
+                try Self.shellWords(agent.launchCommand(sessionID: id, fresh: id == nil, selection: astra, effort: "high", statusLine: nil))
+            }
+            let words = try launch(driver)
+            #expect(words.first?.hasSuffix("/.cargo/bin") == true)
+            #expect(try Array(words.dropFirst()) == prefix + launch(plain).dropFirst())
+        }
+        driver.account = { .mapped }
+        let fork = try Self.shellWords(driver.forkCommand(from: "old", in: "/a b", sessionID: nil, statusLine: nil))
+        #expect(Array(fork.dropFirst().prefix(8)) == ["xswap", "run", "--share-history", "--", "fork", "-C", "/a b", "old"])
+        #expect(!fork.contains("--yolo"))
+        #expect(AccountProvider.codex.command(.saved("default")) == ["false"])
+        #expect(AccountProvider.codex.command(.saved("--stop-codex")) == ["false"])
+    }
+
     /// Settings' switch, on by default: a Codex session the app launches, resumes or forks asks no
     /// permission, so no prompt stops it; turned off, Codex asks as its own config says.
     @Test func codexRunsWithYoloUnlessSettingsTurnsItOff() throws {
-        var codex = CodexDriver(); codex.userConfig = { nil }; codex.yolo = { true }
+        var codex = CodexDriver(account: { .standard }); codex.userConfig = { nil }; codex.yolo = { true }
         #expect(try Self.shellWords(codex.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: nil))
                 == ["codex", "--yolo"])
         #expect(try Self.shellWords(codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: nil))
@@ -108,7 +191,7 @@ import Testing
     @Test func codexLaunchShowsContextInItsFooterUnlessThePersonChoseOne() throws {
         let line = AgentStatusLine(script: "/Apps/Cascade.app/s.sh", taskID: "task-1")
         let footer = #"tui.status_line=["model-with-reasoning","context-used","git-branch"]"#
-        var codex = CodexDriver(); codex.yolo = { false }
+        var codex = CodexDriver(account: { .standard }); codex.yolo = { false }
         codex.userConfig = { "model = \"gpt\"\n[tui]\nsidebar_width_percent = 24\n" }
         let launch = try Self.shellWords(codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: line))
         #expect(Array(launch.prefix(3)) == ["codex", "resume", "019a"])
@@ -116,7 +199,7 @@ import Testing
         let fork = try Self.shellWords(codex.forkCommand(from: "019a-old", in: "/r/b", sessionID: nil, statusLine: line))
         #expect(fork == ["codex", "fork", "-C", "/r/b", "019a-old", "-c", footer])
         // No config file, or one that cannot be read, chose nothing.
-        var bare = CodexDriver(); bare.userConfig = { nil }; bare.yolo = { false }
+        var bare = CodexDriver(account: { .standard }); bare.userConfig = { nil }; bare.yolo = { false }
         #expect(try Self.shellWords(bare.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: line))
                 == ["codex", "-c", footer])
         // Only when the app asks, as it does for every session it launches.
