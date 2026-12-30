@@ -121,6 +121,8 @@ struct RemoteReply: Encodable, Equatable, Sendable {
     private let exchange: DraftSync.Input
     private let store: UserDefaults, key: String
     private var begun: String?
+    /// An edit is on its way there, or a message, which takes the draft with it: neither goes while the other does.
+    private var writing = false, sending = false
 
     /// `key`: where the text both had last is kept. The box keeps its draft across launches, and without that a draft sent there
     /// since would come back as if it were written here.
@@ -138,10 +140,26 @@ struct RemoteReply: Encodable, Equatable, Sendable {
         if text.isEmpty { store.removeObject(forKey: key) } else if store.stringArray(forKey: key) != [text] { store.set([text], forKey: key) }
     }
 
+    /// Hands `text` to `deliver` with the run it is for and what the draft there may be of this Mac's, for that Mac to tell it from
+    /// another's. The box is empty by now; that goes there with the message and not ahead of it, where it would read as sent already.
+    func send(_ text: String, _ deliver: (InputTarget, _ was: [String]) async throws -> Void) async throws {
+        guard let target = target() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+        sending = true
+        defer { sending = false }
+        while writing { try await Task.sleep(for: .milliseconds(20)) }
+        try await deliver(target, sync.known(beside: text))
+        sync.sent()
+        keep()
+    }
+
     /// For as long as the box is on screen. `page`: the draft in it.
     func follow(page: @escaping @MainActor @Sendable () -> String) async {
         var failures = 0
         while !Task.isCancelled {
+            guard !sending else {
+                try? await Task.sleep(for: .milliseconds(20))
+                continue
+            }
             guard let target = target() else {
                 try? await Task.sleep(for: .milliseconds(500))
                 continue
@@ -151,7 +169,11 @@ struct RemoteReply: Encodable, Equatable, Sendable {
             if let told = sync.take(over: input.text) { input.text = told }
             keep()
             do {
-                if input.text != sync.synced { try await sync.write(input.text, target: target, using: exchange) } else {
+                if input.text != sync.synced {
+                    writing = true
+                    defer { writing = false }
+                    try await sync.write(input.text, target: target, using: exchange)
+                } else {
                     try await sync.listen(target, using: exchange) { [input] in _ = input.text }
                 }
                 failures = 0

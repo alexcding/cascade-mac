@@ -44,7 +44,10 @@ final class TerminalPipe: @unchecked Sendable {
     private var outputFollow: (@Sendable () -> Void)?
     private var outputTold = false, outputAt = DispatchTime.now()
     private var latestViewport: PtyGeometry?
-    /// Another Mac's terminal (`TerminalSession.remote`): its size is that Mac's, so this pipe never
+    /// The grid the terminal has, whoever sized it.
+    private var shared: PtyGrid?
+    var sharedGrid: PtyGrid? { lock.withLock { shared } }
+    /// Another Mac's terminal (`TerminalSession.remote`): its app sizes it, so this pipe never
     /// asks to change it, and the view shows the terminal at the size it is given. Its colours are
     /// this Mac's theme: the ones that Mac's app gave it are not applied here, as its font is not.
     /// A program there asking for the colours (OSC 10/11, the colour-scheme report) is still
@@ -192,6 +195,7 @@ final class TerminalPipe: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !failed else { return }
+        shared = PtyGrid(cols: header.cols, rows: header.rows)
         lastSequence = header.seq
         lastStateSequence = header.stateSeq
         // Import does not replay historical side effects. Live protocol replies
@@ -230,6 +234,7 @@ final class TerminalPipe: @unchecked Sendable {
                     failLocked(String(localized: "The terminal daemon returned an invalid ordered resize.")); return
                 }
                 lastStateSequence = next
+                shared = PtyGrid(cols: cols, rows: rows)
                 let stream = self.stream, pixels = latestViewport
                 outputQueue.async { [self] in
                     stream?.resize(cols, rows, width: pixels?.cellWidthPixels ?? 8, height: pixels?.cellHeightPixels ?? 17)

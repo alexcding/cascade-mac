@@ -1,12 +1,12 @@
 import AppKit
 
 /// The tabs of a pane, as Raycast Agents' side panel draws them: capsules sharing one grey track equally, the selected one raised
-/// in Liquid Glass, each icon and title centred with Close at the leading edge under the pointer. A tab opens out from its leading
+/// on a plate of its own, each icon and title centred with Close at the leading edge under the pointer. A tab opens out from its leading
 /// edge and folds back into it as it closes, the others moving with its edge; one dragged along the track takes each place it
 /// passes. Short of room the others go to their icons (`CompactTabLayout`); it never scrolls.
 ///
-/// `flat`, as the pane's second row has it: the same tabs in the address bar's own shape, an outlined capsule on the pane's colour with
-/// no glass, the selected one on a plain plate while there are others. Where not even the icons fit, it scrolls to the rest.
+/// `flat`, as the pane's second row has it: the same tabs in the address bar's own shape, an outlined capsule on the pane's
+/// colour, the selected one on a plain plate while there are others. Where not even the icons fit, it scrolls to the rest.
 final class TabTrack: NSView {
     struct Tab: Equatable {
         enum Sound { case playing, muted }
@@ -38,9 +38,6 @@ final class TabTrack: NSView {
     fileprivate let flat: Bool
     /// Whether the selected tab holds an address, which needs more room than a name.
     var addressed = false { didSet { if addressed != oldValue { settle(sliding: nil) } } }
-    /// The least a tab's title is shown in, short of which the others go to their icons. Zero for a few with no icons: they share what room
-    /// there is, and none is ever left out.
-    var leastTitled = CompactTabMetrics.minTrackTitledTabWidth
     /// Told as the tabs are put in their places, each frame of a slide.
     var placed: () -> Void = {}
     /// Where the selected tab stands.
@@ -51,7 +48,7 @@ final class TabTrack: NSView {
     private var scope: AnyHashable?
     private var edits = 0
     private var hovered: String?
-    /// The plate of a flat row's selected tab, and of a glass track's under the pointer.
+    /// The plate of a flat row's selected tab, and of a grey track's under the pointer.
     fileprivate static let grey = Theme.palette.border.nsColor.withAlphaComponent(0.5)
     private var iconOnly = false
     private var drag: (id: String, grab: CGFloat, x: CGFloat)?
@@ -80,10 +77,7 @@ final class TabTrack: NSView {
             plate.radius = CompactTabMetrics.pillHeight / 2 - CompactTabMetrics.pillInset
             raised = plate
         } else {
-            let glass = NSGlassEffectView()
-            glass.style = .regular
-            glass.cornerRadius = CompactTabMetrics.trackTabHeight / 2
-            raised = glass
+            raised = RaisedThumb()
             track = PaintedView(Theme.palette.surfaceHover.nsColor)
             track.border = Theme.palette.border.nsColor
             track.fine = true
@@ -160,11 +154,11 @@ final class TabTrack: NSView {
     private func settle(sliding length: CFTimeInterval?) {
         let stay = slots.filter { !$0.leaving }
         let room = max(0, bounds.width - 2 * Self.inset)
-        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: leastTitled,
-                                      minActive: flat && !addressed ? leastTitled : CompactTabMetrics.minActiveTabWidth,
+        let layout = CompactTabLayout(ids: stay.map(\.id), activeID: active, available: room, minTitled: CompactTabMetrics.minTrackTitledTabWidth,
+                                      minActive: flat && !addressed ? CompactTabMetrics.minTrackTitledTabWidth : CompactTabMetrics.minActiveTabWidth,
                                       squeezed: flat ? CompactTabMetrics.minTrackTitledTabWidth : nil)
         iconOnly = layout.iconOnly
-        // What the glass track leaves out, a flat row scrolls to.
+        // What the grey track leaves out, a flat row scrolls to.
         let visible = flat ? stay.map(\.id) : layout.visible, scrolls = visible.count > layout.visible.count
         let count = CGFloat(visible.count)
         let even = count == 0 ? 0 : max(0, (room - Self.gap * (count - 1)) / count)
@@ -338,7 +332,7 @@ final class TabTrack: NSView {
             if picked != id { picked = id; select(id) }
             return
         }
-        // Over its neighbours, and its glass with it.
+        // Over its neighbours, and its plate with it.
         raised.layer?.zPosition = 1
         slots.forEach { $0.view.layer?.zPosition = $0.id == id ? 2 : 0 }
         drag = (id, grab, point.x - grab)

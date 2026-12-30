@@ -265,17 +265,27 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(ids() == plain, "with nothing pinned there is no heading")
 }
 
-/// A paired Mac's rows are pinned at the top of its own section, and go with the Mac.
-@Test func aPairedMacsRowsArePinnedInItsSection() {
+/// A paired Mac's rows are pinned with this Mac's, in the one order, say which Mac they are on, and go with it.
+@Test func aPairedMacsRowsArePinnedWithThisMacs() {
     let section = SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Studio", reach: .online),
                                        sessions: [workspaceSession("a", created: "2026-01", project: "r1"), workspaceSession("b", created: "2026-02", project: "r2")],
                                        projects: [RemoteProject(id: "r1", name: "One"), RemoteProject(id: "r2", name: "Two")])
     var order = SidebarOrder()
-    order.pinned = ["remote-project:ab:r2", "remote-session:ab:a", "session:here"]
-    let rows = SidebarEntry.make(projects: [], sessions: [], order: order, remote: [section]).drop { $0.remotePeer != "ab" }.dropFirst()
-    let all = rows.flatMap(\.descendants).map(\.id)
-    #expect(rows.prefix(2).map(\.id) == ["remote-project:ab:r2", "remote-session:ab:a"])
-    #expect(Set(all).count == all.count)
+    order.pinned = ["remote-project:ab:r2", "session:here", "remote-session:ab:a"]
+    func rows(_ reach: RemotePeer.Reach = .online) -> [SidebarEntry] {
+        var section = section
+        if reach != .online { section = SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Studio", reach: reach), sessions: section.sessions, projects: section.projects) }
+        return Array(SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("here", created: "2026-01")], order: order, remote: [section]).dropFirst(3))
+    }
+    #expect(rows().flatMap(\.descendants).map(\.id) == ["label:pinned", "remote-project:ab:r2", "remote-session:ab:b", "session:here", "remote-session:ab:a",
+                                                        "label:projects", "project:p1", "label:remote:ab", "remote-project:ab:r1"])
+    #expect(rows()[1...3].map(\.subtitle) == ["Studio", sidebarProject.name, "One · Studio"] && rows()[1...3].allSatisfy(\.pinned))
+    order.movePinned("remote-session:ab:a", before: "session:here")
+    #expect(rows()[1...3].map(\.id) == ["remote-project:ab:r2", "remote-session:ab:a", "session:here"])
+    // Its section closed, they are still there; the Mac away, they are not, and keep their places.
+    order.hiddenSections = ["label:remote:ab"]
+    #expect(rows().prefix(4).map(\.id) == ["label:pinned", "remote-project:ab:r2", "remote-session:ab:a", "session:here"])
+    #expect(rows(.offline).map(\.id) == ["label:pinned", "session:here", "label:projects", "project:p1"])
     #expect(order.pruned(paired: ["ab"]) { _ in nil }.pinned == order.pinned)
     #expect(order.pruned(paired: []) { _ in nil }.pinned == ["session:here"])
 }
@@ -805,7 +815,9 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(texts == [idle.title], "voice control, which knows a row by its texts, is not told what its agent said")
     #expect(cell.icon.isHidden && dot.isHidden, "a session has no icon, and an idle one no sign")
     let title = try #require(label(idle.title)), name = title.frame
-    let line = try #require(label("All 48 tests pass")), age = try #require(label("5m")).frame
+    // "5m", or as this Mac's region has it.
+    let ago = said.age()
+    let line = try #require(label("All 48 tests pass")), age = try #require(label(ago)).frame
     #expect(name.minX < folderTitle.minX && line.frame.minX == name.minX, "both lines start in one place, where an icon would be in no folder")
     #expect(name.minY >= 0 && line.frame.minY >= name.maxY && line.frame.maxY <= cell.bounds.height)
     #expect(name.maxX < age.minX && age.maxX <= cell.bounds.width, "the name ends before the time")
@@ -834,30 +846,30 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
     cell.configure(working, shortcut: "⌘1", preview: said)
     let held = try #require(label("⌘1")).frame
-    #expect(dot.isHidden && label("5m")?.frame == age, "with ⌘ held the key takes the dot's place, and the time stays")
+    #expect(dot.isHidden && label(ago)?.frame == age, "with ⌘ held the key takes the dot's place, and the time stays")
     #expect(held.minY > name.maxY - 1 && held.maxX == age.maxX && line.frame.maxX <= held.minX, "on the second line, whose words end before it")
     var single = working
     single.twoLines = false
     cell.configure(single, shortcut: "⌘1", preview: said)
-    #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label("5m") == nil, "in a row of one line there is only the one place")
+    #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label(ago) == nil, "in a row of one line there is only the one place")
     cell.configure(single, preview: said)
-    #expect(!dot.isHidden && label("5m") == nil, "its dot has it while there is one")
+    #expect(!dot.isHidden && label(ago) == nil, "its dot has it while there is one")
     single.role = idle.role
     cell.configure(single, preview: said)
-    #expect(dot.isHidden && label("5m")?.frame.maxX == age.maxX && label("All 48 tests pass") == nil, "and the time when there is none")
+    #expect(dot.isHidden && label(ago)?.frame.maxX == age.maxX && label("All 48 tests pass") == nil, "and the time when there is none")
     #expect(try #require(label(single.title)).frame.maxX < age.minX)
     cell.configure(single, shortcut: "⌘1", keepsDot: true, preview: said)
-    #expect(label("⌘1") != nil && label("5m") == nil)
+    #expect(label("⌘1") != nil && label(ago) == nil)
 
     cell.configure(working, shortcut: "⌘1", keepsDot: true, preview: said)
     let key = try #require(label("⌘1")).frame
-    #expect(label("5m") == nil && !dot.isHidden, "the key takes the time's place, and the dot keeps its own")
+    #expect(label(ago) == nil && !dot.isHidden, "the key takes the time's place, and the dot keeps its own")
     #expect(key.maxX == age.maxX && label(working.title)?.frame.origin == name.origin && name.width > 0)
     cell.configure(working, preview: said)
-    #expect(label("⌘1") == nil && label("5m")?.frame == age)
+    #expect(label("⌘1") == nil && label(ago)?.frame == age)
     // A cell reused for a row of one line keeps none of it.
     cell.configure(project)
-    #expect(label("All 48 tests pass") == nil && label("5m") == nil && cell.accessibilityValue() == nil)
+    #expect(label("All 48 tests pass") == nil && label(ago) == nil && cell.accessibilityValue() == nil)
 }
 
 /// A folder's name is a size over its sessions', in its icon's grey, which a second line has too. A row of two lines is the row of one with its
@@ -876,14 +888,15 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
         let label = try #require(label(entry.title))
         return (label.font, label.textColor, label.frame.minY)
     }
+    let ago = SidebarPreview(text: "Done", at: Date(timeIntervalSinceNow: -320)).age()
     let folder = try name(project, height: SidebarMetrics.listHeight)
     #expect(folder.color == SidebarPalette.icon && cell.icon.contentTintColor == folder.color)
     let one = try name(session, height: SidebarMetrics.listHeight)
-    #expect(label("5m") != nil && label("Done") == nil)
+    #expect(label(ago) != nil && label("Done") == nil)
     #expect(folder.y == one.y, "a folder's name is as far from its first session as two sessions are")
     session.twoLines = true
     let two = try name(session, height: SidebarMetrics.twoLineHeight)
-    #expect(label("5m") != nil && label("Done") != nil)
+    #expect(label(ago) != nil && label("Done") != nil)
     #expect(label("Done")?.textColor == .labelColor)
     #expect(one == two && folder.font == .systemFont(ofSize: SidebarMetrics.folderSize) && one.font == .systemFont(ofSize: SidebarMetrics.threadSize))
 }
@@ -891,7 +904,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// What a row's second line says of an agent, and how long ago.
 @MainActor @Test func aSessionsSecondLineIsWhatItsAgentIsAt() {
     let now = Date(timeIntervalSince1970: 1_000_000)
-    func age(_ seconds: TimeInterval) -> String { SidebarPreview(text: "", at: now.addingTimeInterval(-seconds)).age(now: now) }
+    func age(_ seconds: TimeInterval) -> String { SidebarPreview(text: "", at: now.addingTimeInterval(-seconds)).age(now: now, locale: Locale(identifier: "en_US")) }
     let ages: [TimeInterval] = [5, 60, 119, 7_199, 259_200, 1_296_000]
     #expect(ages.map(age) == ["now", "1m", "1m", "1h", "3d", "2w"])
     #expect(SidebarPreview.unheard.age().isEmpty)
@@ -1577,6 +1590,34 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(!AppViewModel.inventoryLists(.session("gone"), projects: projects, sessions: sessions))
     #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
+}
+
+/// Under the pointer a paired Mac's project has New Task, as this Mac's has, but no Settings; its chats' folder has neither.
+@MainActor @Test func aPairedMacsProjectHasNewTaskUnderThePointer() throws {
+    func cell(_ entry: SidebarEntry) -> SidebarCellView {
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+        cell.configure(entry)
+        cell.setExpanded(true)
+        return cell
+    }
+    func buttons(_ cell: SidebarCellView) -> [SidebarAccessoryButton] {
+        cell.layoutSubtreeIfNeeded()
+        return cell.subviews.compactMap { $0 as? SidebarAccessoryButton }.filter { !$0.isHidden }
+    }
+    let here = cell(.init(id: "project:p", title: "Same", symbol: ProjectDraft.defaultIcon, destination: .project("p"), role: .project))
+    let there = cell(.init(id: "remote-project:ab:p", title: "Same", symbol: ProjectDraft.defaultIcon, role: .project))
+    let chats = cell(.init(id: "remote-chats:ab", title: "Chats", symbol: "chat", role: .project))
+    #expect(buttons(there).isEmpty)
+    for each in [here, there, chats] { each.hovered = true }
+    let add = try #require(buttons(there).first)
+    #expect(buttons(there).count == 1 && buttons(here).count == 2 && buttons(chats).isEmpty)
+    #expect(buttons(here).contains { $0.frame == add.frame && $0.toolTip == add.toolTip })
+    var asked = 0
+    there.onNewRemoteTask = { asked += 1 }
+    there.onNewTask = { _ in Issue.record("not this Mac's") }
+    add.performClick(nil)
+    let action = try #require(there.accessibilityCustomActions()?.first { $0.name == add.toolTip })
+    #expect(action.handler?() == true && asked == 2)
 }
 
 /// A paired Mac's folders, sessions and chats are drawn as this Mac's are: the same sizes, places and colours.

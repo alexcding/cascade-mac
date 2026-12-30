@@ -882,6 +882,46 @@ async fn a_peer_renames_a_session_here_and_asks_the_app_for_the_rest() {
 }
 
 #[tokio::test]
+async fn a_message_for_a_paired_macs_session_is_typed_there_and_outlasts_a_lost_network() {
+    async fn post(router: axum::Router, path: String, body: Value) -> (u16, Value) {
+        use axum::{body::Body, http::Request};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let request = Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        (response.status().as_u16(), serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+    }
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
+    let (typed, mut taken) = tokio::sync::mpsc::unbounded_channel();
+    assert!(host.remote.dictation.set(Box::new(move |_, bytes, reply| {
+        let chat = serde_json::from_slice::<Value>(bytes).unwrap()["chat"].take();
+        let _ = reply.send(if chat["text"] == "refused" { Err("Claude is asking something in the terminal.".into()) } else { Ok(String::new()) });
+        let _ = typed.send(chat);
+    })).is_ok());
+    let (router, path) = (crate::build_app(other.clone()), format!("/api/remote/peers/{id}/session-send"));
+    let message = |text: &str| json!({ "target": { "task": "session-1", "run": "pty7", "mode": "chat" }, "text": text, "id": text, "was": ["ru"] });
+
+    assert_eq!(post(router.clone(), path.clone(), message("run")).await, (200, json!(true)));
+    assert_eq!(taken.recv().await.unwrap(), message("run"));
+    // Its own word against it comes as it is, and is not asked again.
+    let refused = post(router.clone(), path.clone(), message("refused")).await;
+    assert_eq!((refused.0, refused.1["error"].as_str()), (400, Some("Claude is asking something in the terminal.")));
+    assert_eq!(taken.recv().await.unwrap(), message("refused"));
+    // One with no name could be typed twice.
+    assert_eq!(post(router.clone(), path.clone(), json!({ "text": "run" })).await.0, 400);
+
+    super::disable(&host).await.unwrap();
+    let sending = tokio::spawn(post(router, path, message("later")));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!sending.is_finished());
+    start(&host, LOOPBACK).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), sending).await.unwrap().unwrap(), (200, json!(true)));
+    assert_eq!(taken.recv().await.unwrap(), message("later"));
+    assert!(taken.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_peer_gone_offline_is_tried_again_only_when_someone_looks_for_it() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
@@ -1342,6 +1382,21 @@ async fn browser_frames_only_answer_the_requesting_device() {
     assert_eq!(ask(json!({"task":"s","width":65535,"height":700})).await.0, 400);
     assert_eq!(ask(json!({"task":"s","width":390,"height":700,"input":{"x":0.2,"y":0.5}})).await.0, 400);
     assert_eq!(ask(json!({"task":"missing","width":390,"height":700})).await.0, 404);
+    // What is typed is words, or a key by its name.
+    for stroke in [
+        json!({"text":"x","key":"return"}), json!({}), json!({"text":""}), json!({"text":"\u{1b}[A"}), json!({"text":"x","held":["command"]}),
+        json!({"key":"q"}), json!({"key":"power"}), json!({"key":"return","held":["fn"]}), json!({"key":"return","code":36}),
+    ] {
+        let mut typed = body.clone();
+        (typed["tab"], typed["cursor"]) = (json!("one"), json!("c1"));
+        typed["input"] = json!({"x":0.5,"y":0.5,"typed":[stroke]});
+        assert!((400..500).contains(&ask(typed).await.0), "{stroke}");
+    }
+    for typed in [json!([]), json!(vec![json!({"text":"x"}); 65]), json!([{"text":"x".repeat(16 * 1024 + 1)}])] {
+        let mut long = body.clone();
+        (long["tab"], long["cursor"], long["input"]) = (json!("one"), json!("c1"), json!({"x":0.5,"y":0.5,"typed":typed}));
+        assert_eq!(ask(long).await.0, 400);
+    }
     for field in ["url", "viewer", "script"] {
         let mut injected = body.clone();
         injected[field] = json!("unexpected");
@@ -1370,6 +1425,17 @@ async fn browser_frames_only_answer_the_requesting_device() {
     assert!(events.try_recv().is_err(), "no browser content on the event bus");
     // The next ones are the phone's, from the same address.
     pool::clear(Some(&peer));
+
+    let mut typing = body.clone();
+    (typing["tab"], typing["cursor"]) = (json!("one"), json!("c1"));
+    let typed = json!({"x":0.5,"y":0.5,"scroll":null,"typed":[{"text":"h\u{e9}llo \u{4f60}\n"},{"key":"left","held":["shift","option"]},{"key":"c","held":["control"]}]});
+    typing["input"] = typed.clone();
+    let (sent, ()) = tokio::join!(ask(typing), async {
+        let command = events.recv().await.unwrap();
+        assert_eq!(command["args"]["input"], typed, "in order, and as typed");
+        answer(&command["key"]);
+    });
+    assert_eq!(sent.0, 200);
 
     let request = ask(body.clone());
     let revoke = async {

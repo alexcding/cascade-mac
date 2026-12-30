@@ -1,4 +1,4 @@
-//! A phone's line for moving pictures: `GET /api/session-live?task=…&show=tabs|simulator` with
+//! A viewer's line for moving pictures, a phone's or, for a simulator, another Mac's (`routes::open_peer_live`): `GET /api/session-live?task=…&show=tabs|simulator` with
 //! `Upgrade: cascade-live`. Once upgraded, both ends send records, each a `u32` little-endian length and
 //! its bytes; a record of JSON starts with `{`.
 //!

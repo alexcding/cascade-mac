@@ -195,6 +195,7 @@ async fn a_pinch_is_no_tap_and_adds_up_with_moving() {
         json!({ "x": 0.2, "y": 0.2, "zoom": 1.5 }),
         json!({ "x": 0.5, "y": 0.25, "scroll": 0.5, "scrollX": -0.25, "zoom": 2.0 }),
         json!({ "x": 0.5, "y": 0.5, "scrollX": 3.0 }),
+        json!({ "x": 0.5, "y": 0.5, "typed": [{ "text": "not on this line" }] }),
         json!({ "x": 0.5, "y": 0.5, "zoom": 100.0 }),
     ] {
         say(&mut line, json!({ "input": input })).await;
@@ -300,4 +301,60 @@ async fn a_simulators_own_stream_comes_through_and_takes_touches() {
     // Another device in its place is another line.
     manager.attach(&owner, DEVICE_B).await;
     tokio::time::timeout(Duration::from_secs(5), async { while let Some(Ok(_)) = line.next().await {} }).await.expect("still shows the one let go");
+}
+
+/// Another Mac's app hears and says the same on a socket of its own backend's.
+#[tokio::test]
+async fn a_paired_mac_works_a_simulator_through_its_own_backend() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let (host_dir, client_dir, worktree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, _status, other, id) = super::tests::paired(host_dir.path(), client_dir.path()).await;
+    let folder = worktree.path().to_str().unwrap().to_owned();
+    let session = crate::domain::Session { id: "a &b".into(), project_id: "p".into(), workspace: folder.clone(), worktree: folder.clone(), ..Default::default() };
+    assert!(host.db.upsert_task(&session).await.unwrap());
+    let router = crate::build_app(other);
+    let ask = async |peer: &str, task: &str| {
+        let request = Request::post(format!("/api/remote/peers/{peer}/live")).header("content-type", "application/json");
+        let response = router.clone().oneshot(request.body(Body::from(json!({ "task": task }).to_string())).unwrap()).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    assert_eq!(ask("nobody", "a &b").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(ask(&id, "a &b").await, (StatusCode::OK, json!({ "refused": 409 })), "none is open");
+    assert_eq!(ask(&id, "other").await.1, json!({ "refused": 404 }));
+
+    let backend = FakeDeviceBackend::new();
+    let mut options = DeviceManagerOptions::new(backend.clone());
+    options.attach_deadline = Duration::ZERO;
+    let manager = DeviceManager::new(options);
+    host.device.install(&host, manager.clone());
+    backend.boot_externally(DEVICE_A);
+    manager.attach(&crate::device::service::normalize_owner(&folder), DEVICE_A).await;
+    let opened = ask(&id, "a &b").await.1;
+    let socket = tokio::net::UnixStream::connect(opened["socket"].as_str().unwrap()).await.unwrap();
+    let mut line = Framed::new(socket, LengthDelimitedCodec::builder().little_endian().new_codec());
+    let emit = Arc::clone(&backend);
+    let sending = tokio::spawn(async move {
+        loop {
+            emit.emit_frame(DEVICE_A, true, false);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let mut records = Vec::new();
+    while records.len() < 2 {
+        records.push(tokio::time::timeout(Duration::from_secs(5), line.next()).await.expect("nothing came").unwrap().unwrap());
+    }
+    sending.abort();
+    assert_eq!(serde_json::from_slice::<Value>(&records[0]).unwrap()["geometry"]["pointWidth"], 402.0);
+    assert!(crate::device::frame::decode_device_frame(&records[1]).unwrap().0.keyframe);
+    line.send(Bytes::from(json!({ "type": "device.frame.touch", "phase": "down", "x": 5.0, "y": 10.0 }).to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.count("touch") < 1 { tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.expect("the touch never came");
+    drop(line);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while manager.is_streaming(DEVICE_A).await { tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.expect("it streams on with nobody watching");
 }

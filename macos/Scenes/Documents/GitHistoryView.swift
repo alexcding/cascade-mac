@@ -6,7 +6,7 @@ final class GitHistoryPane: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private let model: GitHistoryViewModel
     private let search = SearchCapsule(String(localized: "Search loaded commits"))
     private lazy var refresh = BarButton(String(localized: "Refresh History"), symbol: "arrow.clockwise") { [model] in model.refresh() }
-    private let refreshing = NSGlassEffectView()
+    private lazy var refreshing = BarCluster([refresh], height: BarButton.side, inset: 0)
     private let problem = NSTextField.note(font: .preferredFont(forTextStyle: .callout), color: .systemOrange)
     private let table = NSTableView(), scroll = NSScrollView()
     private let detail: GitCommitPane
@@ -21,8 +21,6 @@ final class GitHistoryPane: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         detail = GitCommitPane(model: model)
         super.init(frame: .zero)
         search.field.delegate = self
-        refreshing.cornerRadius = BarButton.side / 2
-        refreshing.contentView = refresh
         table.addTableColumn(NSTableColumn(identifier: .init("commit")))
         table.headerView = nil
         table.style = .inset
@@ -176,23 +174,21 @@ final class SearchCapsule: PaintedView {
 }
 
 private final class OlderCommits: NSView {
-    private let glass = NSGlassEffectView()
-    private let button: BarWords
+    private let capsule: BarCluster
     init(loading: Bool, enabled: Bool, press: @escaping () -> Void) {
-        button = BarWords(loading ? String(localized: "Loading Older Commits…") : String(localized: "Load Older Commits"),
+        let button = BarWords(loading ? String(localized: "Loading Older Commits…") : String(localized: "Load Older Commits"),
                           symbol: "clock.arrow.circlepath", identifier: "load-older-commits", press: press)
-        super.init(frame: .zero)
         button.isEnabled = enabled
-        glass.contentView = button
-        glass.cornerRadius = BarButton.side / 2
-        addSubview(glass)
+        capsule = BarCluster([button], height: BarButton.side, inset: 4)
+        super.init(frame: .zero)
+        addSubview(capsule)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override var intrinsicContentSize: NSSize { NSSize(width: button.intrinsicContentSize.width + 8, height: BarButton.side) }
+    override var intrinsicContentSize: NSSize { capsule.intrinsicContentSize }
     override func layout() {
         super.layout()
         let size = intrinsicContentSize
-        glass.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        capsule.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
     }
 }
 

@@ -33,6 +33,7 @@
         { "path": "../macos/Services/Voice/DictationCapture.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/Browser/RemoteBrowserFrames.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Scenes/Remote/Browser/RemoteBrowserModel.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Scenes/Remote/Browser/SimulatorModel.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/Rendezvous/RemoteRendezvous.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Components/Sidebar/Status/SidebarStatusStyle.swift", "target-membership": [ "Cascade/compile-sources" ] },
       ],

@@ -29,7 +29,7 @@ import AppKit
     }
 }
 
-/// What stands in the message box's place: its own glass, and its parts one under another.
+/// What stands in the message box's place: its own sheet, and its parts one under another.
 class BoxPanel: NSView {
     let parts = NSStackView()
     /// Off while an answer is on its way.
@@ -37,8 +37,7 @@ class BoxPanel: NSView {
 
     init(top: CGFloat, identifier: String) {
         super.init(frame: .zero)
-        let glass = ComposerGlass()
-        glass.fill(self)
+        RaisedSheet(radius: ComposerMetrics.radius).fill(self)
         parts.orientation = .vertical
         parts.alignment = .leading
         parts.spacing = 10
@@ -96,7 +95,7 @@ class BoxPanel: NSView {
     }
 }
 
-/// What the agent asks before it goes on, on the message box's own glass and in its place: a tool to allow or not, or its
+/// What the agent asks before it goes on, on the message box's own sheet and in its place: a tool to allow or not, or its
 /// questions, one at a time. What is too long to show whole is approved in the terminal, which shows it all.
 final class AgentPromptPanel: BoxPanel {
     let prompt: AgentPermissionPrompt

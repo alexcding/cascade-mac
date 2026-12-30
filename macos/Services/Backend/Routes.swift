@@ -214,10 +214,18 @@ public enum Routes {
     public static func remotePeerSessionInput(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-input"
     }
+    public static let REMOTE_PEER_SESSION_SEND = "/api/remote/peers/:id/session-send"
+    public static func remotePeerSessionSend(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-send"
+    }
     public static let REMOTE_COMMAND_RESULT = "/api/remote/command-result"
     public static let REMOTE_PEER_TERMINAL = "/api/remote/peers/:id/terminal"
     public static func remotePeerTerminal(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/terminal"
+    }
+    public static let REMOTE_PEER_LIVE = "/api/remote/peers/:id/live"
+    public static func remotePeerLive(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/live"
     }
     public static let WEBHOOK_GITHUB = "/webhook/github"
     public static let CLI_TOOLS = "/api/cli-tools"

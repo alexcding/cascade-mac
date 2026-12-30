@@ -159,8 +159,20 @@ final class TerminalSession: Identifiable {
     /// Another Mac's session terminal, reached through a socket the backend relays to that Mac's
     /// daemon (`RemoteServing.openTerminal`), asked for again on each connect: this session only
     /// attaches to the terminal there and types into it. It never creates one, and never changes
-    /// its size or colours, which stay that Mac's.
+    /// its colours, which stay that Mac's, or its size by itself: that is asked of that Mac's app (`wantsFit`).
     @ObservationIgnored var remote: RemoteTerminalSource?
+    /// Another Mac's terminal is attached, used or measured anew here, and may not be the size this view has room for.
+    @ObservationIgnored var wantsFit: () -> Void = {}
+    /// The grid this view has room for, while it is in a window, and the one the terminal has.
+    var roomFor: PtyGrid? {
+        guard let view = surface.attachedPlatformView, view.window != nil else { return nil }
+        return view.grid.map { PtyGrid(cols: $0.cols, rows: $0.rows) }
+    }
+    var sharedGrid: PtyGrid? { pipe.sharedGrid }
+
+    /// Makes this Mac's terminal as large as the paired Mac using it has room for, until someone here opens it,
+    /// clicks or types in it: a terminal is the size of whoever uses it.
+    func fit(_ grid: PtyGrid) { surface.fitted = (grid.cols, grid.rows) }
 
     init(pairKey: String = "native-terminal-spike", cwd: String = FileManager.default.homeDirectoryForCurrentUser.path, paired: Bool = false,
          configuration: PtydConfiguration? = nil, shellPath: String? = nil,
@@ -176,7 +188,7 @@ final class TerminalSession: Identifiable {
     }
 
     private func makeSurface() {
-        let wasVisible = surface.isSurfaceVisible
+        let wasVisible = surface.isSurfaceVisible, fitted = surface.fitted
         surfaceGeneration = UUID()
         let generation = surfaceGeneration
         platformView = nil
@@ -184,6 +196,8 @@ final class TerminalSession: Identifiable {
         surface.style = style
         styleError = style.issues.isEmpty ? nil : style.issues.joined(separator: " ")
         surface.isSurfaceVisible = wasVisible
+        surface.fitted = fitted
+        surface.onUse = { [weak self] in if let self, remote != nil, ready { wantsFit() } }
         inputNotice = nil
         pipe = TerminalPipe(onBusy: { [weak self] in
             Task { @MainActor in
@@ -337,6 +351,7 @@ final class TerminalSession: Identifiable {
                 self.promptMirror.renew()
                 // One that was up before this app was prints nothing more.
                 self.screenAsks.outputCame()
+                if self.remote != nil { self.wantsFit() }
                 if !created, let onReattached = self.onReattached {
                     Task { await onReattached(self) }
                 }

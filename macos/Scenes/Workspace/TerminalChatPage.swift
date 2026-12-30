@@ -146,8 +146,8 @@ class TerminalChatPage: ComposerPage {
     private final class ClearView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { let hit = super.hitTest(point); return hit === self ? nil : hit }
     }
-    /// The conversation is gone at the foot of the margin under the box. Behind the box it is faint in the box's own shape
-    /// (`ComposerGlass`). It ends where the scroll bar starts, which goes to the foot of the page.
+    /// The conversation is gone at the foot of the margin under the box, and the box covers what
+    /// is behind it (`RaisedSheet`). It ends where the scroll bar starts, which goes to the foot of the page.
     private final class FootFade: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
@@ -186,14 +186,12 @@ private final class ChatFailure: PaintedView {
 /// Down to the latest message, while the reader is away from it.
 private final class ToEndButton: NSView {
     var press: () -> Void = {}
-    private let glass = NSGlassEffectView()
     private var shown = false
 
     init() {
         super.init(frame: .zero)
-        glass.cornerRadius = 16
-        glass.contentView = GlyphButton("arrow.down", size: 13, side: 32, label: String(localized: "Scroll to latest message")) { [weak self] in self?.press() }
-        glass.fill(self)
+        RaisedSheet().fill(self)
+        GlyphButton("arrow.down", size: 13, side: 32, label: String(localized: "Scroll to latest message")) { [weak self] in self?.press() }.fill(self)
         alphaValue = 0
         isHidden = true
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 32), heightAnchor.constraint(equalToConstant: 32)])

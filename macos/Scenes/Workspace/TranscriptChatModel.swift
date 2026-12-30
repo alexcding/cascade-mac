@@ -193,6 +193,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private let loadNext: ((_ since: String?) async throws -> AgentTranscript)?
     /// Types a message into the terminal, calling `clear` before each write it makes.
     @ObservationIgnored private let deliver: Deliver
+    /// Gives a message to the Mac the terminal is on, which types it: it alone knows what is at the CLI's prompt. False where that Mac
+    /// has an older Cascade: it is typed from here then. None for a terminal on this Mac.
+    @ObservationIgnored private let hand: ((_ text: String) async throws -> Bool)?
     /// Stops the agent's turn, as Escape does in its terminal.
     @ObservationIgnored private let interruptAgent: () async throws -> Void
     /// The CLI's commands in this worktree, for the composer's `/`; nil offers none.
@@ -260,6 +263,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          load: ((_ since: String?) async throws -> AgentTranscript)? = nil,
          loadNext: ((_ since: String?) async throws -> AgentTranscript)? = nil,
          deliver: @escaping Deliver,
+         hand: ((_ text: String) async throws -> Bool)? = nil,
          interrupt: @escaping () async throws -> Void = {},
          commands: (() async -> [AgentCommand])? = nil,
          menus: AgentMenuModel? = nil,
@@ -281,6 +285,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.load = load
         self.loadNext = loadNext ?? load
         self.deliver = deliver
+        self.hand = hand
         interruptAgent = interrupt
         self.commands = commands
         self.menus = menus
@@ -834,6 +839,14 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     private func typeOut(_ message: Message) async {
         do {
+            if let hand {
+                if permission != nil { throw Asked() }
+                if try await hand(message.text) {
+                    guard !retired, outgoing?.id == message.id else { return }
+                    sent(message)
+                    return await refresh()
+                }
+            }
             try await reachPrompt(message)
             // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
             let submit = !atPrompt && busy && message.text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"

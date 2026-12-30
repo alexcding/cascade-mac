@@ -328,6 +328,10 @@ owner's table  --changed rows-->  client's table  --observed-->  views
 
 Send, answer, dismiss, stop, and edit the draft. Each has an ID, so one asked for again on a bad network is done once.
 
+**A message sent in any chat is typed into the CLI, and the owner types it** (`AppViewModel.sendRemoteChat`), for an iPhone and a paired Mac alike (`/api/session-input/send`). It alone knows what is at the
+prompt: the CLI's grey suggestion reads as a draft in the terminal's rows, and only the cursor there tells the two apart. So no client reads another Mac's rows to decide whether a message may go. With the
+message goes what the sender knew the draft to be, and the owner empties its own draft of that alone. A Mac from before this is typed into from here, as before.
+
 **The first answer wins.** A prompt shows on every client. Answered or dismissed on one, it leaves the others with the next answer to
 their held request, and a late answer is told it no longer waits. Answered in the terminal, the same. Dismissed means left to the terminal, where the
 CLI still asks.

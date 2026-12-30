@@ -154,11 +154,7 @@ private final class BrowserFindBar: NSStackView, NSTextFieldDelegate {
             (String(localized: "Next Match"), "chevron.down", { [weak self] in self?.search() }),
             (String(localized: "Close Find"), "xmark", { [weak self] in self?.close() }),
         ] as [(String, String, () -> Void)] {
-            let button = PressButton(title, symbol: symbol, press: press)
-            button.bezelStyle = .glass
-            button.borderShape = .circle
-            button.controlSize = .large
-            addArrangedSubview(button)
+            addArrangedSubview(BarCluster([BarButton(title, symbol: symbol, press: press)], height: BarButton.side, inset: 0))
         }
         capsule.setContentHuggingPriority(.init(1), for: .horizontal)
         NSLayoutConstraint.activate([

@@ -1087,7 +1087,7 @@ public final class AppViewModel {
         var order = sidebarOrder
         order.togglePin(key)
         // Pinned opens for what is put in it, or the row would only vanish.
-        if order.pinned.contains(key), !key.hasPrefix("remote-") { order.hiddenSections.remove(SidebarEntry.pinnedID) }
+        if order.pinned.contains(key) { order.hiddenSections.remove(SidebarEntry.pinnedID) }
         sidebarOrder = order
     }
     func movePinned(_ key: String, before: String?) { sidebarOrder.movePinned(key, before: before) }
@@ -2129,6 +2129,9 @@ public final class AppViewModel {
         }
     }
 
+    /// Something asked of a paired Mac was not done, and why.
+    func remoteFailed(_ why: String) { error = why }
+
     /// A paired Mac asks this app to do something with a session here (`remote::commands`): done
     /// as this Mac's own menu does it, and answered by the command's key.
     private func receiveRemoteCommand(_ event: ServerEvent) {
@@ -2144,7 +2147,7 @@ public final class AppViewModel {
         }
     }
 
-    private func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
+    func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
         switch op {
         case "handoff":
             guard let task, let cli = args["cli"]?.string, let source = args["from"]?.string else { break }
@@ -2177,6 +2180,17 @@ public final class AppViewModel {
                 if tool.tool == .simulator { self.simulatorModel(for: session, context: context) }
             }
             return try JSONValue.from(frame)
+        case "fit-terminal":
+            guard let task, let cols = args["cols"]?.number.flatMap({ UInt16(exactly: $0) }), let rows = args["rows"]?.number.flatMap({ UInt16(exactly: $0) }) else { break }
+            let grid = PtyGrid(cols: cols, rows: rows)
+            guard grid.isUsable, let terminal = terminals["task:\(task)"], terminal.isLive, terminal.ready else {
+                throw BackendError.operation(String(localized: "The terminal is not running."))
+            }
+            terminal.fit(grid)
+            return nil
+        case "open-tab", "close-tab", "go-tab":
+            guard let task else { break }
+            return try await changeRemoteTab(op, task: task, args: args)
         case "start":
             guard let task else { break }
             try await startUnseen(task)
@@ -2255,8 +2269,8 @@ public final class AppViewModel {
         throw BackendError.operation(String(localized: "This Mac's Cascade cannot do that."))
     }
 
-    /// The size a session started for a paired Mac starts at here: its terminal is that size until
-    /// a screen of this Mac shows it, and takes that screen's size then.
+    /// The size a session started for a paired Mac starts at here: its terminal is that size until that Mac has
+    /// attached and says what it has room for (`fit-terminal`), or a screen of this Mac shows it.
     static let unseenTerminalSize = NSSize(width: 1000, height: 640)
 
     /// Starts a session's terminal and agent for a paired Mac, as Reattach does, but with no screen

@@ -1,6 +1,6 @@
 import AppKit
 
-/// The list or prompt an agent's CLI has up in its terminal, on the message box's own glass and in its
+/// The list or prompt an agent's CLI has up in its terminal, on the message box's own sheet and in its
 /// place: its choices to click or go through with the arrow keys, its search, or its field to write in.
 /// Escape goes back a list, as it does in the terminal.
 final class AgentMenuPanel: BoxPanel {

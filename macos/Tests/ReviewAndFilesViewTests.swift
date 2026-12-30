@@ -38,9 +38,10 @@ private let base = URL(string: "http://127.0.0.1:9")!
     let wide = bar.frame.size
     bar.setFrameSize(NSSize(width: 320, height: TabRow.height))
     bar.layoutSubtreeIfNeeded()
-    let track = try #require(bar.first(TabTrack.self))
-    track.layoutSubtreeIfNeeded()
-    #expect(track.places.map(\.id) == ["Changes", "History"] && track.places.allSatisfy { $0.frame.width > 60 }, "\(track.places)")
+    let sections = try #require(bar.first(PillBar.self)), commit = try #require(bar.first(BarCluster.self))
+    sections.layoutSubtreeIfNeeded()
+    let places = try ["Changes", "History"].map { try #require(bar.button("review-section-\($0)")).frame }
+    #expect(places.allSatisfy { $0.width > 60 } && sections.frame.maxX <= commit.frame.minX, "\(places)")
     bar.setFrameSize(wide)
     window.layoutIfNeeded()
     window.picture("review-bar")

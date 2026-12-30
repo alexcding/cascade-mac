@@ -95,7 +95,9 @@ pub(crate) async fn create(app: &AppState, body: NewSession, prechecked: Option<
         Setup::Background
     };
     let workspace = project.workspace.clone();
-    let branch = body.branch.trim().to_owned();
+    // A new branch may be typed as words, here, on a paired Mac or on a phone: named in this one place.
+    // One that exists is asked for by its own name.
+    let branch = if body.create_branch { local::branch_name(&body.branch) } else { body.branch.trim().to_owned() };
     if branch.is_empty() || workspace.is_empty() {
         return Err(ApiError::bad_request(
             "Choose a project workspace and branch.",
