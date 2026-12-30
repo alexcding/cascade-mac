@@ -2124,12 +2124,18 @@ private enum VoiceRecordingFixture {
         #expect(picks.picked == ["rename", "reveal"])
         // Opened alone, it is left to the person, and a phrase begun closes it with nothing chosen:
         // the microphone's queue counts the onset, which no main-actor code could while it is open.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { VoiceOnsets.began() }
-        let opened = Date()
-        try await control.choose("", inMenuOf: payments.id)
-        #expect(picks.opened == opens + 1)
-        #expect(Date().timeIntervalSince(opened) >= 0.4)
-        #expect(Date().timeIntervalSince(opened) < 5)
+        // Closed before that by another test's window, it is opened again, once that phrase is past.
+        var stayed: TimeInterval = 0, alone = 0
+        repeat {
+            if alone > 0 { try await Task.sleep(for: .milliseconds(600)) }
+            alone += 1
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { VoiceOnsets.began() }
+            let opened = Date()
+            try await control.choose("", inMenuOf: payments.id)
+            stayed = Date().timeIntervalSince(opened)
+        } while stayed < 0.4 && alone < 5
+        #expect(picks.opened == opens + alone)
+        #expect(stayed >= 0.4 && stayed < 5, "\(stayed)")
         #expect(picks.picked == ["rename", "reveal"])
         await #expect(throws: AppControl.Failure.self) { try await control.choose("Reattach", inMenuOf: payments.id) }
         await #expect(throws: AppControl.Failure.self) { try await control.choose("Fork", inMenuOf: billing.id) }

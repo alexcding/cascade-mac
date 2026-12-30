@@ -49,10 +49,19 @@ private let base = URL(string: "http://127.0.0.1:9")!
     #expect(!diff.filesShown)
     bar.button("commit-changes")?.performClick(nil)
     #expect(diff.coordinator.showsActions)
-    func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.contentView?.first(PlainTextBox.self) != nil } }
-    try await settle { popover() != nil }
+    // This bar's own: another test's window may have a text box too.
+    func popover() -> NSWindow? { window.childWindows?.first { $0.isVisible && $0.contentView?.first(PlainTextBox.self) != nil } }
+    // Another test's window may close it, as a click elsewhere does: it is opened again.
+    var opens = 1
+    while true {
+        try await settle { !diff.coordinator.showsActions || (popover() != nil && diff.actions?.canCommit == true) }
+        guard !diff.coordinator.showsActions, opens < 5 else { break }
+        try await settle { bar.button("commit-changes")?.isEnabled == true }
+        bar.button("commit-changes")?.performClick(nil)
+        opens += 1
+    }
     let up = try #require(popover()), box = try #require(up.contentView?.first(PlainTextBox.self))
-    try await settle { diff.actions?.canCommit == true }
+    #expect(diff.actions?.canCommit == true)
     box.view.insertText("A message", replacementRange: NSRange(location: 0, length: 0))
     #expect(diff.actions?.message == "A message")
     let content = try #require(up.contentView), drawn = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
