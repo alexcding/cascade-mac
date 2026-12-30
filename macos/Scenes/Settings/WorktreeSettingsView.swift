@@ -11,7 +11,7 @@ import AppKit
         // is not saved; each Delete acts at once.
         let save = FormSection()
         SaveRow.add(to: save, model)
-        return [location(model), copied(model), save, existing(model.worktrees)]
+        return [location(model), buildCache(model), copied(model), save, existing(model.worktrees)]
     }
 
     private static func location(_ model: SettingsViewModel) -> FormSection {
@@ -42,6 +42,40 @@ import AppKit
         panel.canCreateDirectories = true
         panel.prompt = String(localized: "Choose")
         return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    private static func buildCache(_ model: SettingsViewModel) -> FormSection {
+        let packages = SwitchButton(label: String(localized: "Reuse Swift packages"), identifier: "settings-worktree-packages") { [weak model] in model?.draft.reusePackages = $0 }
+        let compiler = SwitchButton(label: String(localized: "Use Xcode compilation cache"), identifier: "settings-worktree-compiler") { [weak model] in model?.draft.cacheCompilation = $0 }
+        let cleanup = SwitchButton(label: String(localized: "Remove Derived Data"), identifier: "settings-worktree-cleanup") { [weak model] in model?.draft.cleanDerivedData = $0 }
+        let seeds = SwitchButton(label: String(localized: "Reuse compiled code across worktrees"), identifier: "settings-worktree-seeds") { [weak model] in model?.draft.buildSeeds = $0 }
+        let clear = PressButton(String(localized: "Clear Build Cache")) { [weak model] in
+            Task { await model?.clearXcodeCache() }
+        }.named("settings-worktree-cache-clear")
+        let snapshots = FormRow(String(localized: "Package snapshots"), about: " ", [clear])
+        let stats = NSTextField.caption(" ")
+        stats.identifier = NSUserInterfaceItemIdentifier("settings-worktree-cache-stats")
+        let section = FormSection(String(localized: "Xcode build cache"), rows: [
+            stats,
+            FormRow(String(localized: "Reuse Swift packages"), about: String(localized: "Give new worktrees private APFS copies of the main checkout’s packages when Package.resolved matches."), [packages]),
+            FormRow(String(localized: "Use Xcode compilation cache"), about: String(localized: "Let Xcode reuse matching compiler outputs when you run a scheme from Cascade."), [compiler]),
+            FormRow(String(localized: "Reuse compiled code across worktrees"), about: String(localized: "Experimental on Xcode 27.3+. Maps paths for Debug builds. Debugger source paths may change."), [seeds]),
+            snapshots,
+            FormRow(String(localized: "Remove Derived Data"), about: String(localized: "When deleting a worktree, remove its Xcode build folders. Keep the main checkout and shared compiler cache."), [cleanup])
+        ])
+        section.follow {
+            stats.stringValue = String(localized: "Packages reused this session · \(model.packagesReused)") + "     •     " + model.compilerSummary
+            let limit = String(localized: "Cascade keeps up to 5 GiB. Clearing leaves Xcode’s compiler cache and existing worktrees intact.")
+            snapshots.about = [limit, model.packageDetail, model.cacheNotice].filter { !$0.isEmpty }.joined(separator: " ")
+            clear.isEnabled = model.loaded && !model.clearingCache
+            seeds.isOn = model.draft.cacheCompilation && model.draft.buildSeeds
+            seeds.isEnabled = model.loaded && !model.saving && model.draft.cacheCompilation
+            packages.isOn = model.draft.reusePackages
+            compiler.isOn = model.draft.cacheCompilation
+            cleanup.isOn = model.draft.cleanDerivedData
+            for control in [packages, compiler, cleanup] { control.isEnabled = model.loaded && !model.saving }
+        }
+        return section
     }
 
     private static func copied(_ model: SettingsViewModel) -> FormSection {

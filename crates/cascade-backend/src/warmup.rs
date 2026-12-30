@@ -53,6 +53,8 @@ const MAX_ATTEMPTS: u8 = 2;
 pub(crate) struct Plan {
     /// Shown while it runs. A sentence fragment, not a command line.
     pub label: &'static str,
+    /// Optional local accelerator. Failure must never prevent the IDE's normal resolve.
+    pub prepare: Option<std::pin::Pin<Box<dyn std::future::Future<Output = (usize, &'static str)> + Send>>>,
     pub program: &'static str,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -122,6 +124,8 @@ impl Entry {
 
 #[derive(Default)]
 pub struct Warmup {
+    last_package_result: Mutex<&'static str>,
+    reused_packages: std::sync::atomic::AtomicUsize,
     states: Mutex<HashMap<String, Entry>>,
     /// One per worktree. The warm-up and every IDE query that resolves packages wait their
     /// turn on it, because two resolves cloning into the same checkout folders at once
@@ -144,17 +148,30 @@ pub(crate) fn stamp_of(path: &Path) -> String {
     format!("{}:{modified}", meta.len())
 }
 
-async fn plan_for(root: &Path, rel: &str, ide: &str) -> Option<Plan> {
+async fn plan_for(root: &Path, rel: &str, ide: &str, data: &Path) -> Option<Plan> {
     match ide {
         // Every other editor opens a folder and resolves nothing per checkout. One that grows
         // a preparation — a Gradle sync, a package install — adds its arm here and builds its
         // `Plan` in its own module.
-        "xcode" => xcode::warmup_plan(root, rel).await,
+        "xcode" => xcode::warmup_plan(root, rel, data).await,
         _ => None,
     }
 }
 
 impl Warmup {
+    pub(crate) fn package_result(&self) -> &'static str {
+        *self.last_package_result.lock().unwrap()
+    }
+
+    pub(crate) fn record_packages(&self, (count, result): (usize, &'static str)) {
+        *self.last_package_result.lock().unwrap() = result;
+        self.reused_packages.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn reused_packages(&self) -> usize {
+        self.reused_packages.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn read(&self, worktree: &str) -> Option<Entry> {
         self.states.lock().unwrap().get(worktree).cloned()
     }
@@ -223,9 +240,12 @@ impl Warmup {
     /// it stays selected, so "asking again" has to be free.
     pub async fn start(self: &Arc<Self>, app: &AppState, root: PathBuf, rel: &str, ide: &str) -> Value {
         let worktree = root.to_string_lossy().into_owned();
-        let Some(plan) = plan_for(&root, rel, ide).await else {
+        let Some(mut plan) = plan_for(&root, rel, ide, &app.db.data_dir).await else {
             return self.state(&worktree);
         };
+        if plan.prepare.is_some() && !plan.satisfied && !xcode::reuse_packages(app).await {
+            plan.prepare = None;
+        }
         self.launch(app.events.clone(), worktree, plan)
     }
 
@@ -257,10 +277,10 @@ impl Warmup {
         let _ = events.send(running.event(&worktree));
         let warmup = Arc::clone(self);
         let key = worktree.clone();
-        tokio::spawn(async move {
+        cli::spawn_inherited(async move {
             let gate = warmup.gate(&key);
             let _turn = gate.lock().await;
-            let entry = warmup.perform(&plan).await;
+            let entry = warmup.perform(plan).await;
             warmup.write(&key, entry.clone());
             let _ = events.send(entry.event(&key));
         });
@@ -271,7 +291,10 @@ impl Warmup {
     /// the lockfile, so the file on disk afterwards is normally the graph that was just
     /// resolved — but an agent switching branch mid-run rewrites it too, and recording THAT
     /// graph as ready would skip the work the next build depends on.
-    async fn perform(&self, plan: &Plan) -> Entry {
+    async fn perform(&self, mut plan: Plan) -> Entry {
+        if let Some(prepare) = plan.prepare.take() {
+            self.record_packages(prepare.await);
+        }
         let mut repeats = MAX_ATTEMPTS - 1;
         loop {
             let before = stamp_of(&plan.stamp);
@@ -366,11 +389,31 @@ mod tests {
         Plan {
             label: "Resolving Swift packages",
             program,
+            prepare: None,
             args: vec![dir.join("runs").to_string_lossy().into_owned()],
             cwd: dir.to_path_buf(),
             stamp,
             satisfied: false,
         }
+    }
+
+    #[tokio::test]
+    async fn optional_cache_runs_first_and_failure_still_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut plan = counting_plan(tmp.path(), "xcodebuild");
+        plan.prepare = Some(Box::pin(async {
+            let _ = cli::run("git", ["status"], Duration::from_secs(1)).await;
+            (0, "miss")
+        }));
+        let runner = Arc::new(cli::ScriptedRunner::new().on("xcodebuild", |_| Some(Ok(vec![]))));
+        let warmup = Warmup::default();
+        let result = cli::scoped(runner.clone(), warmup.perform(plan)).await;
+        assert_eq!(result.status, READY);
+        assert_eq!(warmup.reused_packages(), 0);
+        let calls = runner.asked.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].program, "git");
+        assert_eq!(calls[1].program, "xcodebuild");
     }
 
     fn runs(dir: &Path) -> usize {
@@ -404,7 +447,7 @@ mod tests {
     async fn an_xcode_checkout_with_packages_resolves_them() {
         let dir = tempfile::tempdir().unwrap();
         xcode_project(dir.path(), true);
-        let plan = plan_for(dir.path(), "", "xcode").await.expect("a plan");
+        let plan = plan_for(dir.path(), "", "xcode", dir.path()).await.expect("a plan");
         assert_eq!(plan.program, "xcodebuild");
         assert!(plan.args.contains(&"-resolvePackageDependencies".to_string()));
         assert!(plan.args.iter().any(|arg| arg.ends_with("App.xcodeproj")));
@@ -417,7 +460,7 @@ mod tests {
     async fn an_xcode_checkout_without_packages_has_no_plan() {
         let dir = tempfile::tempdir().unwrap();
         xcode_project(dir.path(), false);
-        assert!(plan_for(dir.path(), "", "xcode").await.is_none());
+        assert!(plan_for(dir.path(), "", "xcode", dir.path()).await.is_none());
     }
 
     /// Editors that open a folder resolve nothing per checkout.
@@ -426,7 +469,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         xcode_project(dir.path(), true);
         for ide in ["vscode", "cursor", "zed", ""] {
-            assert!(plan_for(dir.path(), "", ide).await.is_none(), "{ide}");
+            assert!(plan_for(dir.path(), "", ide, dir.path()).await.is_none(), "{ide}");
         }
     }
 

@@ -96,17 +96,23 @@ fn xcode_request(query: &XcodeQuery) -> Result<(PathBuf, PathBuf), ApiError> {
     Ok((root, target))
 }
 
+pub(crate) mod package_cache;
+
+pub(crate) async fn reuse_packages(app: &AppState) -> bool {
+    app.db.config_value("worktree_reuse_packages").await.is_ok_and(|v| v.as_deref() != Some("false"))
+}
+
 /// What Xcode resolves before a fresh checkout can build: the Swift package graph. Every
 /// worktree is a path Xcode has never seen, so this is paid once per worktree, and paying it
 /// during the build is what reads as a hang.
 ///
 /// No `Package.resolved` means no packages to fetch, and no plan — an Xcode project without
 /// dependencies never spawns anything.
-pub(crate) async fn warmup_plan(root: &Path, rel: &str) -> Option<Plan> {
-    plan_in(root, rel, &xcode_locations().await.roots)
+pub(crate) async fn warmup_plan(root: &Path, rel: &str, data: &Path) -> Option<Plan> {
+    plan_in(root, rel, &xcode_locations().await.roots, data)
 }
 
-fn plan_in(root: &Path, rel: &str, roots: &[PathBuf]) -> Option<Plan> {
+fn plan_in(root: &Path, rel: &str, roots: &[PathBuf], data: &Path) -> Option<Plan> {
     const LABEL: &str = "Resolving Swift packages";
     let (target, _) = resolve_launch(root, rel, "xcode").ok()?;
     if target.file_name().and_then(|v| v.to_str()) == Some("Package.swift") {
@@ -118,6 +124,7 @@ fn plan_in(root: &Path, rel: &str, roots: &[PathBuf]) -> Option<Plan> {
         let sources = cwd.join(".build");
         return Some(Plan {
             label: LABEL,
+            prepare: None,
             program: "swift",
             args: vec!["package".into(), "resolve".into()],
             satisfied: pins_checked_out(&stamp, &sources),
@@ -137,6 +144,7 @@ fn plan_in(root: &Path, rel: &str, roots: &[PathBuf]) -> Option<Plan> {
     args.extend(document);
     Some(Plan {
         label: LABEL,
+        prepare: package_cache::prepare(&target, roots, data),
         program: "xcodebuild",
         args,
         cwd: root.to_path_buf(),
@@ -394,6 +402,10 @@ fn derived_data_folder(workspace: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
 /// resolved it (the warm-up, a build or Xcode) and whenever. A file that cannot be read, or a
 /// format this does not know, answers no, and the resolve runs as before.
 fn pins_checked_out(resolved: &Path, sources: &Path) -> bool {
+    pins_at(resolved, sources, None)
+}
+
+fn pins_at(resolved: &Path, sources: &Path, origin: Option<&Path>) -> bool {
     let (Some(lock), Some(state)) = (
         read_json(resolved),
         read_json(&sources.join("workspace-state.json")),
@@ -434,7 +446,10 @@ fn pins_checked_out(resolved: &Path, sources: &Path) -> bool {
     let artifacts_present = artifacts.is_none_or(|list| {
         list.iter()
             .filter_map(|artifact| artifact["path"].as_str())
-            .all(|path| Path::new(path).exists())
+            .all(|path| match origin {
+                None => Path::new(path).exists(),
+                Some(base) => Path::new(path).strip_prefix(base).is_ok_and(|rel| sources.join(rel).exists()),
+            })
     });
     pins.iter().all(checked_out) && artifacts_present
 }
@@ -626,7 +641,10 @@ const DERIVED_DATA_DEPTH: usize = 3;
 /// path is gone. Found two ways, as `derived_data_folder` finds one: by the name each project or
 /// workspace in the worktree would get (a warm-up writes no info.plist), and by the path an
 /// info.plist records. Read BEFORE the worktree is removed, since the names come from its files.
-pub(crate) async fn derived_data_of(worktree: &Path) -> Vec<PathBuf> {
+pub(crate) async fn derived_data_of(app: &AppState, worktree: &Path) -> Vec<PathBuf> {
+    if !app.db.config_value("worktree_clean_derived_data").await.is_ok_and(|v| v.as_deref() != Some("false")) {
+        return vec![];
+    }
     let roots = xcode_locations().await.roots;
     let worktree = worktree.to_owned();
     tokio::task::spawn_blocking(move || derived_data_in(&worktree, &roots))
@@ -734,6 +752,12 @@ where
     let stamp = question.fingerprint().await;
     if let Ok(Some(value)) = app.db.xcode_answer(&key, &stamp, since).await {
         return Ok(value);
+    }
+    // A scheme query can reach the gate before the background warm-up.
+    if resolved_versions(question.target).is_some() && reuse_packages(app).await {
+        if let Some(prepare) = package_cache::prepare(question.target, &xcode_locations().await.roots, &app.db.data_dir) {
+            app.warmup.record_packages(prepare.await);
+        }
     }
     let value = fetch().await?;
     if let Err(error) = app.db.set_xcode_answer(&key, &stamp, &value).await {
@@ -1088,6 +1112,51 @@ fn launch_of(root: &Path, target: &Path, scheme: &str, settings: &Value) -> Laun
         .unwrap_or_default()
 }
 
+// Share only compiler tasks for which Xcode finds a matching input key. Products,
+// build databases and scripts always stay in the worktree's own Derived Data.
+fn compiler_mappings(root: &Path, target: &Path, settings: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let root = root.canonicalize().ok()?;
+    let target = target.canonicalize().ok()?;
+    if root.parent().is_none() || !target.starts_with(&root)
+        || settings["XCODE_VERSION_ACTUAL"].as_str()?.parse::<u32>().ok()? < 2730
+        || ["SWIFT_OTHER_PREFIX_MAPPINGS", "CLANG_OTHER_PREFIX_MAPPINGS"].iter()
+            .any(|key| !settings[*key].is_null() && settings[*key] != "") {
+        return None;
+    }
+    let main = if root.join(".git").is_dir() { target.clone() }
+        else { package_cache::main_document(&target)? };
+    let build = Path::new(settings["BUILD_DIR"].as_str()?);
+    let derived = build.parent()?.parent()?;
+    if !build.ends_with("Build/Products") || !derived.is_absolute()
+        || derived.file_name()? != derived_data_name(&target)?.as_str() { return None; }
+    let mut key = Sha256::new();
+    key.update(main.as_os_str().as_encoded_bytes());
+    for field in ["XCODE_PRODUCT_BUILD_VERSION", "SDK_NAME", "ARCHS", "CONFIGURATION"] {
+        key.update([0]);
+        key.update(settings[field].as_str()?);
+    }
+    if let Some(lock) = resolved_versions(&target) {
+        key.update(std::fs::read(lock).ok()?);
+    }
+    let scope = format!("{:x}", key.finalize());
+    let mut paths = Vec::new();
+    for (dir, label) in [(derived, "dd"), (root.as_path(), "wt")] {
+        for path in [dir.to_owned(), xcode_spelling(dir), dir.canonicalize().unwrap_or_else(|_| dir.to_owned())] {
+            let text = path.to_str()?;
+            // Skip paths that would be reinterpreted by Xcode's list parser.
+            if !text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b)) {
+                return None;
+            }
+            paths.push((text.to_owned(), label));
+        }
+    }
+    paths.sort_by_key(|(path, _)| (std::cmp::Reverse(path.len()), path.clone()));
+    paths.dedup();
+    Some(paths.into_iter().map(|(path,label)| format!("{path}=/^{label}-{}", &scope[..24]))
+        .collect::<Vec<_>>().join(" "))
+}
+
 pub async fn build_settings(
     headers: HeaderMap,
     State(app): State<AppState>,
@@ -1127,7 +1196,7 @@ pub async fn build_settings(
         target: &target,
         // Named for all the answer holds, so one kept before it held the scheme's launch is
         // never taken for one that does.
-        key: format!("settings+launch\n{}\n{scheme}\n{configuration}\n{sim}", target.display()),
+        key: format!("settings+launch+compiler-v1\n{}\n{scheme}\n{configuration}\n{sim}", target.display()),
         devices: false,
         // The app path is under derived data, or a build location, which the user can move in
         // Xcode's settings. Unread settings could hide such a move, so nothing kept is used.
@@ -1135,7 +1204,7 @@ pub async fn build_settings(
         kept: if locations.readable { kept(&query) } else { Kept::Never },
         deadline,
     };
-    let value = remembered(&app, question, || async {
+    let mut value = remembered(&app, question, || async {
         let mut args = vec!["-showBuildSettings".into(), "-json".into()];
         args.extend(target_args(&target));
         args.extend([
@@ -1174,9 +1243,28 @@ pub async fn build_settings(
             return Err(ApiError::internal(format!("Scheme {scheme} builds no app")));
         }
         let launch = launch_of(&root, &target, scheme, settings);
-        Ok(json!({"appPath":Path::new(directory).join(product),"executablePath":Path::new(directory).join(settings["EXECUTABLE_PATH"].as_str().unwrap_or("")),"platform":settings["PLATFORM_NAME"],"bundleId":settings["PRODUCT_BUNDLE_IDENTIFIER"],"productName":product,"target":target,"configuration":configuration,"launchArguments":launch.arguments,"launchEnvironment":launch.environment}))
+        let inputs = [
+            "BUILD_DIR", "XCODE_VERSION_ACTUAL", "XCODE_PRODUCT_BUILD_VERSION", "SDK_NAME",
+            "ARCHS", "CONFIGURATION", "SWIFT_OTHER_PREFIX_MAPPINGS", "CLANG_OTHER_PREFIX_MAPPINGS",
+        ].into_iter().map(|key| (key.to_owned(), settings[key].clone()))
+            .collect::<serde_json::Map<_, _>>();
+        Ok(json!({
+            "compilerInputs": inputs,
+            "appPath": Path::new(directory).join(product),
+            "executablePath": Path::new(directory).join(settings["EXECUTABLE_PATH"].as_str().unwrap_or("")),
+            "platform": settings["PLATFORM_NAME"], "bundleId": settings["PRODUCT_BUNDLE_IDENTIFIER"],
+            "productName": product, "target": target, "configuration": configuration,
+            "launchArguments": launch.arguments, "launchEnvironment": launch.environment
+        }))
     })
     .await?;
+    // Apply the current preference even when build settings came from the snapshot.
+    value["cacheCompilation"] = json!(app.db.config_value("worktree_compilation_cache").await?.as_deref() != Some("false"));
+    let inputs = value.as_object_mut().and_then(|v| v.remove("compilerInputs")).unwrap_or_default();
+    if value["cacheCompilation"] == true && configuration == "Debug"
+        && app.db.config_value("worktree_build_seeds").await?.as_deref() == Some("true") {
+        value["compilerMappings"] = json!(compiler_mappings(&root, &target, &inputs));
+    }
     Ok(Json(value))
 }
 
@@ -1277,8 +1365,30 @@ mod tests {
         (root, derived, folder)
     }
 
+    #[test]
+    fn compiler_seeds_are_scoped_and_skip_incompatible_projects() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let target = root.join("Probe.xcodeproj");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let derived = root.join(derived_data_name(&target).unwrap());
+        let mut settings = json!({"BUILD_DIR": derived.join("Build/Products"),
+            "XCODE_VERSION_ACTUAL":"2730", "XCODE_PRODUCT_BUILD_VERSION":"27C47",
+            "SDK_NAME":"macosx27.3", "ARCHS":"arm64", "CONFIGURATION":"Debug"});
+        let first = compiler_mappings(&root, &target, &settings).unwrap();
+        assert!(first.contains("=/^dd-") && first.contains("=/^wt-"));
+        settings["ARCHS"] = json!("x86_64");
+        assert_ne!(first, compiler_mappings(&root, &target, &settings).unwrap());
+        settings["SWIFT_OTHER_PREFIX_MAPPINGS"] = json!("custom");
+        assert!(compiler_mappings(&root, &target, &settings).is_none());
+        settings["SWIFT_OTHER_PREFIX_MAPPINGS"] = Value::Null;
+        settings["XCODE_VERSION_ACTUAL"] = json!("2600");
+        assert!(compiler_mappings(&root, &target, &settings).is_none());
+    }
+
     fn satisfied(root: &TempDir, derived: &TempDir) -> bool {
-        plan_in(root.path(), "", &[derived.path().to_path_buf()])
+        plan_in(root.path(), "", &[derived.path().to_path_buf()], root.path())
             .expect("a plan")
             .satisfied
     }

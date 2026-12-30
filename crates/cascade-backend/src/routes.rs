@@ -30,6 +30,9 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn get_config(State(state): State<AppState>) -> ApiResult<Value> {
     let mut config = state.db.config().await?;
+    // Read-only session count. The settings draft saves only editable keys.
+    config["xcode_packages_reused"] = json!(state.warmup.reused_packages().to_string());
+    config["xcode_package_result"] = json!(state.warmup.package_result());
     // Said as it is, so the app has no default of its own for it.
     for (setting, agent) in crate::chat::OVER_ACP {
         if config.get(setting).is_none() && crate::chat::over_acp_unasked(agent) {
@@ -37,6 +40,20 @@ pub async fn get_config(State(state): State<AppState>) -> ApiResult<Value> {
         }
     }
     Ok(Json(config))
+}
+
+pub async fn clear_xcode_cache(
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+    Json(_): Json<Value>,
+) -> ApiResult<Value> {
+    if crate::local::foreign_origin(&headers) {
+        return Err(ApiError::forbidden("forbidden"));
+    }
+    let data = state.db.data_dir.clone();
+    tokio::task::spawn_blocking(move || crate::xcode::package_cache::clear(&data))
+        .await.map_err(ApiError::internal)?.map_err(ApiError::internal)?;
+    Ok(Json(json!({"ok":true})))
 }
 
 pub async fn set_config(

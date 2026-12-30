@@ -176,6 +176,7 @@ pub fn build_app(state: AppState) -> Router {
             "/api/config",
             get(routes::get_config).post(routes::set_config),
         )
+        .route("/api/xcode/cache/clear", post(routes::clear_xcode_cache))
         .route("/api/sounds", get(routes::sounds))
         .route("/api/sessions", post(sessions::create_session))
         .route(

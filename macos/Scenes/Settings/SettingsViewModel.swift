@@ -38,6 +38,11 @@ import Observation
     var draft = AppConfigDraft() {
         didSet { if oldValue != draft { revision += 1; saved = false } }
     }
+    private(set) var packagesReused = 0
+    private(set) var clearingCache = false
+    private(set) var cacheNotice = ""
+    private(set) var packageDetail = ""
+    private(set) var compilerSummary = XcodeCacheReport.summary(nil)
     private(set) var loaded = false
     private(set) var saving = false
     private(set) var loading = false
@@ -106,7 +111,7 @@ import Observation
         if active && section == .editor { Task { await fileIcons.refresh() } }
         if active && section == .clis { clis.refresh(); webhooks.refresh(); claudeChat.refresh(); codexChat.refresh() } else { clis.cancelReads() }
         // Sessions come and go, and a folder can be deleted from under its worktree, so read each time.
-        if active && section == .worktrees { worktrees.refresh() }
+        if active && section == .worktrees { worktrees.refresh(); refresh() }
         if active && section == .shortcuts { refreshAgentCatalogs() }
         // Bonjour runs, and Macs not answering are looked for, only while Remote shows.
         remote.setActive(active && section == .remote)
@@ -155,6 +160,17 @@ import Observation
                 let values = try await service.config()
                 try Task.checkCancellation()
                 guard connection == requestConnection, readGeneration == requestRead else { return }
+                packagesReused = Int(values["xcode_packages_reused"] ?? "") ?? 0
+                packageDetail = switch values["xcode_package_result"] {
+                case "snapshot": String(localized: "Last package reuse came from a saved snapshot.")
+                case "main": String(localized: "Last package reuse came from the main checkout.")
+                case "pins": String(localized: "Package versions differ from the main checkout.")
+                case "cold": String(localized: "No cached packages were available.")
+                case "edited": String(localized: "Skipped a modified package checkout.")
+                case "invalid": String(localized: "Couldn’t validate or clone packages. Xcode handled resolution.")
+                default: ""
+                }
+                compilerSummary = XcodeCacheReport.summary(try? String(contentsOf: XcodeCacheReport.file, encoding: .utf8))
                 if revision == requestRevision && !dirty {
                     baseline = AppConfigDraft(values); draft = baseline
                 }
@@ -168,6 +184,20 @@ import Observation
             }
         }
     }
+    func clearXcodeCache() async {
+        guard let service, !retired, !clearingCache else { return }
+        let current = connection
+        clearingCache = true
+        cacheNotice = ""
+        defer { clearingCache = false }
+        do {
+            try await service.clearXcodeCache()
+            if current == connection { cacheNotice = String(localized: "Package snapshots cleared.") }
+        } catch {
+            if current == connection { cacheNotice = error.localizedDescription }
+        }
+    }
+
     func save() async {
         guard !retired, loaded, !saving, let service else { return }
         if let error = draft.validationError { saveError = error; return }

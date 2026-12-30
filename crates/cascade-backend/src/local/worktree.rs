@@ -663,7 +663,7 @@ pub async fn remove_worktree(
         return Err(ApiError::conflict("refusing to remove the main checkout"));
     }
     // Collected before the removal: the folders are named after the worktree's projects.
-    let derived = crate::xcode::derived_data_of(&resolve_path(target)).await;
+    let derived = crate::xcode::derived_data_of(&app, &resolve_path(target)).await;
     took.step("find build data");
     match take_away(&app, dir, &tree.path, body["force"].as_bool().unwrap_or(false)).await {
         Ok(_) => {
@@ -992,7 +992,7 @@ pub async fn remove_leftover_worktree(
         return Err(ApiError::conflict("A session works in this worktree. Remove the session instead."));
     }
     let path = found.path.to_string_lossy().into_owned();
-    let derived = crate::xcode::derived_data_of(&found.path).await;
+    let derived = crate::xcode::derived_data_of(&app, &found.path).await;
     let mut deleted = false;
     // A checkout git cannot read just now has not forgotten the worktree: that is an error to show,
     // never a reason to delete the folder by hand.

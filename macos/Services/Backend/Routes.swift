@@ -5,6 +5,7 @@ import Foundation
 
 public enum Routes {
     public static let BACKEND_HEALTH = "/api/backend/health"
+    public static let XCODE_CLEAR_CACHE = "/api/xcode/cache/clear"
     public static let CONFIG = "/api/config"
     public static let SOUNDS = "/api/sounds"
     /// One request creates a session: worktree resolved, made or reused, main checkout freed if it

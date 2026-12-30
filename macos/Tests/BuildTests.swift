@@ -270,12 +270,27 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     let settings = BuildSettings(appPath: "/tmp/Build Output/Example.app", bundleId: "example.app",
         target: "/tmp/Project's folder/Example.xcworkspace", configuration: "Debug")
     let command = try settings.command(scheme: "App's scheme; echo injected", simulator: "12345678-1234-1234-1234-123456789abc")
+    #expect(command.contains(" COMPILATION_CACHE_ENABLE_CACHING=YES build"))
+    #expect(!command.contains("PREFIX_MAPPING"))
+    var seeded = settings
+    seeded.compilerMappings = "/tmp/tree=/^wt"
+    let mapped = try seeded.command(scheme: "Example", simulator: "My Mac")
+    #expect(mapped.contains("SWIFT_ENABLE_PREFIX_MAPPING=YES"))
+    #expect(mapped.contains("CLANG_OTHER_PREFIX_MAPPINGS=/tmp/tree=/^wt"))
+    var uncached = seeded
+    uncached.cacheCompilation = false
+    let uncachedCommand = try uncached.command(scheme: "Example", simulator: "My Mac")
+    #expect(!uncachedCommand.contains("COMPILATION_CACHE_ENABLE_CACHING"))
+    #expect(!uncachedCommand.contains("PREFIX_MAPPING"))
     #expect(command.hasPrefix("(cd "))
     #expect(command.hasSuffix("; })"))
     // The device manager boots the device the pane attached; the install waits until it is up, and
     // nothing opens Simulator.
-    #expect(command.contains(" && { /usr/bin/xcodebuild"))
-    #expect(command.contains(" -hideShellScriptEnvironment build && /usr/bin/xcrun simctl bootstatus '12345678-1234-1234-1234-123456789abc' -b >/dev/null && /usr/bin/xcrun simctl install"))
+    #expect(command.contains(" && { /bin/zsh -fc "))
+    #expect(command.contains(" /usr/bin/xcodebuild "))
+    #expect(command.contains("COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES"))
+    #expect(!uncachedCommand.contains("/usr/bin/tee"))
+    #expect(command.contains(" && /usr/bin/xcrun simctl bootstatus '12345678-1234-1234-1234-123456789abc' -b >/dev/null && /usr/bin/xcrun simctl install"))
     #expect(command.contains(" && exec /usr/bin/xcrun simctl launch --console-pty --terminate-running-process"))
     #expect(!command.contains("simctl boot ") && !command.contains("/usr/bin/open"))
     #expect(command.contains("'App'\"'\"'s scheme; echo injected'"))
@@ -359,4 +374,33 @@ private final class TwoSimulatorService: BuildServing, @unchecked Sendable {
     model.adopt(project)
     #expect(model.scheme == "Other")
     model.disconnect()
+}
+
+@Test func compilerCacheStatsOnlyCountSuccessfulBuilds() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("cache stats")
+    for path in ["/bin/sh", "/bin/zsh"] {
+        for success in [true, false] {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: path)
+            let log = success ? "note: replay cache hit\\nCache hit\\nCache miss\\nCache hit\\n** BUILD SUCCEEDED **" : "Cache miss\\n** BUILD FAILED **"
+            let stub = "/bin/sh -c " + SessionAgent.quote("printf '%b\\n' '\(log)'; exit \(success ? 0 : 65)")
+            let command = XcodeCacheReport.reporting(stub, quotedPath: SessionAgent.quote(file.path))
+            shell.arguments = ["-c", command]
+            let pipe = Pipe()
+            shell.standardOutput = pipe
+            try shell.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            shell.waitUntilExit()
+            #expect(shell.terminationStatus == (success ? 0 : 65))
+            #expect(String(decoding: output, as: UTF8.self).contains("Cache miss"))
+            let counts = try String(contentsOf: file, encoding: .utf8)
+            #expect(counts == "2 1\n")
+            #expect(XcodeCacheReport.summary(counts).contains("2/3"))
+        }
+        try FileManager.default.removeItem(at: file)
+    }
+    #expect(XcodeCacheReport.summary("0 0") != XcodeCacheReport.summary(nil))
 }

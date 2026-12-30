@@ -9,6 +9,10 @@ struct AppConfigDraft: Equatable, Sendable {
     var worktreeRoot = ""
     var worktreeInclude = WorktreeLocation.defaultInclude
     var worktreeFetch = false
+    var reusePackages = true
+    var cacheCompilation = true
+    var buildSeeds = false
+    var cleanDerivedData = true
 
     init(_ values: [String: String] = [:]) {
         pollInterval = values["poll_interval"] ?? "60"
@@ -19,6 +23,10 @@ struct AppConfigDraft: Equatable, Sendable {
         worktreeRoot = values["worktree_root"] ?? ""
         worktreeInclude = values["worktree_include"] ?? WorktreeLocation.defaultInclude
         worktreeFetch = values["worktree_fetch"] == "true"
+        reusePackages = values["worktree_reuse_packages"] != "false"
+        buildSeeds = values["worktree_build_seeds"] == "true"
+        cacheCompilation = values["worktree_compilation_cache"] != "false"
+        cleanDerivedData = values["worktree_clean_derived_data"] != "false"
     }
     var values: [String: String] {
         ["poll_interval": pollInterval, "jira_poll_interval": jiraPollInterval,
@@ -27,6 +35,10 @@ struct AppConfigDraft: Equatable, Sendable {
          "worktree_location": worktreeLocation.rawValue,
          "worktree_root": worktreeRoot.trimmingCharacters(in: .whitespacesAndNewlines),
          "worktree_include": worktreeInclude,
+         "worktree_reuse_packages": reusePackages ? "true" : "false",
+         "worktree_build_seeds": buildSeeds ? "true" : "false",
+         "worktree_compilation_cache": cacheCompilation ? "true" : "false",
+         "worktree_clean_derived_data": cleanDerivedData ? "true" : "false",
          "worktree_fetch": worktreeFetch ? "true" : "false"]
     }
     var validationError: String? {
@@ -79,18 +91,23 @@ struct ReviewSound: Decodable, Identifiable, Sendable {
 protocol SettingsService: Sendable {
     func config() async throws -> [String: String]
     func save(_ patch: [String: String]) async throws
+    func clearXcodeCache() async throws
     func sounds() async throws -> [ReviewSound]
     /// The models a CLI lists, for Shortcuts' model presets.
     func agentCatalog(cli: String) async -> AgentCatalog?
 }
 
 extension SettingsService {
+    func clearXcodeCache() async throws { throw BackendError.operation(String(localized: "Cache unavailable.")) }
     func agentCatalog(cli: String) async -> AgentCatalog? { nil }
 }
 
 struct APISettingsService: SettingsService {
     let api: APIClient
     func config() async throws -> [String: String] { try await api.get(Routes.CONFIG) }
+    func clearXcodeCache() async throws {
+        let _: OperationOK = try await api.request(Routes.XCODE_CLEAR_CACHE, method: "POST", body: [String: String]())
+    }
     func save(_ patch: [String: String]) async throws {
         let _: OperationOK = try await api.request(Routes.CONFIG, method: "POST", body: patch)
     }

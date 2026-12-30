@@ -85,6 +85,8 @@ struct BuildSettings: Decodable, Sendable {
     /// What the scheme's Run passes the app, as Xcode would: the arguments already split into
     /// words, and the environment.
     var launchArguments: [String]? = nil
+    var cacheCompilation: Bool? = nil
+    var compilerMappings: String? = nil
     var launchEnvironment: [String: String]? = nil
 }
 

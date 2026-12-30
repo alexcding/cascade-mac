@@ -4,6 +4,11 @@ import Testing
 actor SettingsFixture: SettingsService {
     var values = ["poll_interval": "60", "jira_base_url": "https://jira.test", "unrelated": "keep"]
     var writes: [[String: String]] = []
+    var clears = 0
+    func clearXcodeCache() throws {
+        if fails { throw BackendError.operation("Clear failed") }
+        clears += 1
+    }
     var fails = false
     var configGate: ProjectPageGate?
     var saveGate: ProjectPageGate?
@@ -95,11 +100,34 @@ actor SettingsFixture: SettingsService {
     #expect(draft.validationError == nil && draft.values["unrelated"] == nil)
 }
 
+@MainActor @Test func clearingPackageSnapshotsPreservesDraftAndReportsFailures() async {
+    let service = SettingsFixture()
+    let model = settingsFixtureModel()
+    model.connect(service)
+    model.draft.buildSeeds = true
+    await model.clearXcodeCache()
+    #expect(await service.clears == 1)
+    #expect(!model.cacheNotice.isEmpty && !model.clearingCache)
+    await service.fail(true)
+    await model.clearXcodeCache()
+    #expect(model.cacheNotice == "Clear failed" && !model.clearingCache)
+    #expect(model.draft.buildSeeds && model.dirty)
+    #expect(await service.writes.isEmpty)
+}
+
 @Test func worktreeSettingsDefaultToCascadesFolderAndRequireAFolderForCustom() {
     // Absent keys read as the backend's defaults, so an untouched draft round-trips unchanged.
     let untouched = AppConfigDraft([:])
     #expect(untouched.worktreeLocation == .cascade && untouched.worktreeInclude == ".env*")
     #expect(!untouched.worktreeFetch)
+    #expect(untouched.reusePackages && untouched.cacheCompilation && untouched.cleanDerivedData)
+    var changed = untouched
+    #expect(!untouched.buildSeeds)
+    changed.buildSeeds = true
+    changed.reusePackages = false
+    changed.cacheCompilation = false
+    changed.cleanDerivedData = false
+    #expect(AppConfigDraft(changed.values) == changed)
     #expect(AppConfigDraft(untouched.values) == untouched)
 
     var draft = AppConfigDraft(["worktree_location": "custom"])

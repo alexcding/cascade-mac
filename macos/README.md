@@ -296,7 +296,24 @@ your existing font and theme choices. Debug has its own saved preferences.
   Git client, and launch-at-login preferences.
 - **Browser** manages browsing data.
 - **Worktrees** controls location, fetching the base branch, copying ignored
-  files, and cleanup of unused worktrees in Cascade’s folder.
+  files, and cleanup of unused worktrees in Cascade’s folder. **Xcode build cache**
+  reuses resolved Swift packages from the main checkout by default. When a linked
+  worktree opens, Cascade stages a private APFS clone for the same project or
+  workspace with an identical shared `Package.resolved`. Edited packages, missing
+  sources and unsupported layouts fall back to normal Xcode resolution. Existing
+  worktree package folders are never replaced. No separate app is required.
+  Cascade retains verified package snapshots by project, lockfile and Xcode
+  version. The oldest snapshots are removed first above 5 GiB of logical file
+  sizes. **Clear Build Cache** removes these snapshots only. Settings shows the
+  last package lookup and compiler hit and miss counts from the last successful Run.
+  Compilation caching is enabled by default for Cascade’s Run command.
+  **Reuse compiled code across worktrees** is experimental and off by default.
+  It maps checkout and Derived Data paths for compatible Debug builds on Xcode
+  27.3 or newer. Paths containing spaces, custom layouts and projects with
+  existing prefix mappings skip this optimization. Debugger paths can change.
+  Xcode validates compiler tasks and still runs the build. Cascade never restores
+  whole products or build databases. Removing a worktree cleans its Derived Data
+  by default and leaves Xcode’s shared compiler cache alone.
 - **Terminal** and **Text Editor** configure their own fonts and themes. Terminal
   settings come from Cascade.
 - **Integrations** probes CLI installation and sign-in state, installs/removes
