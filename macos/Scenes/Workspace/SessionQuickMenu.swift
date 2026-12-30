@@ -1,14 +1,15 @@
 import AppKit
 
-/// A thin strip of icons down the top right of a session's chat, each named by its tooltip: its worktree in the IDE, Run, its changes and its pull
-/// request, the last two opened in the pane. It stands in the margin beside the conversation, and is not there
+/// A thin strip of icons down the top right of a session's chat, each named by its tooltip: its worktree in the IDE, Run, its changes, its pull
+/// request and each kind of thing its pane has open, all but the first two shown in the pane. It stands in the margin beside the conversation, and is not there
 /// when the margin has no room for it (`fits`).
 final class SessionQuickMenu: NSView {
     static let width: CGFloat = 40
     /// Its Run and Stop, which only a person or their spoken phrase may press (`AppControl.runsBuild`).
     static let buildIdentifiers: Set<String> = ["session-quick-run", "session-quick-stop"]
-    /// Clear of the conversation's scroll bar, and of the conversation.
-    static let trailing: CGFloat = 18, gap: CGFloat = 8, top: CGFloat = 12
+    /// Right under the toolbar's Chat button, its middle under the icon's, and as far below the button as it is from the edge: the button ends
+    /// `under` over the page. Clear of the conversation, and of its scroll bar's thumb.
+    static let trailing: CGFloat = 13, under: CGFloat = 8, top = trailing - under, gap: CGFloat = 8
     private static let inset: CGFloat = 4, ruled: CGFloat = 9
 
     /// Whether a chat this wide has room for the strip beside the conversation, which stands in its middle.
@@ -26,7 +27,7 @@ final class SessionQuickMenu: NSView {
     init(model: SessionWorkspaceViewModel) {
         self.model = model
         super.init(frame: .zero)
-        RaisedSheet().fill(self)
+        RaisedSheet(flat: true).fill(self)
         addSubview(rule)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -61,7 +62,7 @@ final class SessionQuickMenu: NSView {
         if let number = model.pullRequestNumber {
             work.append(.init(id: "pull-request", title: String(localized: "Pull Request"), symbol: "arrow.triangle.pull", detail: number))
         }
-        let looks = launch + work
+        let looks = launch + work + model.openKinds.map { .init(id: $0.rawValue, title: $0.title, symbol: $0.symbol) }
         launches = launch.count
         rule.isHidden = launch.isEmpty
         if looks.map(\.id) != rows.map(\.look.id) {
@@ -80,7 +81,8 @@ final class SessionQuickMenu: NSView {
         case "stop": Task { [model] in await model.stopBuild() }
         case "run": model.run()
         case "changes": model.openChanges()
-        default: model.openPullRequest()
+        case "pull-request": model.openPullRequest()
+        default: PaneKind(rawValue: id).map(model.showOpen)
         }
     }
 

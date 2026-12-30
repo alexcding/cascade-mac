@@ -28,9 +28,9 @@ enum ComposerMetrics {
 
 /// What a message box, what stands in its place, the chat's quick menu and a terminal's draft line and microphone are made of, behind their content: a
 /// sheet a little lighter or darker than the page, with the app's one-pixel line and a soft shadow round it. It is painted, not the
-/// system's glass, and nothing behind it shows through. With no `radius` its ends are round.
+/// system's glass, and nothing behind it shows through. With no `radius` its ends are round. A `flat` one, the quick menu's, has the line alone.
 final class RaisedSheet: PaintedView {
-    private let round: CGFloat?
+    private let round: CGFloat?, flat: Bool
     private static let fill = NSColor(name: nil) { look in
         var color = NSColor.windowBackgroundColor
         look.performAsCurrentDrawingAppearance {
@@ -38,8 +38,9 @@ final class RaisedSheet: PaintedView {
         }
         return color
     }
-    init(radius: CGFloat? = nil) {
+    init(radius: CGFloat? = nil, flat: Bool = false) {
         round = radius
+        self.flat = flat
         super.init(Self.fill)
         border = Theme.palette.border.nsColor
         fine = true
@@ -54,13 +55,14 @@ final class RaisedSheet: PaintedView {
         super.updateLayer()
         guard let layer else { return }
         layer.cornerCurve = round == nil ? .circular : .continuous
+        guard !flat else { return }
         layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
         // AppKit clips a layer with round corners, and its shadow with it.
         layer.masksToBounds = false
         layer.shadowColor = Theme.palette.sheetShadow.nsColor.cgColor
         layer.shadowOpacity = 1
-        layer.shadowRadius = 12
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        layer.shadowRadius = 4
+        layer.shadowOffset = CGSize(width: 0, height: 1)
     }
 }
 

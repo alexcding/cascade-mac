@@ -109,7 +109,7 @@ final class TabTrack: NSView {
         for tab in tabs {
             let slot = slots.first { $0.id == tab.id } ?? make(tab)
             slot.leaving = false
-            slot.view.show(tab, active: tab.id == active, alone: tabs.count == 1)
+            slot.view.show(tab, active: tab.id == active)
             next.append(slot)
         }
         // A closed tab folds where it stood, after the tab it followed.
@@ -383,7 +383,6 @@ private final class TabCell: NSView {
     var leaving = false
     /// Set once, as it is made.
     var flat = false { didSet { title.font = .systemFont(ofSize: flat ? 15 : 13) } }
-    private var alone = false
 
     private let plate = PaintedView()
     private let face = TabFace()
@@ -415,9 +414,8 @@ private final class TabCell: NSView {
     override func mouseEntered(with event: NSEvent) { track?.hover(tab?.id ?? "", true) }
     override func mouseExited(with event: NSEvent) { track?.hover(tab?.id ?? "", false) }
 
-    func show(_ tab: TabTrack.Tab, active: Bool, alone: Bool) {
-        guard tab != self.tab || active != self.active || alone != self.alone else { return }
-        self.alone = alone
+    func show(_ tab: TabTrack.Tab, active: Bool) {
+        guard tab != self.tab || active != self.active else { return }
         self.tab = tab
         self.active = active
         icon.image = tab.icon
@@ -452,8 +450,8 @@ private final class TabCell: NSView {
         // The selected one has its own plate; the others one under the pointer, but for a flat row's, where only the selected one has any.
         plate.color = hovering && !active && !flat ? TabTrack.grey : nil
         // One shrunk to its icon has no Close: it would cover the only place to click.
-        // In the pane's second row the selected one of several always shows its own.
-        closer.isHidden = !((hovering || flat && active && !alone) && tab?.closable == true && !iconOnly)
+        // In the pane's second row the selected one always shows its own.
+        closer.isHidden = !((hovering || flat && active) && tab?.closable == true && !iconOnly)
         title.isHidden = iconOnly
     }
 

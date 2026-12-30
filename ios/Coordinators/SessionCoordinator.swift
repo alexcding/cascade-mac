@@ -20,6 +20,15 @@ final class SessionCoordinator {
     private var seen = [String: [RemoteBrowserFrame.Tab]]()
     var tabs: [RemoteBrowserFrame.Tab]? { browser?.tabs ?? selected.flatMap { seen[$0.id] } }
     var showingTabs: Bool { browser != nil }
+    /// The task's tabs as the menu lists them, by what its Mac says of it: nil when there is none to look at. Those with nothing in them
+    /// are left out, but for one on screen. Empty from a Mac that does not name them, or is too old to say whether there are any: its
+    /// tabs are then picked once they are shown.
+    func listed(_ state: SessionState?) -> [RemoteBrowserFrame.Tab]? {
+        guard let state, state.hasTabs != false else { return browser?.tabs }
+        guard let all = state.tabs.flatMap({ $0.isEmpty ? nil : $0 }) ?? tabs, !all.isEmpty else { return [] }
+        let some = all.filter { $0.empty != true || $0.id == browser?.tab }
+        return some.isEmpty && !showingTabs ? nil : some
+    }
     var action: SessionAction?
     var pendingTool: ComposerTool?
 

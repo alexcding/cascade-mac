@@ -76,12 +76,14 @@ import XCTest
         }
     }
 
-    /// The Terminal / Chat switch: its icons stand still as the glass goes from one to the other, and it is there at once for another session.
+    /// The switch before macOS 27: its icons stand still as the glass goes from one to the other, and it is there at once for another session.
     func testTheSwitchSlidesUnderItsIconsAndOnlyForAPick() async throws {
-        func show(_ chat: Bool, of session: Int, in view: NSView) { WindowToolbarItem.agentMode(showsChat: chat, of: session) { _ in }.content?.update(view) }
-        let view = try XCTUnwrap(WindowToolbarItem.agentMode(showsChat: false, of: 1) { _ in }.content).make()
+        func show(_ chat: Bool, of session: Int, in view: PillBar) {
+            view.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: (chat ? AgentView.chat : .terminal).id, of: session)
+        }
+        let view = PillBar(label: "Terminal / Chat", identifier: "agent-mode", glass: true)
         show(false, of: 1, in: view)
-        let window = NSWindow.aside(view, width: 93.5, height: 36)
+        let window = NSWindow.aside(view, width: 90, height: 36)
         defer { window.close() }
         try await wait(50)
         let glass = try XCTUnwrap(view.first(NSGlassEffectView.self)), terminal = try XCTUnwrap(view.button("agent-mode-terminal")), chat = try XCTUnwrap(view.button("agent-mode-chat"))

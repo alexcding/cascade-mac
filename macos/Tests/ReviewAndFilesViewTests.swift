@@ -108,6 +108,7 @@ private let base = URL(string: "http://127.0.0.1:9")!
 @MainActor private func workTheFiles(dark: Bool) async throws {
     let (context, model, held) = workspace()
     let files = context.worktreeFiles
+    files.treeShown = true
     files.service = { Listing(files: ["README.md", "Sources/App/Main.swift", "Sources/App/View.swift", "Sources/Tests/One.swift", "notes.txt"]) }
     var opened: [String] = []
     files.onAction = { if case .open(let path) = $0 { opened.append(path) } }

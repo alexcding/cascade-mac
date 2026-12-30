@@ -9,6 +9,8 @@ import AppKit
     let terminal: TerminalSession
     private(set) var title: String
     private(set) var macName: String
+    /// Where a shell opens there, by name.
+    let folder: String
     let agent: SessionAgent
     /// The conversation as a chat over the terminal, as a session's Chat mode on this Mac is: read
     /// from that Mac's transcript, typed into its terminal here.
@@ -59,6 +61,7 @@ import AppKit
     init(peer: String, session: WorkspaceSession, macName: String, terminal: TerminalSession) {
         self.peer = peer
         sessionID = session.id
+        folder = WorkspaceTool.shellFolder(in: session.worktree)
         title = session.label
         self.macName = macName
         agent = session.agent
@@ -93,7 +96,8 @@ import AppKit
         return there + [opened]
     }
     private var toldTabs: [RemoteBrowserFrame.Tab] {
-        if showsPane, browser.ready, !showsSimulator { return browser.tabs }
+        // No pictures come while something else is in their place (`RemoteSessionPane`), and the last one's list grows old.
+        if showsPane, browser.ready, !showsSimulator, !newPage, asking == nil { return browser.tabs }
         guard let state = agentState() else { return browser.tabs }
         return state.hasTabs == false ? [] : state.tabs ?? browser.tabs
     }
@@ -117,11 +121,52 @@ import AppKit
     /// There is no tab there to ask for pictures of. One a session was started from has no name until it is looked at.
     var showsNoTab: Bool { canChangeTabs && tabs.isEmpty && (!closing.isEmpty || agentState()?.hasTabs == false) }
     /// Where the shown tab is, if it is a page: known by its tab, so that the row does not come and go with the pictures.
-    var showsAddress: Bool { canChangeTabs && (newPage || tabs.contains { $0.id == browser.tab && $0.kind == "page" }) }
+    var showsAddress: Bool { canChangeTabs && (newPage || asking == nil && shownTab?.kind == "page") }
+    /// Web Page, Terminal or Simulator was picked where there is none: its empty page is shown, and nothing opened there until its button is pressed.
+    private(set) var asking: PaneKind?
+    private static func asks(_ kind: PaneKind) -> Bool { kind == .web || kind == .terminal || kind == .simulator }
 
     func setNewPage(_ on: Bool) {
         guard newPage != on, !on || canChangeTabs else { return }
         newPage = on
+        if on { asking = nil }
+    }
+
+    /// Back to the page before, or the last one there is; with none, to the empty page.
+    func leaveNewPage() {
+        guard newPage else { return }
+        newPage = false
+        guard shownTab?.pane != .web else { return }
+        if let page = tabs.last(where: { $0.pane == .web }) { select(page.id) } else { asking = .web }
+    }
+
+    // MARK: The pane's kinds, as this Mac's own strip has them (`PaneTabStrip`)
+
+    var shownTab: RemoteBrowserFrame.Tab? { tabs.first { $0.id == browser.tab } }
+    /// The kind on show.
+    var kind: PaneKind? { newPage ? .web : asking ?? shownTab?.pane }
+    /// Those with a tab there, and those one may be opened of.
+    var kinds: [PaneKind] {
+        let there = Set(tabs.map(\.pane)), offered = newTabKinds
+        return PaneKind.allCases.filter { there.contains($0) || offered.contains($0) }
+    }
+    /// The tab of each kind shown last.
+    @ObservationIgnored private var lastTabs: [PaneKind: String] = [:]
+    func select(_ tab: String) {
+        if let shownTab { lastTabs[shownTab.pane] = shownTab.id }
+        (newPage, asking) = (false, nil)
+        browser.select(tab)
+    }
+    /// The kind's tab shown last, or its first one, opened there.
+    func showKind(_ kind: PaneKind) {
+        guard kind != self.kind else { return }
+        let there = tabs.filter { $0.pane == kind }
+        if let tab = there.first(where: { $0.id == lastTabs[kind] }) ?? there.first { return select(tab.id) }
+        guard newTabKinds.contains(kind) else { return }
+        if let shownTab { lastTabs[shownTab.pane] = shownTab.id }
+        newPage = false
+        asking = Self.asks(kind) ? kind : nil
+        if asking == nil { newTab(kind) }
     }
 
     func openTab(_ kind: String, address: String? = nil) {
@@ -133,7 +178,7 @@ import AppKit
             do {
                 let tab = try await tabCommand("open-tab", args).decode(RemoteBrowserFrame.Tab.self)
                 guard let self, !retired else { return }
-                (openingTab, newPage) = (false, false)
+                (openingTab, newPage, asking) = (false, false, nil)
                 tabEdits += 1
                 closing.remove(tab.id)
                 opened = tab
@@ -148,14 +193,19 @@ import AppKit
     }
 
     func closeTab(_ id: String) {
-        guard canChangeTabs, let tabCommand, tabs.contains(where: { $0.id == id }) else { return }
+        guard canChangeTabs, let tabCommand, let kind = tabs.first(where: { $0.id == id })?.pane else { return }
         closing.insert(id)
         askingToClose.insert(id)
         if opened?.id == id { opened = nil }
         tabEdits += 1
-        // Its last tab takes its place, as in a strip here; asked first, so that no picture is of one that is gone.
+        // As in a pane here (`WorkspaceContext.closeByHand`): the last of its kind takes its place, and with none left the kind's empty page. A kind
+        // none may be opened of from here has none. Asked first, so that no picture is of one that is gone.
         let shown = browser.tab == id
-        if shown { if let next = tabs.last { browser.select(next.id) } else { browser.forgetTab() } }
+        if shown {
+            let empty = Self.asks(kind) && newTabKinds.contains(kind)
+            if let next = tabs.last(where: { $0.pane == kind }) ?? (empty ? nil : tabs.last) { browser.select(next.id) } else { browser.forgetTab() }
+            if empty, browser.tab == nil { asking = kind }
+        }
         Task { [weak self] in
             do {
                 _ = try await tabCommand("close-tab", ["tab": .string(id)])
@@ -166,7 +216,7 @@ import AppKit
                 askingToClose.remove(id)
                 closing.remove(id)
                 tabEdits += 1
-                if shown { browser.select(id) }
+                if shown { select(id) }
                 onTabError(error.localizedDescription)
             }
         }
@@ -188,6 +238,8 @@ import AppKit
         let left = closing.filter { there.contains($0) || askingToClose.contains($0) }
         if left != closing { closing = left }
         if let id = opened?.id, there.contains(id) { opened = nil }
+        // One was opened there while it was asked for here.
+        if let asking, let tab = tabs.first(where: { $0.pane == asking }) { select(tab.id) }
     }
 
     /// Before the pane asks for pictures again: the tab it was on may have been closed there meanwhile, and would be

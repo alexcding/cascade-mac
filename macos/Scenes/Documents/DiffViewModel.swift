@@ -51,6 +51,8 @@ struct APIDiffService: DiffService {
     }
     let worktree: String
     private(set) var snapshot: DiffSnapshot?
+    /// Read, and there is nothing in it. A commit's patch is never this: it says so itself.
+    var hasNoChanges: Bool { error == nil && snapshot.map { $0.revision != nil && $0.diff.isEmpty && $0.untracked.isEmpty } == true }
     private(set) var loading = false
     private var loadError: String?
     var error: String? { loadError ?? actions?.error }

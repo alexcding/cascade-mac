@@ -488,28 +488,110 @@ private func event(_ json: String) throws -> ServerEvent {
     state.tabs?.append(.init(id: "three", title: "Terminal", kind: "terminal"))
     model.settleTabs()
 
-    // The one shown gives way to the last, at once, and stays gone until that Mac's list is without it.
+    // The last shell gives way to the empty page, at once, and stays gone until that Mac's list is without it.
     model.closeTab("three")
-    #expect(model.browser.tab == "two" && model.tabs.map(\.id) == ["one", "two"])
+    #expect(model.asking == .terminal && model.browser.tab == nil && model.tabs.map(\.id) == ["one", "two"])
     try await settled(3)
     #expect(asked.last == "close-tab three" && model.tabs.map(\.id) == ["one", "two"])
     state.tabs?.removeLast()
     model.settleTabs()
 
     refuses = true
+    model.select("two")
     model.closeTab("two")
     #expect(model.browser.tab == "one")
     try await settled(4)
     #expect(failed == ["unsaved"] && model.tabs.map(\.id) == ["one", "two"] && model.browser.tab == "two", "refused, it is back")
     refuses = false
     model.closeTab("two"); model.closeTab("one")
-    #expect(model.showsNoTab && model.browser.tab == nil, "nothing is asked for pictures of")
+    #expect(model.asking == .web && model.browser.tab == nil, "nothing is asked for pictures of")
     try await settled(6)
     (state.tabs, state.hasTabs) = (nil, false)
     model.settleTabs()
     #expect(model.showsNoTab && model.tabs.isEmpty)
     model.setNewPage(true)
     #expect(model.showsAddress)
+}
+
+/// Its pane is worked by kinds, as a session's own is: an icon for each, and only the kind's tabs in the row.
+@MainActor @Test func aPairedMacsPaneIsWorkedByKinds() async throws {
+    let model = RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini",
+                                    terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    defer { model.retire() }
+    model.browserRead = { _ in throw CancellationError() }
+    var state = RemoteSessionStatus(live: true), asked = [String]()
+    state.hasTabs = true
+    state.tabs = [.init(id: "one", title: "One", kind: "page"), .init(id: "two", title: "Two", kind: "page"), .init(id: "a", title: "a.swift", kind: "file")]
+    model.agentState = { state }
+    model.tabCommand = { op, args in
+        asked.append("\(op) \(args["kind"]?.string ?? "")")
+        return ["id": "tool:terminal", "title": "Terminal", "kind": "terminal"]
+    }
+    model.setPaneShown(true)
+    model.browser.select("two")
+    #expect(model.kinds == [.files, .web] && model.kind == .web && RemoteTabRow.shows(model), "an older Mac's tabs are picked, no more")
+    state.opens = ["changes", "page", "terminal"]
+    #expect(model.kinds == [.diff, .files, .terminal, .web])
+    let row = RemoteTabRow(model: model), window = NSWindow.aside(row, width: 420, height: TabRow.height)
+    defer { window.close() }
+    let track = try #require(row.first(TabTrack.self))
+    #expect(track.places.map(\.id) == ["one", "two"])
+    model.showKind(.files)
+    #expect(model.browser.tab == "a" && RemoteTabRow.shows(model), "a file has its tab, to close it by")
+    try await soon { track.places.map(\.id) == ["a"] }
+    model.showKind(.web)
+    #expect(model.browser.tab == "two", "the one shown last")
+
+    // A shell there is asked for, not started by coming to its icon.
+    model.showKind(.terminal)
+    #expect(model.kind == .terminal && model.asking == .terminal && asked.isEmpty && !model.showsAddress && !RemoteTabRow.shows(model))
+    model.showKind(.web)
+    #expect(model.kind == .web && model.asking == nil && model.browser.tab == "two")
+    model.showKind(.terminal)
+    model.newTab(.terminal)
+    try await soon { model.browser.tab == "tool:terminal" }
+    #expect(asked == ["open-tab terminal"] && model.kind == .terminal && model.asking == nil)
+
+    // A new page has a tab to type its address in, and leaves none behind when given up.
+    model.showKind(.web)
+    model.newTab(.web)
+    try await soon { track.places.count == 3 && row.field.currentEditor() != nil }
+    #expect(model.kind == .web)
+    model.select("one")
+    try await soon { track.places.map(\.id) == ["one", "two"] && row.field.isHidden }
+    #expect(model.browser.tab == "one" && !model.newPage)
+
+    // Closed, it gives way to another of its kind, and with none left to the kind's empty page.
+    model.closeTab("one")
+    #expect(model.browser.tab == "two" && model.kind == .web)
+    model.closeTab("two")
+    #expect(model.asking == .web && model.kind == .web && model.browser.tab == nil && !RemoteTabRow.shows(model), "not another kind's tab")
+    // Its New Tab has an address to type, and closes back to the empty page.
+    model.newTab(.web)
+    #expect(model.newPage && model.asking == nil && RemoteTabRow.shows(model))
+    try await soon { track.places.map(\.id) == ["new-page"] }
+    model.leaveNewPage()
+    #expect(model.asking == .web && model.kind == .web && !model.newPage)
+    model.showKind(.terminal)
+    #expect(model.browser.tab == "tool:terminal" && !model.newPage)
+
+    // A terminal opened there while one is asked for here is the one shown.
+    model.closeTab("tool:terminal")
+    #expect(model.asking == .terminal && model.kind == .terminal && model.browser.tab == nil)
+    state.tabs = [.init(id: "a", title: "a.swift", kind: "file")]
+    try await soon { model.settleTabs(); return model.tabs.map(\.id) == ["a"] }
+    model.showKind(.terminal)
+    #expect(model.asking == .terminal)
+    state.tabs?.append(.init(id: "tool:terminal:2", title: "Terminal", kind: "terminal"))
+    model.settleTabs()
+    #expect(model.asking == nil && model.browser.tab == "tool:terminal:2" && model.kind == .terminal)
+    // A chat alone has its row to close it by, as here; Diff has none.
+    state.tabs? += [.init(id: "tool:chat", title: "Chat", kind: "chat"), .init(id: "tool:changes", title: "Diff", kind: "changes")]
+    model.settleTabs()
+    model.showKind(.chat)
+    #expect(model.browser.tab == "tool:chat" && RemoteTabRow.shows(model))
+    model.showKind(.diff)
+    #expect(model.browser.tab == "tool:changes" && !RemoteTabRow.shows(model))
 }
 
 /// What is typed in the address row is for the tab it was begun on, and never goes with another.
@@ -524,12 +606,12 @@ private func event(_ json: String) throws -> ServerEvent {
     model.agentState = { state }
     model.tabCommand = { op, args in asked.append("\(op) \(args["tab"]?.string ?? "") \(args["address"]?.string ?? "")"); return .null }
     model.browser.select("one")
-    let row = RemoteAddressRow(model: model), window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 40), styleMask: .borderless, backing: .buffered, defer: true)
+    let row = RemoteTabRow(model: model), window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 40), styleMask: .borderless, backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
     window.contentView = row
     defer { window.contentView = nil }
     func type(_ text: String) throws -> NSTextView {
-        #expect(window.makeFirstResponder(row.field))
+        row.edit()
         let editor = try #require(row.field.currentEditor() as? NSTextView)
         editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(row.field.stringValue == text)

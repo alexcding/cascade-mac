@@ -114,7 +114,7 @@ enum DevicePageEvent: Equatable {
     var shown = false {
         didSet {
             guard shown != oldValue else { return }
-            if shown { startPage() }
+            if shown { startPage() } else { dropPage() }
             pushContext()
         }
     }
@@ -135,6 +135,7 @@ enum DevicePageEvent: Equatable {
                     self.schedulingBeforeCapture = nil
                 }
             }
+            if !remoteCapture { dropPage() }
             pushContext()
         }
     }
@@ -180,6 +181,20 @@ enum DevicePageEvent: Equatable {
             }
         }
         host.load()
+    }
+
+    /// With its tab at the empty page and nobody watching, the page has nothing to show: its web process is let go. Shown again, it is made again.
+    private func dropPage() {
+        guard let host, isEmpty, !shown, !remoteCapture else { return }
+        requests.values.forEach { $0.cancel() }
+        requests = [:]
+        appearanceObservation?.invalidate(); appearanceObservation = nil
+        output = { _ in }
+        ready = false
+        host.close()
+        self.host = nil
+        webView = nil
+        schedulingBeforeCapture = nil
     }
 
     var context: JSONValue {
@@ -285,6 +300,22 @@ enum DevicePageEvent: Equatable {
 
     /// The device the owner's state last named, for the pane to offer its tab by.
     private(set) var attachedDeviceUdid: String?
+    /// The panel was asked for (to choose a device, by a Run, by an agent) or closed, since its device last came or went.
+    private var wanted: Bool?
+    /// Its tab shows the empty page, not Synara's panel: there is no device and none on its way, or it was closed.
+    var isEmpty: Bool { !(wanted ?? (attachedDeviceUdid != nil)) }
+    /// Shows Synara's panel, to choose a device in.
+    func choose() {
+        guard !retired else { return }
+        wanted = true
+        if shown { startPage() }
+    }
+    /// Back to the empty page. A device in it is left as it is: an agent may be using it.
+    func putAway() {
+        guard !retired else { return }
+        wanted = false
+        dropPage()
+    }
 
     /// The newest state's `version`: an older one, such as an answer outrun by an event, names
     /// nothing any more.
@@ -298,7 +329,11 @@ enum DevicePageEvent: Equatable {
         let version = state["version"]?.number ?? stateVersion
         guard version >= stateVersion else { return false }
         stateVersion = version
-        attachedDeviceUdid = state["attachedDeviceUdid"]?.string
+        let next = state["attachedDeviceUdid"]?.string
+        // One came where there was none, or was let go.
+        if (attachedDeviceUdid == nil) != (next == nil) { wanted = nil }
+        attachedDeviceUdid = next
+        dropPage()
         return true
     }
 
@@ -357,6 +392,7 @@ enum DevicePageEvent: Equatable {
     /// ready yet (the tab opens with this ask) is told once it is.
     func agentOpened(udid: String, reason: String?) {
         guard !retired else { return }
+        wanted = true
         let ask: JSONValue = ["type": "device.open-pane-requested", "threadId": .string(owner),
                               "udid": .string(udid), "reason": .string(reason ?? "agent-tool")]
         guard ready else { pendingOpen = ask; return }
@@ -372,6 +408,7 @@ enum DevicePageEvent: Equatable {
     /// reaches the page as an event.
     func run(udid: String) {
         guard !retired, !udid.isEmpty else { return }
+        wanted = true
         let backend = backend, owner = owner
         Task { [weak self] in
             do {

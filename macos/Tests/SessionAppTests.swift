@@ -714,6 +714,34 @@ private actor SessionBackend: BackendTransport {
     try await app.finish()
 }
 
+/// A pane's shell that outlived the app, a crash's, is its tab's again: shown, told of to paired devices, and there to be closed.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPaneShellThatOutlivedTheAppIsItsTabsAgain() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    let key = AppViewModel.shellKey(.terminal, contextID: "task:a")
+    let before = TerminalSession(pairKey: key, cwd: app.fixture.directory.path, paired: true, configuration: app.fixture.config, shellPath: app.fixture.shell)
+    let window = mountOffscreen(before)
+    defer { window.close() }
+    await before.start()
+    try await sessionEventually { before.termID != nil }
+    before.disconnect()
+    let host = PtydHost(configuration: app.fixture.config)
+    let shell = try #require(try await host.pairedShells()[key])
+    try await app.start()
+    let context = app.model.viewer.restore(id: "task:a", url: "", title: "a")
+    context.openTool(.terminal)
+    try await sessionEventually { !context.isBlank(.tool(.terminal)) }
+    #expect(BrowserViewport.shared(context).map(\.id) == [WorkspaceToolTab.terminal.id])
+    await context.workspaceViewModel?.prepareShell(.terminal)
+    #expect(app.model.workspaceShell(.terminal, in: context) != nil)
+    #expect(try await host.pairedShells()[key] == shell, "the same one")
+    context.closeByHand(.tool(.terminal))
+    #expect(context.isBlank(.tool(.terminal)))
+    for _ in 0..<200 where try await host.pairedShells()[key] != nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(try await host.pairedShells()[key] == nil, "ended with its tab")
+    try await app.finish()
+}
+
 /// A link a background session's CLI opens goes in that session's own panel, and the person stays in
 /// the session they are working in. A link they click still shows the session it is in.
 @MainActor @Test(.timeLimit(.minutes(1))) func aLinkABackgroundSessionOpensDoesNotSwitchToIt() async throws {
@@ -795,18 +823,23 @@ private actor SessionBackend: BackendTransport {
     try await sessionEventually { FileManager.default.fileExists(atPath: after.path) }
 
     _ = try await change("close-tab", ["tab": .string(tab.id)])
-    #expect(context.tab(tab.id) == nil && context.remotePanel == nil && shell !== model.workspaceShell(tool, in: context))
+    // The empty tab is left here, which that Mac is told nothing of, and the next one asked for is opened in it.
+    #expect(context.tabs.map(\.id) == [tab.id] && context.isBlank(.tool(tool)) && context.remotePanel == nil && model.workspaceShell(tool, in: context) == nil)
+    #expect(BrowserViewport.shared(context).isEmpty)
+    let again = try await open(["kind": "terminal"]), other = try #require(model.workspaceShell(tool, in: context))
+    #expect(again.id == tab.id && other !== shell && context.tabs.count == 1)
+    _ = try await change("close-tab", ["tab": .string(tab.id)])
     #expect(try await change("close-tab", ["tab": .string(tab.id)]) == nil, "closed already is what was asked for")
 
-    // As this Mac's own field reads it, in the place of the New Tab that was left.
+    // As this Mac's own field reads it.
     let page = try await open(["kind": "page", "address": "localhost:1"])
-    #expect(page.kind == "page" && context.tabs.map(\.id) == [page.id])
+    #expect(page.kind == "page" && context.tabs.map(\.id) == [tab.id, page.id])
     #expect(context.activePage?.url == "http://localhost:1")
     #expect(try AppViewModel.remoteAddress("two words").host == "www.google.com")
     for refused: JSONValue in [["kind": "page", "address": "file:///etc/passwd"], ["kind": "page"], ["kind": "chat"], ["kind": "files"], [:]] {
         await #expect(throws: BackendError.self) { _ = try await change("open-tab", refused) }
     }
-    #expect(context.tabs.map(\.id) == [page.id])
+    #expect(context.tabs.map(\.id) == [tab.id, page.id])
     await #expect(throws: BackendError.self) { _ = try await model.changeRemoteTab("open-tab", task: "gone", args: ["kind": "terminal"]) }
 }
 

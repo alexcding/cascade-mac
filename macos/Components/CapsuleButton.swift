@@ -39,6 +39,8 @@ final class CapsuleButton: NSButton {
     var showsWords = true { didSet { if showsWords != oldValue { show() } } }
     /// The one that leads: in the text's colour, its words in the window's.
     var prominent = false { didSet { if prominent != oldValue { show() } } }
+    /// On the page's own colour with a line round it, for one that stands alone.
+    var outlined = false { didSet { if outlined != oldValue { show() } } }
     /// Why it cannot be pressed.
     var blocked: String? { didSet { if blocked != oldValue { show() } } }
     var hint: String? { didSet { if hint != oldValue { show() } } }
@@ -93,7 +95,10 @@ final class CapsuleButton: NSButton {
         label.font = .systemFont(ofSize: fontSize, weight: .medium)
         label.textColor = ink
         label.isHidden = !(showsWords || symbol == nil) || part == .trailing
-        face.color = prominent ? .labelColor : hovering && !idle ? Theme.palette.border.nsColor : Theme.palette.surfaceHover.nsColor
+        let lit = hovering && !idle
+        face.color = prominent ? .labelColor : outlined ? (lit ? Theme.palette.surfaceHover.nsColor : .windowBackgroundColor)
+            : lit ? Theme.palette.border.nsColor : Theme.palette.surfaceHover.nsColor
+        face.border = outlined ? Theme.palette.border.nsColor : nil
         divider.color = prominent ? NSColor.windowBackgroundColor.withAlphaComponent(0.25) : Theme.palette.buttonBorder.nsColor
         for view in [icon, label, face] as [NSView] { view.alphaValue = idle ? 0.5 : 1 }
         let corners: CACornerMask = switch part {

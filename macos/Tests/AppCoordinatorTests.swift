@@ -112,7 +112,7 @@ import Testing
 // Cmd-W goes the same way, and a tool swaps too.
 @MainActor @Test func closingTheLastToolByKeySwapsANewTabInItsPlace() throws {
     let context = WorkspaceContext(id: "tools", sourceURL: "", title: "Tools")
-    context.openTool(.files)
+    context.openTool(.changes)
     #expect(context.tabs.count == 1)
     let edits = context.tabEdits
     context.closeByHand(try #require(context.tabs.first))

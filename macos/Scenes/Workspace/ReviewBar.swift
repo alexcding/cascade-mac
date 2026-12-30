@@ -37,7 +37,7 @@ final class ReviewBar: NSView, NSPopoverDelegate {
         buttons.isHidden = diff == nil
         commit.isHidden = actions == nil
         commit.isEnabled = actions?.busy != true
-        files.show(diff?.filesShown == true, enabled: context.reviewSection == .changes)
+        files.show(diff?.filesShown == true, enabled: context.reviewSection == .changes && diff?.hasNoChanges != true)
         buttons.invalidateIntrinsicContentSize()
         buttons.needsLayout = true
         needsLayout = true
@@ -48,7 +48,8 @@ final class ReviewBar: NSView, NSPopoverDelegate {
     private func ask(_ diff: DiffViewModel?) {
         guard diff !== asking?.diff else { return }
         if let popover = asking?.popover { asking = nil; popover.close() }
-        guard let diff, let actions = diff.actions, window != nil else { return }
+        // Kept hidden while another tab is shown: it opens once there is a button to open under.
+        guard let diff, let actions = diff.actions, window != nil, !isHiddenOrHasHiddenAncestor else { return }
         layoutSubtreeIfNeeded()
         let popover = NSPopover()
         popover.behavior = .transient
@@ -67,8 +68,11 @@ final class ReviewBar: NSView, NSPopoverDelegate {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { asking?.popover.close() } else { DispatchQueue.main.async { [weak self] in if self?.window != nil { self?.update() } } }
+        if window == nil { asking?.popover.close() } else { arrived() }
     }
+    private func arrived() { DispatchQueue.main.async { [weak self] in if self?.window != nil { self?.update() } } }
+    override func viewDidUnhide() { super.viewDidUnhide(); arrived() }
+    override func viewDidHide() { super.viewDidHide(); asking?.popover.close() }
 
     override func layout() {
         super.layout()
@@ -98,7 +102,7 @@ extension BarButton {
 
 /// Diff's tab under its controls: the working changes with their files beside them, or the history.
 final class ReviewBody: NSViewController {
-    private enum Content: Equatable { case history(ObjectIdentifier), changes(ObjectIdentifier, files: Bool), nothing }
+    private enum Content: Equatable { case history(ObjectIdentifier), changes(ObjectIdentifier, files: Bool), unchanged, nothing }
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
     private var shown: Content?
@@ -121,7 +125,7 @@ final class ReviewBody: NSViewController {
     private func update() {
         let next: Content = switch context.reviewSection {
         case .history: model.history.map { .history(ObjectIdentifier($0)) } ?? .nothing
-        case .changes: model.diff.map { .changes(ObjectIdentifier($0), files: $0.filesShown) } ?? .nothing
+        case .changes: model.diff.map { $0.hasNoChanges ? .unchanged : .changes(ObjectIdentifier($0), files: $0.filesShown) } ?? .nothing
         }
         guard next != shown else { return }
         shown = next
@@ -137,9 +141,12 @@ final class ReviewBody: NSViewController {
             // The changed files to the right of the diff, split as the editor's tree is; choosing one scrolls the diff to it.
             part = files ? ThinSplitViewController(ViewHolder(view), .init(min: 200), ViewHolder(FileTreePanel(ChangedFilesSource(diff))),
                                                    .init(min: 120, ideal: 240, max: 400)) : ViewHolder(view)
+        case .unchanged:
+            part = ViewHolder(PaneNote(symbol: PaneKind.diff.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here."),
+                                       step: .init(title: String(localized: "Show History"), identifier: "show-history") { [context] in context.setReviewSection(.history) }))
         case .nothing: break
         }
-        if case .changes = next {} else { pane = nil }
+        switch next { case .changes, .unchanged: break; case .history, .nothing: pane = nil }
         if let part { addChild(part); part.view.fill(view) }
     }
 

@@ -199,6 +199,34 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
         moving.select("another")
     }
 
+    // With an address or a shell asked for in the pictures' place none come, and the tabs are as that Mac reports them.
+    do {
+        let session = WorkspaceSession(id: "s1", projectId: "p", workspace: "/r", worktree: "/r-s1", title: "Build", branch: "b", url: "", createdAt: nil)
+        let remote = RemoteTerminalModel(peer: "ab", session: session, macName: "Mac mini", terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+        defer { remote.retire() }
+        var state = RemoteSessionStatus(live: true)
+        (state.hasTabs, state.tabs, state.opens) = (true, first.tabs, ["page", "terminal"])
+        remote.agentState = { state }
+        remote.tabCommand = { _, _ in .null }
+        remote.browserRead = { _ in throw CancellationError() }
+        remote.setPaneShown(true)
+        remote.browser.size = model.size
+        remote.browser.present = { _, shown in shown(true) }
+        let watching = Task { await remote.browser.stream(task: "one") { request in
+            if request.cursor != nil { try await Task.sleep(for: .seconds(60)) }
+            return first
+        } }
+        try await settle { remote.browser.ready }
+        watching.cancel()
+        let later = RemoteBrowserFrame.Tab(id: "later", title: "Later", kind: "page")
+        state.tabs = first.tabs + [later]
+        #expect(remote.browser.ready && !remote.tabs.contains(later), "as its pictures say")
+        remote.showKind(.terminal)
+        #expect(remote.asking == .terminal && remote.tabs.contains(later))
+        remote.setNewPage(true)
+        #expect(remote.tabs.contains(later))
+    }
+
     // Reopening can overlap the old stream's close. A picture of a static page that the screen
     // dropped is drawn again, however often, and takes no input before it is shown.
     let staticPage = RemoteBrowserModel()

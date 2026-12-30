@@ -79,9 +79,12 @@ struct RemoteBrowserFrame: Codable, Sendable {
         let title: String
         /// `page`, `file` or the tool's name. Nil from a Mac that does not say, whose tools' ids do.
         var kind: String?
+        /// It has nothing in it to look at: Files with no file, or a Simulator whose device is still being chosen. A phone, which can only look, leaves it out.
+        var empty: Bool?
 
+        var shows: String { kind ?? (id.hasPrefix("tool:") ? String(id.dropFirst(5).prefix { $0 != ":" }) : "page") }
         var symbol: String {
-            switch kind ?? (id.hasPrefix("tool:") ? String(id.dropFirst(5).prefix { $0 != ":" }) : "page") {
+            switch shows {
             case "file", "files": "doc.text"
             case "changes": "plus.forwardslash.minus"
             case "simulator": "iphone"

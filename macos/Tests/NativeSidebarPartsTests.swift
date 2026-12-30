@@ -152,12 +152,11 @@ import Testing
         #expect(window.attachedSheet == nil)
     }
 
-    /// A toolbar draws the glass in its items over everything else in them: the switch's chosen icon is in its thumb, where the thumb is.
+    /// A toolbar draws the glass in its items over everything else in them: before macOS 27 the switch's chosen icon is in its thumb, where the thumb is.
     @Test func theToolbarsSwitchHasItsIconInTheGlass() throws {
-        let view = try #require(WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }.content).make()
-        let item = WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }
-        item.content?.update(view)
-        let window = NSWindow.aside(view, width: 93.5, height: 36)
+        let view = PillBar(label: "Terminal / Chat", identifier: "agent-mode", glass: true)
+        view.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: AgentView.chat.id)
+        let window = NSWindow.aside(view, width: 90, height: 36)
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         let thumb = try #require(view.first(NSGlassEffectView.self)), chat = try #require(view.button("agent-mode-chat"))

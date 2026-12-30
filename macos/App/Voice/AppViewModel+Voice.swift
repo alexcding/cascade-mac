@@ -140,11 +140,13 @@ extension AppViewModel: VoiceHosting {
         case .say, .dictate, .look: break
         case .tool(let tool):
             guard let (context, model) = voiceWorkspace else { throw refuse(String(localized: "No session is on screen.")) }
-            // Its tab when it has one; else opened as its icon in the pane's strip would.
-            let open = context.stripTabs.first { if case .tool(let tab) = $0 { tab.tool == tool } else { false } }
-            if let open { model.selectTab(open) }
+            // Its tab when it has one, one with something in it first; else opened as its icon in the pane's strip would.
+            let tabs = context.stripTabs.filter { if case .tool(let tab) = $0 { tab.tool == tool } else { false } }
+            if let open = tabs.first(where: { !context.isBlank($0) }) ?? tabs.first { model.selectTab(open) }
             else if let offer = model.startPageTools().first(where: { Self.offers[$0.id] == tool }) { offer.perform() }
             else { throw refuse(String(localized: "The pane cannot show \(tool.rawValue) now.")) }
+            // Asked for by name, it is not left at its empty page.
+            if case .tool(let shown)? = context.activeID.flatMap(context.tab), shown.tool == tool { model.begin(shown) }
         }
     }
 

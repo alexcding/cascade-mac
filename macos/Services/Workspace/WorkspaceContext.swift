@@ -36,6 +36,11 @@ enum WorkspaceTool: String, Codable, CaseIterable {
     var pane: WorkspacePane {
         switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat, .output: .term }
     }
+    /// The name of the folder a session's shell opens in; the tool's own with none.
+    static func shellFolder(in worktree: String?) -> String {
+        let name = worktree.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+        return name.isEmpty ? terminal.title : name
+    }
     var title: String {
         switch self {
         case .changes: String(localized: "Diff")
@@ -278,6 +283,11 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     /// The empty-state page the bar opened itself: unlike Cmd-T it must not take the keyboard.
     var fillerPageID: String?
+    /// The web pages' empty page: the pane's own blank one, with no other open. No tab or address stands over it until New Tab is asked for.
+    var emptyPage: BrowserPage? {
+        guard pages.count == 1, let page = pages.first, page.id == fillerPageID, page.controls.isBlank else { return nil }
+        return page
+    }
     /// The tabs the strip shows and cycling walks: every tab — pages, files and tools — in their
     /// order. A blank page is a New Tab there until what is typed or picked in it takes its place.
     var tabs: [WorkspaceTab] { tabOrder.compactMap(tab) }
@@ -411,7 +421,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     func showPages() {
         setPane(.term)
         guard let tool = activeTool, tool.pane != .term else { return }
-        if tool == .changes, let strip = lastToolBesidesDiff { select(strip) } else { openBlankPage() }
+        if tool == .changes, let strip = lastToolBesidesDiff { select(strip) } else { fillerPageID = openBlankPage().id }
     }
     /// The pane last shown, unless this workspace can no longer show it (`presentable`).
     func present() {
@@ -472,36 +482,79 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         pages.sort { tabOrder.firstIndex(of: $0.id)! < tabOrder.firstIndex(of: $1.id)! }
         changed()
     }
-    /// Closes a tab as its Close or Cmd-W does: the last one, a page or a tool, gives way to a New Tab
-    /// in its place, and so does the last web page, swapped rather than folded away and another opened out, and the pane's own, so
-    /// it does not take the keyboard. A file closes later, once it may, and goes as any tab does.
+    /// Closes a tab as its Close or Cmd-W does. The last of its kind leaves its kind's empty tab in its place, swapped rather than folded away
+    /// and another opened out: closing never goes to another kind, nor shuts the pane. The empty tab itself has nothing to close.
     func closeByHand(_ tab: WorkspaceTab) {
-        let swaps = switch tab {
-        case .page(let page): !page.controls.isBlank
-        case .tool: true
-        case .file: false
+        let kind = PaneKind(tab)
+        if case .file(let file) = tab { return close(file, leavingFiles: workspaceViewModel?.listsWorktree == true) }
+        guard tabs(of: kind).count == 1 else { return close(tab) }
+        guard !isBlank(tab) else { return }
+        // One not on show just goes.
+        guard activeID == tab.id || tabs.count == 1 else { return close(tab) }
+        switch (kind, tab) {
+        case (.chat, .tool(let tool)), (.terminal, .tool(let tool)):
+            leaveEmpty(tool.tool) { close(tab) }
+        case (.web, .page(let page)) where page.controls.isBlank:
+            page.controls.setEditingAddress(false)
+            fillerPageID = page.id
+        case (.web, _): leaveBlankPage { close(tab) }
+        case (.simulator, _) where workspaceViewModel?.simulator != nil:
+            // The tab stays, but a paired device has no more to see in it.
+            if remotePanel?.tab == tab.id { remotePanel?.end() }
+            workspaceViewModel?.simulator?.putAway()
+        // Diff and the build's log have no empty tab.
+        default: if tabs.count == 1 { leaveBlankPage { close(tab) } } else { close(tab) }
         }
-        guard swaps, tabs.count == 1 || PaneKind(tab) == .web && pages.count == 1 else { close(tab); return }
+    }
+    /// The pane's own, so it does not take the keyboard.
+    private func leaveBlankPage(_ close: () -> Void) {
         inPlace {
             let blank = openBlankPage()
-            close(tab)
+            close()
             fillerPageID = blank.id
+        }
+    }
+    /// The kind's empty tab, with no other tab shown between: one gone to for a moment would load its page.
+    private func leaveEmpty(_ tool: WorkspaceTool, _ close: () -> Void) {
+        inPlace {
+            leaving = true
+            close()
+            leaving = false
+            openTool(tool)
+        }
+    }
+    @ObservationIgnored private var leaving = false
+    /// A file closes later, once it may: what it leaves is looked at then.
+    private func close(_ file: EditorDocumentViewModel, leavingFiles: Bool) {
+        closeCoordinator.requestClose([file], isOwned: { [weak self, weak file] in
+            guard let self, let file else { return false }
+            return isOwned() && documents.contains { $0 === file }
+        }, commit: { [weak self, weak file] in
+            guard let self, let file else { return }
+            guard leavingFiles, activeID == file.id, tabs(of: .files).count == 1 else { return remove(file) }
+            leaveEmpty(.files) { self.remove(file) }
+        })
+    }
+    /// There is nothing in it yet: the web pages' empty page, a Files tab, a Chat tab with neither a chat nor a new one's form, a Terminal with no shell asked for, or a Simulator with no device.
+    func isBlank(_ tab: WorkspaceTab) -> Bool {
+        switch tab {
+        case .page(let page): page === emptyPage
+        case .tool(let tool) where tool.tool == .chat: chatThread(for: tool) == nil && workspaceViewModel?.paneChat(for: tool)?.form == nil
+        case .tool(let tool) where tool.tool == .files: true
+        case .tool(let tool) where tool.tool == .simulator: workspaceViewModel?.simulator?.isEmpty ?? true
+        case .tool(let tool) where tool.tool == .terminal: workspaceViewModel.map { $0.shell(for: tool) == nil && !$0.startsShell(tool) } ?? true
+        case .tool, .file: false
         }
     }
     func close(_ tab: WorkspaceTab) {
         switch tab { case .page(let page): close(page)
-        case .file(let file):
-            closeCoordinator.requestClose([file], isOwned: { [weak self, weak file] in
-                guard let self, let file else { return false }
-                return isOwned() && documents.contains { $0 === file }
-            }, commit: { [weak self, weak file] in
-                if let file { self?.remove(file) }
-            })
+        case .file(let file): close(file, leavingFiles: false)
         case .tool(let tool):
             guard tools.contains(tool) else { return }
             tools.removeAll { $0 == tool }
             // The tab's chat stays in the backend and the lists; only its page goes.
             if tool.tool == .chat { chatThreads[tool] = nil; workspaceViewModel?.chatTabClosed(tool) }
+            if tool.tool == .terminal { workspaceViewModel?.shellTabClosed(tool) }
             removeTab(tool.id, of: PaneKind(tab))
             // A later Files tab's own tree goes with it; the number's next tab starts afresh. The
             // first tree stays, as the file tabs show it, but the last Files tab gone takes its
@@ -520,7 +573,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     private func removeTab(_ id: String, of kind: PaneKind) {
         if remotePanel?.tab == id { remotePanel?.end() }
         tabOrder.removeAll { $0 == id }; tabEdits += 1
-        if activeID == id {
+        if activeID == id, leaving { activeID = nil } else if activeID == id {
             activeID = tabs(of: kind).last?.id ?? tabOrder.last
             if let activeID, let tab = tab(activeID) { select(tab) }
             else if pane != .off { pane = .term }
@@ -535,6 +588,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             error = String(localized: "Enter an HTTP or HTTPS address."); return nil
         }
         if configuration == nil, !allowDuplicate, let existing = pages.first(where: { $0.url == url }) { select(existing); return existing }
+        let empty = emptyPage
         let page = pageFactory.make(.init(url: url, title: title.isEmpty ? (URL(string: url)?.host ?? url) : title))
         wire(page)
         pages.append(page); insert(page.id)
@@ -542,6 +596,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         error = nil
         select(page)
         noteHistory(page.record)
+        // The first page takes the empty one's place.
+        if let empty { inPlace { close(empty) } }
         return page
     }
     /// The address a new, still-empty page carries until the user enters one.
@@ -658,6 +714,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     @ObservationIgnored var prepareContext: (WorkspaceContext) -> Void = { _ in }
     /// Called after a context leaves `contexts`, so owners can drop what they hold for it.
+    /// Whether a pane shell of a task not opened yet still runs from before this launch.
+    @ObservationIgnored var shellRuns: (_ contextID: String, WorkspaceToolTab) -> Bool = { _, _ in false }
     @ObservationIgnored var contextRemoved: (WorkspaceContext) -> Void = { _ in }
     /// Called after `active` changes: the context a selection shows is now a different one, or none.
     @ObservationIgnored var activeContextChanged: () -> Void = {}
@@ -827,11 +885,13 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     func sharedTabs(id: String, url: String) -> [RemoteBrowserFrame.Tab]? {
         let tabs: [RemoteBrowserFrame.Tab]
         if let context = contexts[id] {
-            tabs = BrowserViewport.shared(context).map(BrowserViewport.named)
+            tabs = BrowserViewport.shared(context).map { BrowserViewport.named($0, in: context) }
         } else if let saved = saved[id] {
             let all = saved.pages.filter { safeWebURL($0.url) != nil }.map(BrowserViewport.named)
                 + (saved.documents ?? []).map { BrowserViewport.named(file: $0.id, $0.title) }
-                + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { $0.tool != .terminal && $0.tool != .output }.map(BrowserViewport.named)
+                + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { tab in
+                    switch tab.tool { case .terminal: shellRuns(id, tab); case .output, .simulator: false; case .chat: saved.chats?[tab.rawValue] != nil; default: true }
+                }.map(BrowserViewport.named)
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             tabs = WorkspaceContext.order(saved.tabOrder, ids: all.map(\.id)).compactMap { byID[$0] }
         } else {

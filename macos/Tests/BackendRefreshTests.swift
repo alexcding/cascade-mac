@@ -599,4 +599,38 @@ private actor RefreshTransport: BackendTransport {
     }
     #expect(window.contentLayoutRect.maxY < window.frame.height - 30, "there is a toolbar")
     #expect(abs(try #require(top()) - window.contentLayoutRect.maxY) < 1)
+
+    // As it slides shut and open again, the terminal beside it is given its new size once, and its program told of it once.
+    window.setContentSize(NSSize(width: 1300, height: 700))
+    let terminal = try #require(window.contentView?.first(WorkspaceTerminalView.self))
+    var widths: [UInt16] = []
+    func slide(open: Bool, until done: () -> Bool) async throws {
+        widths = [try #require(terminal.grid).cols]
+        remote.setPaneShown(open)
+        for _ in 0..<2000 where !done() {
+            if let cols = terminal.grid?.cols, cols != widths.last { widths.append(cols) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        if let cols = terminal.grid?.cols, cols != widths.last { widths.append(cols) }
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    let narrow = terminal.bounds.width
+    try await slide(open: false) { terminal.bounds.width >= narrow + MainWindowMetrics.paneMin - 1 }
+    #expect(widths.count == 2 && widths[1] > widths[0], "\(widths)")
+    try await slide(open: true) { terminal.bounds.width <= narrow + 1 && widths.count > 1 }
+    #expect(widths.count == 2 && widths[1] < widths[0], "\(widths)")
+
+    // Its session left in the middle of a slide, and gone back to after it: as wide as its view, not as it was held.
+    let standing = try #require(terminal.grid).cols, home = try #require(terminal.superview)
+    try await slide(open: false) { terminal.bounds.width >= narrow + MainWindowMetrics.paneMin - 1 }
+    let wide = terminal.bounds.width
+    remote.setPaneShown(true)
+    try await refreshEventually { terminal.bounds.width < wide - 2 }
+    terminal.removeFromSuperview()
+    try await Task.sleep(for: .milliseconds(600))
+    terminal.fill(home)
+    try await refreshEventually { window.layoutIfNeeded(); return terminal.bounds.width <= narrow + 1 }
+    terminal.layoutSubtreeIfNeeded()
+    #expect(terminal.grid?.cols == standing, "\(terminal.grid?.cols ?? 0) of \(standing)")
 }

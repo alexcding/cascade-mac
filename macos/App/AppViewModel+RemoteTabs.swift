@@ -21,7 +21,8 @@ extension AppViewModel {
         switch op {
         case "open-tab":
             guard let kind = args["kind"]?.string, tabKinds(for: session).contains(kind) else { break }
-            return try await .from(BrowserViewport.named(openRemoteTab(kind, address: args["address"]?.string, for: session, in: context)))
+            let tab = try await openRemoteTab(kind, address: args["address"]?.string, for: session, in: context)
+            return try .from(BrowserViewport.named(tab, in: context))
         case "close-tab":
             guard let asked = args["tab"]?.string else { break }
             // Closed meanwhile is what was asked for.
@@ -76,8 +77,11 @@ extension AppViewModel {
             return .page(page)
         }
         if tool == .changes { prepareChanges(for: session, context: context) }
-        if tool == .simulator { simulatorModel(for: session, context: context) }
-        context.openTool(tool, replacingBlank: true, another: true)
+        if tool == .simulator { simulatorModel(for: session, context: context)?.choose() }
+        // The kind's empty tab is the one it opens in.
+        if let empty = context.tabs.first(where: { if case .tool(let made) = $0 { made.tool == tool && context.isBlank($0) } else { false } }) {
+            context.select(empty)
+        } else { context.openTool(tool, replacingBlank: true, another: true) }
         guard let tab = context.activeID.flatMap(context.tab), case .tool(let made) = tab, made.tool == tool else {
             throw BackendError.operation(String(localized: "The tab could not be opened."))
         }

@@ -15,10 +15,11 @@ import AppKit
     private let onScreen: Bool
     private let content: WorkspaceBodyController
 
-    /// The row under the strip.
+    /// The row under the strip. One left is kept, hidden, as the body's views are (`WorkspaceBodyController`).
     private enum Row { case review, address }
     private var row: Row?
-    private var rowView: NSView?
+    private var rows: [Row: NSView] = [:]
+    private var rowView: NSView? { row.flatMap { rows[$0] } }
     private let strip: PaneTabStrip
     private var suggestions: AddressSuggestionList?
     private var tabs: PaneTabRow?
@@ -61,32 +62,35 @@ import AppKit
     }
 
     private func update() {
-        let next: Row? = if model.showsChanges { .review } else if context.activePage != nil { .address } else { nil }
+        let next: Row? = if model.showsChanges { .review } else if let page = context.activePage, page !== context.emptyPage { .address } else { nil }
         guard next != row else { return }
+        rowView?.isHidden = true
         row = next
-        rowView?.removeFromSuperview()
-        suggestions?.removeFromSuperview()
-        suggestions = nil
-        rowView = switch next {
+        rowView?.isHidden = false
+        view.needsLayout = true
+        guard let next, rowView == nil else { return }
+        let made: NSView = switch next {
         case .review: ReviewBar(context: context, model: model)
         case .address: AddressRow(context: context, model: model)
-        case nil: nil
         }
-        if let rowView { view.addSubview(rowView) }
+        rows[next] = made
+        view.addSubview(made)
         if next == .address {
+            // It shows and hides itself, with the address being typed.
             let list = AddressSuggestionList(context: context, model: model)
             list.resized = { [weak self] in self?.view.needsLayout = true }
             view.addSubview(list)
             suggestions = list
         }
-        view.needsLayout = true
     }
 
     private func showTabs(_ on: Bool) {
-        guard on != (tabs != nil) else { return }
-        tabs?.removeFromSuperview()
-        tabs = on ? PaneTabRow(context: context, model: model) : nil
-        if let tabs { view.addSubview(tabs) }
+        if on, tabs == nil {
+            let row = PaneTabRow(context: context, model: model)
+            view.addSubview(row)
+            tabs = row
+        }
+        tabs?.isHidden = !on
         view.needsLayout = true
     }
 
@@ -100,10 +104,11 @@ import AppKit
             strip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: zone.frame.height)
         }
         top = strip.frame.maxY
+        let tabs = tabs.flatMap { $0.isHidden ? nil : $0 }
         rule.isHidden = row == nil && tabs == nil
         if let rowView {
             rowView.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
-            if let suggestions {
+            if row == .address, let suggestions {
                 let width = min(560, bounds.width)
                 suggestions.frame = NSRect(x: (bounds.width - width) / 2, y: top + TabRow.height - 4, width: width, height: suggestions.height)
             }

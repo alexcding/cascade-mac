@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import Testing
 import XCTest
+import WebKit
 
 @MainActor @Observable private final class WorkspaceFixture: WorkspaceServing {
     var state = SessionWorkspaceState()
@@ -75,7 +76,7 @@ import XCTest
 
 /// The chat's quick menu: there only beside the conversation, and what it opens comes in the pane, once.
 @MainActor @Test func theQuickMenuOpensChangesInThePane() {
-    #expect(!SessionQuickMenu.fits(940) && SessionQuickMenu.fits(944))
+    #expect(!SessionQuickMenu.fits(930) && SessionQuickMenu.fits(934))
     let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
     let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
     model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
@@ -308,36 +309,20 @@ import XCTest
     viewer.deactivate(); old.disconnect(); fresh.disconnect()
 }
 
-// A page's X lets the page and its web view go. A lone page with content can be closed (the panel then
-// shows its empty state, a blank page) but a lone blank one cannot, since it is that empty state.
+// A page's X lets the page and its web view go. A lone page can be closed, a New Tab too: the panel then shows its
+// empty state, which has nothing to close.
 @MainActor @Test func aPageOffersCloseUnlessItIsTheLoneBlankPageOfAPanel() throws {
     let service = WorkspaceFixture()
     let session = WorkspaceContext(id: "task:close", sourceURL: "", title: "Session")
     let model = SessionWorkspaceViewModel(context: session, service: service)
     let page = try #require(session.open("https://example.test/close"))
-    #expect(model.offersClose(page))
+    #expect(model.offersClose(.page(page)))
     let blank = session.openBlankPage()
-    #expect(model.offersClose(page) && model.offersClose(blank))
+    #expect(model.offersClose(.page(page)) && model.offersClose(.page(blank)))
     session.close(page)
-    #expect(session.pages.count == 1 && !model.offersClose(blank))
-}
-
-// As Raycast Agents' panel: closing the pane's last tab leaves a New Tab, and closing a last New Tab
-// shuts the pane.
-@MainActor @Test func theContextPanesLastNewTabShutsThePane() throws {
-    let service = WorkspaceFixture()
-    let scratch = WorkspaceContext(id: "scratch", sourceURL: "", title: "Terminal")
-    scratch.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
-    let model = try #require(scratch.workspaceViewModel)
-    model.onAction = { [weak scratch] action in
-        if case .closeTab(let id) = action, let scratch, let tab = scratch.tab(id) { scratch.close(tab) }
-    }
-    model.setContextPresented(true)
-    let blank = scratch.openBlankPage()
-    #expect(model.showsInspector && scratch.stripTabs.count == 1 && model.offersClose(blank))
-    model.closeTab(.page(blank))
-    #expect(!model.showsInspector, "the pane shuts")
-    #expect(scratch.stripTabs.count == 1, "the New Tab is left, not closed")
+    #expect(session.pages.count == 1 && model.offersClose(.page(blank)))
+    session.closeByHand(.page(blank))
+    #expect(session.emptyPage === blank && !model.offersClose(.page(blank)))
 }
 
 // The blank page the pane opens for itself is a New Tab in its strip, as Raycast's is; New Tab takes
@@ -355,12 +340,10 @@ import XCTest
     #expect(scratch.openBlankPage() === filler && scratch.fillerPageID == nil && scratch.stripTabs.count == 2)
 }
 
-// A panel's row shows its own blank page as a tab, so cycling there reaches it; only the context
-// pane's strip leaves it out.
-@MainActor @Test func cyclingReachesThePanelsOwnBlankPage() throws {
+// A New Tab is a tab, so cycling reaches it.
+@MainActor @Test func cyclingReachesANewTab() throws {
     let context = WorkspaceContext(id: "task:panel", sourceURL: "", title: "Panel")
     let filler = context.openBlankPage()
-    context.fillerPageID = filler.id
     let page = try #require(context.open("https://example.test/cycle"))
     #expect(context.activeID == page.id)
     context.cycle(1)
@@ -453,10 +436,11 @@ import XCTest
     context.fillerPageID = context.openBlankPage().id
     model.addTab(.web)
     model.addTab(.web)
-    #expect(context.tabs(of: .web).count == 3 && context.pages.allSatisfy(\.controls.isBlank), "as many empty web tabs as are asked for")
+    #expect(context.tabs(of: .web).count == 2 && context.pages.allSatisfy(\.controls.isBlank), "as many empty web tabs as are asked for")
     context.tabs.forEach(context.close)
     let blank = context.openBlankPage()
-    #expect(model.offersClose(blank) && model.shutsPane(closing: .page(blank)) && !model.showsInspector, "the last New Tab shuts the pane")
+    context.closeByHand(.page(blank))
+    #expect(!model.offersClose(.page(blank)) && context.activePage === blank && model.showsInspector, "the empty page has nothing to close")
 }
 
 // Maximize Panel lasts only while the pane is open: shut by any route, the pane comes back at its
@@ -608,7 +592,7 @@ import XCTest
     ((root as? V).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
 }
 
-/// The pane's body shows one tab at a time, each made as it is shown: a new tab's cards, then what one of them opens.
+/// The pane's body shows one tab at a time: a new tab's cards, then what one of them opens. The web pages' view stays, hidden, for coming back.
 @MainActor @Test func aNewTabsCardOpensInThePaneInItsPlace() async throws {
     _ = NSApplication.shared
     let context = WorkspaceContext(id: "task:cards", sourceURL: "", title: "Cards")
@@ -637,9 +621,76 @@ import XCTest
     try await settle { window.firstResponder is NSTextView }
     #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true, "Find takes the keyboard as it is asked for")
 
+    context.worktreeFiles.treeShown = true
     context.openTool(.files)
-    try await settle { views(BrowserSurfaceHost.self, in: body.view).isEmpty }
-    #expect(body.children.count == 1 && body.view.subviews.count == 1, "One tab's view, the last one freed")
+    try await settle { body.children.count == 2 }
+    let pages = try #require(views(BrowserSurfaceHost.self, in: body.view).first)
+    #expect(pages.isHiddenOrHasHiddenAncestor && body.view.subviews.filter { !$0.isHidden }.count == 1, "one tab's view on show")
+    #expect(!((window.firstResponder as? NSView)?.isDescendant(of: pages) ?? false) && (window.firstResponder as? NSTextView)?.isFieldEditor != true,
+            "a hidden view keeps no keyboard")
+
+    let tree = try #require(views(FileTreePanel.self, in: body.view).first)
+    context.pages.first.map { context.select(.page($0)) }
+    try await settle { !pages.isHiddenOrHasHiddenAncestor }
+    #expect(views(BrowserSurfaceHost.self, in: body.view).first === pages && tree.isHiddenOrHasHiddenAncestor)
+    context.select(.tool(.files))
+    try await settle { !tree.isHiddenOrHasHiddenAncestor }
+    #expect(views(FileTreePanel.self, in: body.view).first === tree, "gone back to, not made again")
+    // Closed, its view goes too.
+    context.close(.tool(.files))
+    try await settle { views(FileTreePanel.self, in: body.view).isEmpty }
+    #expect(body.children.count == 1)
+
+    // A page in full screen is in a window of WebKit's, and stays on show there whatever tab the pane goes to.
+    let page = try #require(context.open("about:blank", configuration: WKWebViewConfiguration())), web = try #require(page.webView)
+    try await settle { web.superview === pages }
+    let full = NSWindow.aside(NSView(), width: 200, height: 100)
+    defer { full.close() }
+    full.contentView?.addSubview(web)
+    web.isHidden = false
+    context.openTool(.files)
+    try await settle { pages.isHiddenOrHasHiddenAncestor }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(web.window === full && !web.isHidden)
+}
+
+/// Coming to a Terminal tab starts no shell: it is asked for in the tab, or by "+".
+@MainActor @Test func aTerminalTabStartsItsShellWhenAsked() async throws {
+    _ = NSApplication.shared
+    let context = WorkspaceContext(id: "task:shells", sourceURL: "", title: "Shells"), service = ShellsAsked()
+    context.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
+    let model = try #require(context.workspaceViewModel)
+    service.state.session = WorkspaceSession(id: "shells", projectId: "p", workspace: "/tmp", worktree: "/tmp/shells", title: "Shells",
+                                             branch: "shells", url: "", createdAt: nil)
+    service.state.canPresent = true
+    model.setActive(true)
+    let body = WorkspaceBodyController(context: context, model: model), window = NSWindow.aside(body.view, width: 420, height: 400)
+    defer { window.close() }
+    func prompt() -> PaneNote? { body.view.first(PaneNote.self) { $0.button("new-terminal") != nil } }
+    model.showKind(.terminal)
+    try await settle { prompt() != nil }
+    #expect(context.kind == .terminal && service.asked.isEmpty)
+    let button = try #require(prompt()?.button("new-terminal"))
+    #expect(prompt()?.first(NSTextField.self) { $0.stringValue == "Opens a shell in shells." } != nil, "its worktree's folder")
+    prompt()?.window?.picture("empty-terminal")
+    button.performClick(nil)
+    try await settle { !service.asked.isEmpty }
+    #expect(service.asked == [.terminal] && prompt() == nil)
+    model.addTab(.terminal)
+    let second = WorkspaceToolTab(.terminal, number: 2)
+    try await settle { service.asked.contains(second) }
+    #expect(service.asked == [.terminal, second], "one asked for by + starts at once")
+    // Closed, the number's next tab waits to be asked again.
+    context.close(.tool(.terminal)); context.close(.tool(second))
+    model.showKind(.terminal)
+    try await settle { prompt() != nil }
+    #expect(service.asked.count == 2)
+}
+@MainActor private final class ShellsAsked: WorkspaceServing {
+    var state = SessionWorkspaceState()
+    var asked: [WorkspaceToolTab] = []
+    func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
+    func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async { asked.append(tab) }
 }
 
 /// A session's chat goes on while another session is on screen, and ends when it is left for the terminal, its page there to end it or not.
@@ -770,6 +821,27 @@ import XCTest
                                                  branch: "glass", url: "", createdAt: nil, cli: "claude")
         try await settle { rows.count == 3 }
         XCTAssertTrue(rows.count == 3)
+
+        // What the pane has open has an icon each, and an empty tab none.
+        func names() -> [String] { rows.dropFirst(3).compactMap { $0.accessibilityIdentifier() } }
+        context.openBlankPage(); context.openTool(.files); context.openTool(.terminal); context.openChat()
+        context.setPane(.off)
+        page.layoutSubtreeIfNeeded()
+        XCTAssertTrue(names().isEmpty, "\(names())")
+        let web = try XCTUnwrap(context.open("https://example.test/"))
+        XCTAssertNotNil(context.openFile("/tmp/glass/a.swift", line: 1))
+        context.openTool(.files)
+        context.setPane(.off)
+        try await settle { names().count == 2 }
+        XCTAssertTrue(names() == ["session-quick-files", "session-quick-web"], "\(names())")
+        page.layoutSubtreeIfNeeded()
+        XCTAssertTrue(rows.allSatisfy { shown.bounds.contains($0.convert($0.bounds, to: shown)) }, "the strip is as tall as its icons")
+        model.onAction = { [weak context] in if case .selectTab(let id) = $0, let tab = context?.tab(id) { context?.select(tab) } }
+        window.picture("quick-menu-tabs")
+        rows.last?.performClick(nil)
+        XCTAssertTrue(context.activeID == web.id && context.pane == .term, "in the pane, brought in")
+        rows.first { $0.accessibilityIdentifier() == "session-quick-files" }?.performClick(nil)
+        XCTAssertTrue(context.activeDocument != nil, "the file, not the empty Files tab shown last")
 
         // The title's menu has the session's own items, and presses on the project's name drop it too.
         let items = SessionBuildMenu(model: model) {}.items.compactMap { $0.identifier?.rawValue }

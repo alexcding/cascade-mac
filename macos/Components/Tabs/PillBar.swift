@@ -26,9 +26,10 @@ final class PillBar: NSView {
     /// The symbols once more, in the glass thumb. A toolbar draws its items' glass over all else in them and keeps only what the glass
     /// holds clear, so the symbol under the thumb is this one, and its button's own is not drawn. They stand still as the thumb goes by.
     private var inGlass: NSView?
+    private var copied: [String?] = []
     private let height: CGFloat, inset: CGFloat, padding: CGFloat, fontSize: CGFloat, soft: Bool
 
-    /// `glass` draws the thumb in Liquid Glass: the toolbar's Terminal / Chat, and the pane's kinds, which stand in line with it. `soft` is for a menu: the parts share the bar's whole
+    /// `glass` draws the thumb in Liquid Glass: the toolbar's Terminal / Chat and the pane's kinds before macOS 27 (`IconSwitch`). `soft` is for a menu: the parts share the bar's whole
     /// width, and track and thumb only tint the menu's own material.
     /// `inset` is how much of the track shows round the thumb.
     init(label: String, identifier: String, glass: Bool = false, height: CGFloat = Theme.Size.toolbarControl, inset: CGFloat = 2, padding: CGFloat = 12, fontSize: CGFloat = 13,
@@ -76,6 +77,7 @@ final class PillBar: NSView {
         guard segments != self.segments || selection != self.selection else { return }
         let same = segments.map(\.id) == self.segments.map(\.id)
         if !same {
+            copied = []
             parts.forEach { $0.removeFromSuperview() }
             parts = segments.map { segment in Part { [weak self] in self?.select(segment.id) } }
             parts.forEach(addSubview)
@@ -87,7 +89,9 @@ final class PillBar: NSView {
         for (part, segment) in zip(parts, segments) {
             part.show(segment, size: fontSize, chosen: segment.id == selection, covered: inGlass != nil && !sliding && segment.id == selection, identifier: "\(name)-\(segment.id)")
         }
-        if let inGlass {
+        // The glass's own, made again only with the parts: a choice made is the thumb gone to another.
+        if let inGlass, copied != segments.map(\.symbol) {
+            copied = segments.map(\.symbol)
             inGlass.subviews = zip(parts, segments).filter { $0.1.symbol != nil }.map { part, _ in
                 let copy = Symbol(of: part)
                 copy.image = part.image
@@ -135,7 +139,7 @@ final class PillBar: NSView {
                 guard self.sliding, slide == self.slide else { return }
                 self.sliding = false
                 // The symbol under the glass is the glass's own from here on.
-                if self.inGlass != nil { zip(self.parts, self.segments).first { $0.1.id == self.selection }?.0.contentTintColor = .clear }
+                if self.inGlass != nil { zip(self.parts, self.segments).first { $0.1.id == self.selection }?.0.cover() }
                 self.needsLayout = true
             }
         }
@@ -169,6 +173,7 @@ final class PillBar: NSView {
     private final class Part: NSButton {
         private let press: () -> Void
         private(set) var textWidth: CGFloat = 0
+        private var shown: (segment: Segment, chosen: Bool, covered: Bool)?
 
         init(press: @escaping () -> Void) {
             self.press = press
@@ -183,10 +188,15 @@ final class PillBar: NSView {
         override var focusRingMaskBounds: NSRect { bounds }
         override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill() }
 
+        func cover() { shown?.covered = true; contentTintColor = .clear }
+
         func show(_ segment: Segment, size: CGFloat, chosen: Bool, covered: Bool, identifier: String) {
+            if let shown, shown == (segment, chosen, covered) { return }
+            let drawn = shown?.segment.symbol
+            shown = (segment, chosen, covered)
             let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), ink = Theme.palette
             if let symbol = segment.symbol {
-                image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+                if symbol != drawn { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 16, weight: .regular)) }
                 imagePosition = .imageOnly
                 contentTintColor = covered ? .clear : chosen ? .labelColor : ink.textSecondary.nsColor
                 toolTip = segment.title

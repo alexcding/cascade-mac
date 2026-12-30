@@ -133,6 +133,7 @@ public final class AppViewModel {
     /// have moved, and one made meanwhile would start the agent that is leaving.
     @ObservationIgnored private var continuingSessions: Set<String> = []
     /// Pane Terminal tabs' shells being ended, by key.
+    private var survivingShells: Set<String> = []
     @ObservationIgnored private var closingShells: [String: Task<Void, Never>] = [:]
     /// First prompts for sessions the project composer created, by session id, until their agent launches.
     @ObservationIgnored private var launchPrompts: [String: String] = [:]
@@ -274,6 +275,7 @@ public final class AppViewModel {
         }), copy: copy)
         dashboard?.snapshotChanged = { [weak self] in self?.cachedResolverPullRequests = nil; self?.updateWorkspaceReviewState() }
         _ = coordinator.makeSettings(factory: settingsFactory ?? NativeSettingsFeatureFactory(desktop: desktop, copy: copy), shell: shell, runtime: self)
+        viewer.shellRuns = { [weak self] in self?.survivingShells.contains(Self.shellKey($1, contextID: $0)) == true }
         viewer.prepareContext = { [weak self] context in
             guard let self else { return }
             context.configureWorkspace(factory: workspaceFactory, service: self)
@@ -966,7 +968,7 @@ public final class AppViewModel {
         case .stopBuild: if canPerform(.stopBuild), let model = coordinator.activeWorkspaceModel { Task { await model.stopBuild() } }
         case .openFile: if canPerform(.openFile), let context = viewer.active { performWorkspaceOperation(.openFile, in: context) }
         case .saveFile: if let document = viewer.active?.activeDocument { Task { await document.save() } }
-        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id), context.workspaceViewModel?.shutsPane(closing: tab) != true { context.closeByHand(tab) }
+        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id) { context.closeByHand(tab) }
         case .findPage:
             if let history = activeHistory { history.find() }
             else if let document = viewer.active?.activeDocument { document.find() }
@@ -1061,7 +1063,7 @@ public final class AppViewModel {
     func newBrowserTab() {
         guard coordinator.canPresent, let context = viewer.active else { return }
         // Over the pane's own blank page it is one more, as "+" is; with the pane shut that page is the new tab.
-        if context.workspaceViewModel?.showsPage == true, context.activeID == context.fillerPageID { context.fillerPageID = nil }
+        if context.emptyPage == nil, context.workspaceViewModel?.showsPage == true, context.activeID == context.fillerPageID { context.fillerPageID = nil }
         // Selecting the new page shows the pages: asking for them first would open a blank tab too.
         context.openBlankPage().controls.setEditingAddress(true)
     }
@@ -1313,9 +1315,7 @@ public final class AppViewModel {
             switch event {
             case .openLink(let url): NSWorkspace.shared.open(url)
             case .closePanel:
-                guard let context else { return }
-                if context.activeTool == .simulator { context.showPages() }
-                context.close(.tool(.simulator))
+                context?.closeByHand(.tool(.simulator))
             }
         }
         simulatorModels[context.id] = model
@@ -1385,6 +1385,15 @@ public final class AppViewModel {
 
     /// What a session's pane Terminal tabs are keyed by, in `terminals` and in ptyd: the context and
     /// the tab's number, so a relaunch after a crash reattaches each tab to its own shell.
+    func shellRuns(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> Bool { survivingShells.contains(Self.shellKey(tab, contextID: context.id)) }
+    /// The pane shells still running from before this launch, a crash's or a relaunch's: their tabs come back to them.
+    private func findSurvivingShells() {
+        Task { [weak self, terminalControl] in
+            guard let running = try? await terminalControl.pairedShells() else { return }
+            let shells = Set(running.keys.filter { $0.hasPrefix("shell:") })
+            if !shells.isEmpty { self?.survivingShells = shells }
+        }
+    }
     static func shellPrefix(contextID: String) -> String { "shell:\(contextID):" }
     static func shellKey(_ tab: WorkspaceToolTab, contextID: String) -> String { shellPrefix(contextID: contextID) + "\(tab.number)" }
 
@@ -1418,6 +1427,7 @@ public final class AppViewModel {
     func closeWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) {
         let key = Self.shellKey(tab, contextID: context.id)
         let terminal = terminals.removeValue(forKey: key)
+        survivingShells.remove(key)
         let previous = closingShells[key]
         let closing = Task { [terminalControl] in
             await previous?.value
@@ -2423,6 +2433,7 @@ public final class AppViewModel {
         started = true
         let generation = UUID()
         startGeneration = generation
+        findSurvivingShells()
         backendRuntime.onEvent = { [weak self] event in
             guard let self, self.started, self.startGeneration == generation else { return }
             self.handleBackendEvent(event)

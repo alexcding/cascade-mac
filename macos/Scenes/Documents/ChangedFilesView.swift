@@ -58,9 +58,14 @@ extension FileTreeNode where File == ChangedFile {
     private let diff: DiffViewModel
     init(_ diff: DiffViewModel) { self.diff = diff }
 
+    /// Sorted once for each list and filter: the panel asks several times over.
+    private var sorted: (text: String, files: [ChangedFile], nodes: [ChangedFileNode])?
     private var nodes: [ChangedFileNode] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines), files = diff.changedFiles
-        return ChangedFileNode.tree(text.isEmpty ? files : files.filter { $0.path.localizedCaseInsensitiveContains(text) })
+        if let sorted, sorted.text == text, sorted.files == files { return sorted.nodes }
+        let nodes = ChangedFileNode.tree(text.isEmpty ? files : files.filter { $0.path.localizedCaseInsensitiveContains(text) })
+        sorted = (text, files, nodes)
+        return nodes
     }
     var query: String { get { diff.tree.query } set { diff.tree.query = newValue } }
     var expansion: FileTreeExpansion { get { diff.tree.expansion } set { diff.tree.expansion = newValue } }

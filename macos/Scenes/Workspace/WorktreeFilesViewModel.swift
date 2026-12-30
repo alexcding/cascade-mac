@@ -48,7 +48,8 @@ struct WorktreeFileNode: Identifiable, Equatable, Sendable {
     var query = "" { didSet { if oldValue != query { refilter() } } }
     var expansion = FileTreeExpansion(startsOpen: false)
     /// Whether the tree shows beside a file and in the Files tab; one choice for the context.
-    var treeShown = true { didSet { if retired { treeShown = oldValue } } }
+    /// Not until it is asked for: Files opens on its empty page, whose button shows it.
+    var treeShown = false { didSet { if retired { treeShown = oldValue } } }
     private(set) var phase = Phase.idle
     /// Worktree-relative, in path order.
     private(set) var files: [String] = []

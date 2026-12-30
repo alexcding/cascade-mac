@@ -71,7 +71,6 @@ import AppKit
             else if model.removingSession { .removing } else if model.session != nil { .opening } else { .prompt }
         }
         if next != primary { primary = next; replace(with: next) }
-        if case .prompt = next { (bodyView as? OpenTerminalPrompt)?.text = model.terminalPrompt }
         updateChat()
         switcher.allowed = model.reading { model.showsTerminal && model.terminal != nil && !model.showsChat && model.agentDriver != nil }
         view.needsLayout = true
@@ -101,7 +100,7 @@ import AppKit
         case .page: body = SessionWorkspacePane(context: context, model: model, onScreen: true)
         case .removing: bodyView = ProgressNote(String(localized: "Removing Session…"))
         case .opening: bodyView = ProgressNote(String(localized: "Opening Terminal…"))
-        case .prompt: bodyView = OpenTerminalPrompt { [model] in model.openTerminal() }
+        case .prompt: bodyView = PaneNote.terminal(model.terminalPrompt) { [model] in model.openTerminal() }
         }
         if let body { addChild(body); bodyView = body.view }
         if let bodyView { view.addSubview(bodyView, positioned: .below, relativeTo: chat ?? contextError) }
@@ -183,27 +182,6 @@ final class ProgressNote: NSView {
         center(NSStackView(views: [spinner, label]), spacing: 8)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
-private final class OpenTerminalPrompt: NSView {
-    private let label = NSTextField(wrappingLabelWithString: "")
-    private let open: () -> Void
-    var text: String { get { label.stringValue } set { label.stringValue = newValue } }
-
-    init(open: @escaping () -> Void) {
-        self.open = open
-        super.init(frame: .zero)
-        label.isSelectable = false
-        label.alignment = .center
-        label.textColor = .secondaryLabelColor
-        let button = NSButton(title: String(localized: "Open Terminal"), target: self, action: #selector(pressed))
-        button.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
-        button.imagePosition = .imageLeading
-        button.bezelColor = .controlAccentColor
-        center(NSStackView(views: [label, button]), spacing: 12)
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    @objc private func pressed() { open() }
 }
 
 private extension NSView {

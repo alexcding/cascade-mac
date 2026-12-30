@@ -150,14 +150,16 @@ import WebKit
         address = nil
     }
 
-    /// The tabs a paired device may see: an empty start page and a Terminal tab with no shell are none.
+    /// The tabs a paired device may see: an empty start page, a Terminal with no shell, a Chat with no chat and a Simulator with no device are none.
     static func shared(_ context: WorkspaceContext) -> [WorkspaceTab] {
         context.tabs.filter { tab in
             if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
             guard let model = context.workspaceViewModel else { return false }
             // A build's log is this Mac's to read.
             if case .tool(let tool) = tab, tool.tool == .output { return false }
-            if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
+            if case .tool(let tool) = tab, tool.tool == .terminal { return !context.isBlank(tab) }
+            if case .tool(let tool) = tab, tool.tool == .chat { return context.chatThread(for: tool) != nil }
+            if case .tool(let tool) = tab, tool.tool == .simulator { return !context.isBlank(tab) }
             return true
         }
     }
@@ -195,11 +197,17 @@ import WebKit
             context.workspaceViewModel?.documentStateChanged()
         }
         guard let viewport = context.remotePanel else { throw stale }
-        return try await viewport.capture(context, size: size, request: request, tabs: available.map(named))
+        return try await viewport.capture(context, size: size, request: request, tabs: available.map { named($0, in: context) })
     }
 
     /// `tab` as a paired device lists it.
-    static func named(_ tab: WorkspaceTab) -> RemoteBrowserFrame.Tab {
+    static func named(_ tab: WorkspaceTab, in context: WorkspaceContext) -> RemoteBrowserFrame.Tab {
+        var told = named(tab)
+        // One is being chosen: a phone has nothing to look at yet.
+        if case .tool(let tool) = tab, tool.tool == .simulator, context.workspaceViewModel?.simulator?.attachedDeviceUdid == nil { told.empty = true }
+        return told
+    }
+    private static func named(_ tab: WorkspaceTab) -> RemoteBrowserFrame.Tab {
         switch tab {
         case .page(let page): named(.init(id: page.id, url: page.url, title: page.title))
         case .tool(let tool): named(tool)
@@ -213,7 +221,9 @@ import WebKit
         .init(id: id, title: String(title.prefix(120)), kind: "file")
     }
     static func named(_ tool: WorkspaceToolTab) -> RemoteBrowserFrame.Tab {
-        .init(id: tool.id, title: tool.number > 1 ? "\(tool.tool.title) \(tool.number)" : tool.tool.title, kind: tool.tool.rawValue)
+        .init(id: tool.id, title: tool.number > 1 ? "\(tool.tool.title) \(tool.number)" : tool.tool.title, kind: tool.tool.rawValue,
+              // A file opens in a tab of its own, so a Files tab never has one.
+              empty: tool.tool == .files ? true : nil)
     }
 
     private static var stale: BackendError {

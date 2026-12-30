@@ -1249,6 +1249,26 @@ actor Remote: RemoteServing {
         #expect(try state(#","hasTabs":true,"tabs":[{"id":"a","title":"Diff"}]"#).tabs == [.init(id: "a", title: "Diff")])
     }
 
+    @Test func tabsWithNothingInThemAreNotListed() throws {
+        func state(_ more: String) throws -> SessionState {
+            try JSONDecoder().decode(SessionState.self, from: Data(#"{"live":true,"busy":false,"needsInput":false\#(more)}"#.utf8))
+        }
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: nil)
+        let files = #"{"id":"files","title":"Files","kind":"files","empty":true}"#
+        #expect(try workspace.listed(state(#","hasTabs":true,"tabs":[\#(files),{"id":"diff","title":"Diff","kind":"changes"}]"#))?.map(\.id) == ["diff"])
+        let bare = try state(#","hasTabs":true,"tabs":[\#(files)]"#)
+        #expect(workspace.listed(bare) == nil, "none to look at: no tabs button")
+        #expect(try workspace.listed(state(#","hasTabs":false"#)) == nil)
+        #expect(try workspace.listed(state(#","hasTabs":true"#)) == [], "a Mac that does not name them")
+        #expect(try workspace.listed(state("")) == [], "an older Mac")
+        // Emptied while it is on screen, it stays in the menu until it is left.
+        workspace.show(tab: "files")
+        #expect(workspace.listed(bare)?.map(\.id) == ["files"])
+        workspace.showChat()
+        #expect(workspace.listed(bare) == nil)
+    }
+
     @Test func handoffMenuTargetsTheOtherAgentAndReplacesTheConversation() async throws {
         func task(_ cli: String) -> Session {
             Session(id: session.id, projectId: "p", name: "Work", title: "", branch: "fix",

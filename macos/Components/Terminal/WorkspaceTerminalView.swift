@@ -78,6 +78,10 @@ final class TerminalStream: @unchecked Sendable {
     /// The size of the picture up; none until this terminal's own is.
     private var drawn: NSSize?
     private(set) var grid: PtyGeometry?
+    /// How wide it is drawn while the column it is in slides to another width: the wider of the two, cut off by the view. At each width between, its
+    /// program would be told of a new size and draw its whole screen again, fifteen times in a quarter of a second.
+    private var held: CGFloat?
+    private var room: NSSize { NSSize(width: held ?? bounds.width, height: bounds.height) }
     var openLink: (String, String?, Bool) -> Void = { _, _, _ in }
     var visibilityChanged: () -> Void = {}
     var refusesFocus: () -> Bool = { false }
@@ -114,6 +118,8 @@ final class TerminalStream: @unchecked Sendable {
         super.viewDidMoveToWindow()
         if window != nil { state?.use() }
         refresh(); schedule(); visibilityChanged()
+        // Whoever holds it lets go of the terminals on show alone, and this one may be back at another width.
+        if window == nil { held = nil }
         // After the page is mounted, and the one before it is gone.
         if window != nil, state?.takeFocusWanted() == true { DispatchQueue.main.async { [weak self] in self?.state?.requestFocus() } }
     }
@@ -121,19 +127,36 @@ final class TerminalStream: @unchecked Sendable {
     override func viewDidUnhide() { super.viewDidUnhide(); refresh(); schedule(); visibilityChanged() }
     override func layout() {
         super.layout()
-        refresh()
-        if drawn != bounds.size { tick() }
+        // Held at one size, a slide moves nothing in it.
+        if held == nil || drawn != room { resize() }
     }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); refresh() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyStyle() }
+    /// Its column is about to slide, and may come to be this much wider.
+    func hold(widening extra: CGFloat) {
+        held = max(held ?? 0, bounds.width + max(0, extra))
+        clipsToBounds = true
+        resize()
+    }
+    /// The column stands: it is as wide as its view again.
+    func letGo() {
+        guard held != nil else { return }
+        held = nil
+        resize()
+    }
+    private func resize() {
+        refresh()
+        if drawn != room { tick() }
+    }
     func setSurfaceVisible(_ value: Bool) { visible = value; schedule() }
 
     func refresh() {
-        guard let state, bounds.width >= 32, bounds.height >= 28 else { return }
+        let room = room
+        guard let state, room.width >= 32, room.height >= 28 else { return }
         let scale = window?.backingScaleFactor ?? 2
         updateLayerSize(scale)
         if host == nil {
-            guard let h = oc_new(Float(bounds.width), Float(bounds.height),
+            guard let h = oc_new(Float(room.width), Float(room.height),
                                  Float(scale), UUID().uuidString), let inbox = oc_stream(h) else { return }
             host = h
             let stream = TerminalStream(inbox)
@@ -145,12 +168,12 @@ final class TerminalStream: @unchecked Sendable {
         }
         guard let host else { return }
         var w: Float = 0, h: Float = 0
-        oc_layout(host, Float(bounds.width), Float(bounds.height), Float(scale),
+        oc_layout(host, Float(room.width), Float(room.height), Float(scale),
                   window?.firstResponder === self, &w, &h)
         guard w > 0, h > 0 else { return }
         cell = NSSize(width: CGFloat(w), height: CGFloat(h))
-        let next = PtyGeometry(cols: state.fitted?.cols ?? UInt16(clamping: max(1, Int((bounds.width - 2 * gridInset) / cell.width))),
-                               rows: state.fitted?.rows ?? UInt16(clamping: max(1, Int((bounds.height - 2 * gridInset) / cell.height))),
+        let next = PtyGeometry(cols: state.fitted?.cols ?? UInt16(clamping: max(1, Int((room.width - 2 * gridInset) / cell.width))),
+                               rows: state.fitted?.rows ?? UInt16(clamping: max(1, Int((room.height - 2 * gridInset) / cell.height))),
                                cellWidthPixels: UInt32((cell.width * scale).rounded()),
                                cellHeightPixels: UInt32((cell.height * scale).rounded()))
         if grid != next {
@@ -172,7 +195,7 @@ final class TerminalStream: @unchecked Sendable {
 
     private func updateLayerSize(_ scale: CGFloat) {
         metal?.contentsScale = scale
-        metal?.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        metal?.drawableSize = CGSize(width: room.width * scale, height: room.height * scale)
     }
 
     private func schedule() {
@@ -218,7 +241,7 @@ final class TerminalStream: @unchecked Sendable {
         if oc_frame(host, Unmanaged.passUnretained(metal).toOpaque(), Self.cache.handle, capturing) {
             submittedFrameCount &+= 1
             metal.isHidden = false
-            drawn = bounds.size
+            drawn = room
             if let preedit { positionPreedit(preedit) }
         } else {
             metal.restWhenIdle()

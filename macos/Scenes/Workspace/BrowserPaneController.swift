@@ -5,6 +5,10 @@ import WebKit
 /// window, and switching tabs only changes which one is hidden. A web view that leaves the window drops its painted
 /// layers and comes back blank until the page draws again, which is a flash on every tab switch.
 final class BrowserSurfaceHost: NSView {
+    /// While no page is shown: those that sleep or are closed go, and the others stay as they are, one in full screen too.
+    func keep(_ webViews: [WKWebView]) {
+        for case let stale as WKWebView in subviews where !webViews.contains(stale) { stale.removeFromSuperview() }
+    }
     func show(_ active: WKWebView?, among webViews: [WKWebView]) {
         for stale in subviews where !webViews.contains(where: { $0 === stale }) { stale.removeFromSuperview() }
         // Only a view nobody holds, or one a previous host of this panel left behind: WebKit moves
@@ -38,7 +42,7 @@ final class BrowserSurfaceHost: NSView {
     private var observing: Observing?
 
     /// What stands in for the page: a new one's favorites and history, or word that it is not loaded.
-    private enum Stand: Equatable { case web(String), unloaded }
+    private enum Stand: Equatable { case empty, web(String), unloaded }
     private var stand: Stand?
     private var standView: NSView?
 
@@ -84,7 +88,10 @@ final class BrowserSurfaceHost: NSView {
     }
 
     private func update() {
-        guard let page = context.activePage else { return }
+        guard let page = context.activePage else {
+            // Kept hidden while another tab is shown: a page that goes to sleep or is closed meanwhile goes from here too.
+            return surfaces.keep(context.pages.compactMap { $0.remoteViewport == nil ? $0.webView : nil })
+        }
         let controls = page.controls
         if pageID != page.id {
             pageID = page.id
@@ -102,11 +109,12 @@ final class BrowserSurfaceHost: NSView {
                       among: context.pages.compactMap { $0.remoteViewport == nil ? $0.webView : nil })
         surfaces.setAccessibilityHidden(page.dialogs.request != nil)
         // A blank page has the favorites and this session's history until it loads one.
-        let next: Stand? = controls.isBlank ? .web(page.id) : page.webView == nil ? .unloaded : nil
+        let next: Stand? = page === context.emptyPage ? .empty : controls.isBlank ? .web(page.id) : page.webView == nil ? .unloaded : nil
         guard next != stand else { return }
         stand = next
         standView?.removeFromSuperview()
         standView = switch next {
+        case .empty: PaneNote.web { [context] in context.workspaceViewModel?.addTab(.web) }
         case .web: BrowserWebStart(context: context, controls: controls)
         case .unloaded: UnloadedPageNote()
         case nil: nil
@@ -288,30 +296,61 @@ private final class UnloadedPageNote: PaneNote {
 
 /// A line or two in the middle of the pane, for a place with nothing in it.
 class PaneNote: PaintedView {
-    init(symbol: String? = nil, title: String, hint: String) {
+    /// What can be done about it, on a quiet button under the words.
+    struct Step { let title: String, identifier: String, press: () -> Void }
+
+    init(symbol: String? = nil, title: String, hint: String, step: Step? = nil) {
         super.init(.windowBackgroundColor)
         let name = NSTextField(wrappingLabelWithString: title), detail = NSTextField(wrappingLabelWithString: hint)
-        name.font = .systemFont(ofSize: 13, weight: .semibold)
-        name.textColor = Theme.palette.textSecondary.nsColor
-        detail.font = .systemFont(ofSize: 12)
-        detail.textColor = Theme.palette.textTertiary.nsColor
+        name.font = .systemFont(ofSize: 15, weight: .semibold)
+        name.textColor = .labelColor
+        detail.font = .systemFont(ofSize: 13)
+        detail.textColor = .secondaryLabelColor
+        detail.isHidden = hint.isEmpty
         let stack = NSStackView(views: [name, detail])
         for label in [name, detail] { label.alignment = .center; label.isSelectable = false }
+        stack.orientation = .vertical
+        stack.spacing = 5
         if let symbol {
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            icon.symbolConfiguration = .init(pointSize: 28, weight: .regular)
-            icon.contentTintColor = Theme.palette.textTertiary.nsColor
+            icon.symbolConfiguration = .init(pointSize: 26, weight: .regular)
+            icon.contentTintColor = .secondaryLabelColor
+            icon.setAccessibilityElement(false)
             stack.insertArrangedSubview(icon, at: 0)
+            stack.setCustomSpacing(14, after: icon)
         }
-        stack.orientation = .vertical
-        stack.spacing = 5
+        if let step {
+            let button = CapsuleButton(step.title, identifier: step.identifier)
+            button.outlined = true
+            button.press = step.press
+            stack.setCustomSpacing(16, after: detail)
+            stack.addArrangedSubview(button)
+        }
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         let width = stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48)
         width.priority = .required - 1
         NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo: centerXAnchor), stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-                                     stack.widthAnchor.constraint(lessThanOrEqualToConstant: 260), width])
+                                     stack.widthAnchor.constraint(lessThanOrEqualToConstant: 280), width])
+    }
+}
+
+extension PaneNote {
+    /// A Terminal with no shell yet: where one opens, and a button that opens it.
+    static func terminal(_ hint: String, open: @escaping () -> Void) -> PaneNote {
+        PaneNote(symbol: PaneKind.terminal.symbol, title: String(localized: "No terminal open"), hint: hint,
+                 step: .init(title: String(localized: "New Terminal"), identifier: "new-terminal", press: open))
+    }
+    /// Web pages with none open, and a button that opens a tab to type an address in.
+    static func web(open: @escaping () -> Void) -> PaneNote {
+        PaneNote(symbol: PaneKind.web.symbol, title: String(localized: "No page open"), hint: String(localized: "Open one to see it here."),
+                 step: .init(title: String(localized: "New Tab"), identifier: "new-web-page", press: open))
+    }
+    /// A Simulator with no device yet, and a button that shows them to choose from.
+    static func simulator(choose: @escaping () -> Void) -> PaneNote {
+        PaneNote(symbol: PaneKind.simulator.symbol, title: String(localized: "No simulator open"), hint: String(localized: "Choose one to see it here."),
+                 step: .init(title: String(localized: "Choose Simulator"), identifier: "choose-simulator", press: choose))
     }
 }
 

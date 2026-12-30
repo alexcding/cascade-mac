@@ -107,8 +107,8 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     private var isEditing: Bool { edited != nil }
 
     private func take(_ page: BrowserPage?) {
-        // Not in a window yet: taken as it comes into one.
-        guard edited == nil, let page, let window else { return }
+        // Not on screen yet: taken as it comes there.
+        guard edited == nil, let page, let window, !isHiddenOrHasHiddenAncestor else { return }
         field.isHidden = false
         guard window.makeFirstResponder(field) else { field.isHidden = true; return }
         edited = page
@@ -135,9 +135,12 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // Made because the address was asked for: the field takes the keyboard once it can.
-        if window != nil { DispatchQueue.main.async { [weak self] in if let self, self.window != nil { edit(show()) } } }
+        if window != nil { arrived() }
     }
+    /// Made or shown because the address was asked for: the field takes the keyboard once it can.
+    private func arrived() { DispatchQueue.main.async { [weak self] in if let self, window != nil { edit(show()) } } }
+    override func viewDidUnhide() { super.viewDidUnhide(); arrived() }
+    override func viewDidHide() { super.viewDidHide(); release() }
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)
         if window == nil, self.window != nil { release() }

@@ -1,12 +1,12 @@
 import AppKit
 
-/// The strip of a session's context pane: an icon for each kind of thing it can show, as Alma's side panel has, on the Liquid Glass
-/// switch the toolbar's Terminal / Chat is. A kind with nothing to show is left out: Simulator where the project has none, Output
+/// The strip of a session's context pane: an icon for each kind of thing it can show, as Alma's side panel has, on the system's own
+/// Liquid Glass tabs (`IconSwitch`). A kind with nothing to show is left out: Simulator where the project has none, Output
 /// until something is built. It keeps the pane from being empty: with no tab on screen it opens the changes, or a web page.
 final class PaneTabStrip: NSView {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
-    private let bar = PillBar(label: String(localized: "Panel"), identifier: "pane-kind", glass: true)
+    private let bar = IconSwitch(label: String(localized: "Panel"), identifier: "pane-kind")
     private let trailing: CGFloat
     private var observing: [Observing] = []
 
@@ -61,6 +61,8 @@ final class PaneTabRow: NSView {
     private let add = BarButton(String(localized: "New Tab"), symbol: "plus", identifier: "pane-new-tab")
     private lazy var adding = BarCluster([add], inset: (CompactTabMetrics.pillHeight - BarButton.side) / 2)
     private let row: TabRow
+    /// It is the web pages' own, within their address row.
+    private let addressed: Bool
     private var track: TabTrack { row.track }
     private var observing: Observing?
     /// Whether the pointer is over the selected tab.
@@ -70,13 +72,14 @@ final class PaneTabRow: NSView {
     /// Told as the tabs move, with where the selected one stands.
     var placed: (NSRect?) -> Void = { _ in }
 
-    /// Whether the kind on show has this row for its own: where another can be opened, and Files but for its explorer alone. Web pages'
-    /// is in their address's.
+    /// Whether the kind on show has this row for its own: once there is something in one of its tabs, or more than one. With nothing open there is
+    /// only the empty page. Web pages' is in their address's.
     static func shows(_ context: WorkspaceContext) -> Bool {
         switch context.kind {
-        case .terminal, .chat: true
-        case .files: context.tabs(of: .files).map(\.id) != [WorkspaceToolTab.files.id]
-        case .web, .diff, .simulator, .output, nil: false
+        case .terminal, .chat, .files:
+            let open = context.kind.map(context.tabs(of:)) ?? []
+            return open.count > 1 || open.contains { !context.isBlank($0) }
+        case .web, .diff, .simulator, .output, nil: return false
         }
     }
 
@@ -85,7 +88,9 @@ final class PaneTabRow: NSView {
         self.context = context
         self.model = model
         row = TabRow(leading: leading)
+        addressed = leading != nil
         super.init(frame: .zero)
+        track.addressed = addressed
         row.trailing = adding
         row.fill(self)
         track.select = { id in
@@ -107,14 +112,14 @@ final class PaneTabRow: NSView {
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); show() }
 
     private func show() {
-        guard let kind = context.kind else { return }
+        // Kept hidden while the other row, or none, is shown.
+        guard let kind = context.kind, (kind == .web) == addressed else { return }
         let light = !effectiveAppearance.isDark, tabs = context.tabs(of: kind)
         add.show(String(localized: "New Tab"), symbol: "plus", enabled: model.canOpenTab)
         // With no worktree there is no explorer to open another of.
         adding.isHidden = kind == .files && !model.listsWorktree
-        track.addressed = kind == .web
         row.needsLayout = true
-        track.show(tabs.map { Self.tab($0, active: $0.id == context.activeID, alone: tabs.count == 1, model: model, light: light) }, active: context.activeID,
+        track.show(tabs.map { Self.tab($0, active: $0.id == context.activeID, model: model, light: light) }, active: context.activeID,
                    scope: context.id + kind.rawValue, edits: context.tabEdits)
     }
     /// The end of the row is after the last of its kind, not of every tab there is.
@@ -129,8 +134,7 @@ final class PaneTabRow: NSView {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
     }
 
-    /// The only tab of its kind has nothing to give way to, so but for a web page it has no Close.
-    private static func tab(_ tab: WorkspaceTab, active: Bool, alone: Bool, model: SessionWorkspaceViewModel, light: Bool) -> TabTrack.Tab {
+    private static func tab(_ tab: WorkspaceTab, active: Bool, model: SessionWorkspaceViewModel, light: Bool) -> TabTrack.Tab {
         switch tab {
         case .page(let page):
             let controls = page.controls, host = PaneTabStrip.displayHost(page.url)
@@ -140,24 +144,25 @@ final class PaneTabRow: NSView {
             let site = FaviconStore.shared.image(forURL: page.url), hint = active && controls.isBlank
             return .init(id: page.id, title: title, icon: hint ? nil : site ?? symbol("globe"),
                          asleep: page.asleep, sound: controls.muted ? .muted : controls.playingAudio ? .playing : nil,
-                         closable: model.offersClose(page), hint: hint,
+                         closable: model.offersClose(tab), hint: hint,
                          buttons: !active || controls.isBlank ? 0 : (model.canBookmark(page) ? 1 : 0) + (controls.loading ? 1 : 0),
                          hoverButtons: active && !controls.isBlank && !controls.loading ? 1 : 0)
         case .file(let file):
             let image = FileIconStore.shared.image(forFile: file.record.path, light: light)
             return .init(id: file.id, title: file.title, icon: image ?? symbol("doc.text"))
         case .tool(let tool):
+            let closable = model.offersClose(tab)
             switch tool.tool {
-            case .terminal: return .init(id: tool.id, title: model.shellTitle(tool), icon: symbol(WorkspaceTool.terminal.symbol), closable: !alone)
+            case .terminal: return .init(id: tool.id, title: model.shellTitle(tool), icon: symbol(WorkspaceTool.terminal.symbol), closable: closable)
             case .chat:
                 // Its chat's title, live, after its agent's mark.
                 let cli = model.paneChatCLI(tool), mark = cli.flatMap { PageSessionMark(cli: $0).asset }.flatMap { NSImage(named: $0) }
                 mark?.isTemplate = true
                 return .init(id: tool.id, title: model.paneChatTitle(tool), icon: mark ?? symbol(WorkspaceTool.chat.symbol),
-                             tint: mark == nil ? Theme.palette.textTertiary.nsColor : cli.map { AgentDrivers.driver(for: $0).sidebarTint }, closable: !alone)
+                             tint: mark == nil ? Theme.palette.textTertiary.nsColor : cli.map { AgentDrivers.driver(for: $0).sidebarTint }, closable: closable)
             case .files, .simulator, .changes, .output:
                 let kind = PaneKind(tab)
-                return .init(id: tool.id, title: kind.title, icon: symbol(kind.symbol), closable: !alone)
+                return .init(id: tool.id, title: kind.title, icon: symbol(kind.symbol), closable: closable)
             }
         }
     }
@@ -170,7 +175,7 @@ final class PaneTabRow: NSView {
         func close(_ title: String, _ closing: [String]) -> NSMenuItem {
             MenuCommand(title, enabled: !closing.isEmpty) { for id in closing { context.tab(id).map(model.closeTab) } }
         }
-        var items = [close(String(localized: "Close Tab"), [id])]
+        var items = [close(String(localized: "Close Tab"), context.tab(id).map(model.offersClose) == true ? [id] : [])]
         if ids.count > 1 {
             items += [close(String(localized: "Close Other Tabs"), ids.filter { $0 != id }),
                       close(String(localized: "Close Tabs to the Left"), Array(ids[..<index])),
