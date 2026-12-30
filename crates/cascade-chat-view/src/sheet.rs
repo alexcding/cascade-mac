@@ -171,19 +171,9 @@ use rune::{Color, El, Span, TextStyle};
 /// The Mac's own scroller, as its `NSScroller` draws one over a page: 7 points wide, 2 from the edge, in half the ink, and 11 wide
 /// under the pointer; up only while the page scrolls, and faded out once it rests (`overlay`).
 pub(crate) fn scroller(ink: rune::Color) -> rune_kit::ScrollBarStyle {
-    overlay(rune_kit::ScrollBarStyle::native(ink.alpha(0.5), ink.alpha(0.6)).webkit_parts(11., 2., 3.).hover_width(11.).min_thumb(32.).inside())
+    crate::rune_chat::overlay(rune_kit::ScrollBarStyle::native(ink.alpha(0.5), ink.alpha(0.6)).webkit_parts(11., 2., 3.).hover_width(11.).min_thumb(32.).inside())
 }
 
-/// An overlay scroller as the Mac's: shown while the view scrolls and while the pointer holds or is over its thumb, kept up
-/// three quarters of a second after, then faded (Rune's kit timings, which copy `NSScroller`'s). `native` alone shows it the
-/// whole time the pointer is over the view.
-pub(crate) fn overlay(style: rune_kit::ScrollBarStyle) -> rune_kit::ScrollBarStyle {
-    use rune::{Anim, Curve, Spring};
-    style
-        .scroll_only()
-        .hold(std::time::Duration::from_millis(750))
-        .fade(Anim::new(Curve::Spring(Spring::new(0.14, 0.))), Anim::new(Curve::Spring(Spring::new(0.28, 0.))))
-}
 pub(crate) fn code(path: &str, src: &str, dark: bool, fg: Color, family: &str, size: f32, height: f32) -> El {
     use rune_kit::syntax::{Highlighter, Paint, Syntax::*, lang_for_path};
     let src = src.trim_end_matches('\r').replace('\t', "    ");
