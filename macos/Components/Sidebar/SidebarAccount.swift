@@ -197,7 +197,8 @@ final class SidebarAccountMenu: NSView {
         }
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override var isFlipped: Bool { true }
-        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: SidebarMetrics.rowHeight) }
+        // The menu's rows keep their own height; the sidebar's are Finder's.
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 34) }
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
         override func mouseEntered(with event: NSEvent) { hover(true) }
         override func mouseExited(with event: NSEvent) { hover(false) }
