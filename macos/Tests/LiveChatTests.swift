@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 
 /// The chat backend for one thread, which keeps what it is asked.
@@ -8,6 +8,7 @@ import Testing
         "runtimeMode": "approval-required", "interactionMode": "default", "workingDirectory": "/work", "messages": [], "activities": [],
     ]
     var calls: [(method: String, params: JSONValue)] = []
+    var listed: JSONValue = [["name": "review"], ["name": "plan"]]
     var refuses: String?
     var away = false
     /// There is more before what is read.
@@ -27,9 +28,14 @@ import Testing
         if let refuses { throw ChatRPCError(message: refuses) }
         switch method {
         case "attachments.save": return ["type": "image", "id": "saved", "name": params["name"] ?? .null]
+        case "attachments.read":
+            let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            return ["mimeType": "image/png", "dataBase64": .string(pixel?.representation(using: .png, properties: [:])?.base64EncodedString() ?? "")]
         case "provider.listModels": return ["models": [["slug": "opus", "name": "Opus"], ["slug": "sonnet", "name": "Sonnet"]]]
         case "projects.searchEntries": return ["entries": [["path": "src/a.swift", "kind": "file"]]]
-        case "provider.listCommands": return ["commands": [["name": "review"], ["name": "plan"]]]
+        case "provider.listCommands": return ["commands": listed]
+        case "projects.workingDiff": return ["diff": "diff --git a/b b/b\n"]
         case "orchestration.getTurnDiff": return ["diff": "diff --git a/a b/a\n"]
         default: return ["sequence": 1]
         }
@@ -41,8 +47,9 @@ import Testing
     }
 }
 
+/// Up to 15 seconds: a whole suite at once slows the model catalog's first read.
 @MainActor private func eventually(_ what: String = "", _ done: () -> Bool) async throws {
-    for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<1500 where !done() { try await Task.sleep(for: .milliseconds(10)) }
     #expect(done(), "never: \(what)")
 }
 
@@ -132,7 +139,7 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         box.act()
         try await eventually("sent") { backend.command("thread.turn.start") != nil }
         let turn = try #require(backend.command("thread.turn.start"))
-        #expect(turn["threadId"] == "t1" && turn["dispatchMode"] == "queue" && turn["runtimeMode"] == "approval-required" && turn["interactionMode"] == "default")
+        #expect(turn["threadId"] == "t1" && turn["dispatchMode"] == "steer" && turn["runtimeMode"] == "approval-required" && turn["interactionMode"] == "default")
         #expect(turn["modelSelection"] == ["provider": "claudeAgent", "model": "opus"])
         #expect(turn["message"]?["text"] == "And the tests" && turn["message"]?["attachments"] == [] && turn["message"]?["role"] == "user")
         #expect(turn["commandId"]?.string?.isEmpty == false && turn["createdAt"]?.string?.hasSuffix("Z") == true && box.text.isEmpty)
@@ -358,7 +365,7 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         let backend = ThreadBackend(), live = try await open(backend), box = live.chat.box
         defer { live.retire() }
         box.edit("/", cursor: 1, collapsed: true)
-        try await eventually("commands") { box.menu?.groups.flatMap(\.rows).compactMap(\.name) == ["plan", "default", "compact", "fork", "review"] }
+        try await eventually("commands") { box.menu?.groups.flatMap(\.rows).compactMap(\.name) == ChatCommands.own.map(\.name) + ["review"] }
         box.edit("@a", cursor: 2, collapsed: true)
         try await eventually("files") { box.menu?.groups.flatMap(\.rows).first?.name == "src/a.swift" }
         #expect(backend.calls.last { $0.method == "projects.searchEntries" }?.params["threadId"] == "t1")
@@ -393,5 +400,254 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         try await eventually("the last") { live.thread?.title == "Title 39" }
         try await eventually("read") { live.chat.read >= 1 }
         #expect(live.chat.read < 10)
+    }
+
+    // MARK: The chat's own commands, and the endpoint's (`ChatCommands`, `docs/CHAT-COMMANDS.md`)
+
+    /// What the ACP bridge lists for a Codex chat (`provider::acp::commands`).
+    private static let codex: JSONValue = [
+        ["name": "review", "hint": "optional review instructions"], ["name": "review-branch", "hint": "branch name"],
+        ["name": "review-commit"], ["name": "compact"], ["name": "init"],
+    ]
+
+    /// The chat's own first, then the endpoint's; one of the endpoint's the chat does itself is listed once.
+    @Test func theMenuIsTheChatsOwnThenTheEndpoints() async throws {
+        let backend = ThreadBackend()
+        backend.listed = Self.codex
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        box.edit("/", cursor: 1, collapsed: true)
+        try await eventually("commands") { box.menu?.groups.flatMap(\.rows).compactMap(\.name).contains("review-branch") == true }
+        let names = box.menu?.groups.flatMap(\.rows).compactMap(\.name) ?? []
+        #expect(names.prefix(3) == ["model", "effort", "fast"] && names.filter { $0 == "compact" }.count == 1)
+        #expect(names.suffix(4) == ["review", "review-branch", "review-commit", "init"])
+    }
+
+    /// `/model` opens the box's panel; `/model sonnet` picks it, no message sent; a model that is not there leaves the words in the box.
+    @Test func modelOpensThePanelOrPicksByName() async throws {
+        let backend = ThreadBackend()
+        backend.listed = Self.codex
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        write("/model", in: box); box.act()
+        try await eventually("panel") { box.choosingModel }
+        box.choosingModel = false
+        write("/model son", in: box); box.act()
+        try await eventually("picked") { backend.command("thread.meta.update")?["modelSelection"]?["model"] == "sonnet" }
+        write("/model gpt-9", in: box); box.act()
+        try await eventually("refused") { live.error?.contains("gpt-9") == true && box.text == "/model gpt-9" }
+        #expect(backend.command("thread.turn.start") == nil)
+    }
+
+    /// The box's own menus and lines, a rename, a new chat; the endpoint's commands go to it as typed, and it runs them.
+    @Test func commandsAreDoneInTheChat() async throws {
+        let backend = ThreadBackend()
+        backend.listed = Self.codex
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        var events: [ChatPageEvent] = []
+        live.onEvent = { events.append($0) }
+        write("/permissions", in: box); box.act()
+        try await eventually("access") { box.opening == .permission }
+        box.opening = nil
+        write("/status", in: box); box.act()
+        try await eventually("status") { if case .status(_, let lines) = box.opening { lines.contains { $0.contains("/work") } } else { false } }
+        write("/rename Release notes", in: box); box.act()
+        try await eventually("renamed") { backend.command("thread.meta.update")?["title"] == "Release notes" }
+        write("/new", in: box); box.act()
+        try await eventually("new") { backend.command("thread.create") != nil && events.count == 1 }
+        let created = try #require(backend.command("thread.create"))
+        #expect(created["workingDirectory"] == "/work" && created["modelSelection"] == ["provider": "claudeAgent", "model": "opus"])
+        #expect(events == [.openThread(try #require(created["threadId"]?.string))])
+        write("/mention", in: box); box.act()
+        try await eventually("@") { box.text == "@" }
+        #expect(backend.command("thread.turn.start") == nil, "none went to the agent as words")
+        write("/review-branch main", in: box); box.act()
+        try await eventually("sent") { backend.command("thread.turn.start")?["message"]?["text"] == "/review-branch main" }
+        #expect(backend.command("thread.turn.start")?["reviewTarget"] == nil, "the bridge makes it a review")
+    }
+
+    /// The folder's changes over the chat.
+    @Test func diffShowsTheFoldersChanges() async throws {
+        let backend = ThreadBackend()
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        write("/diff", in: box); box.act()
+        try await eventually("diff") { live.review != nil }
+        #expect(backend.calls.contains { $0.method == "projects.workingDiff" && $0.params["threadId"] == "t1" })
+    }
+
+    /// Another agent's model, once the chat has started, goes on in a new chat that knows this one; before that it is the chat's.
+    @Test func anotherAgentGoesOnInANewChat() async throws {
+        let backend = ThreadBackend()
+        backend.thread["messages"] = [["id": "m1", "role": "user", "text": "Hi", "createdAt": "x", "streaming": false]]
+        backend.thread["latestTurn"] = ["turnId": "turn-1", "state": "completed"]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        var events: [ChatPageEvent] = []
+        live.onEvent = { events.append($0) }
+        box.choose(.codex, AgentSelection(model: "gpt-6-sol", effort: nil))
+        try await eventually("forked") { backend.command("thread.fork.create") != nil && events.count == 1 }
+        let fork = try #require(backend.command("thread.fork.create"))
+        #expect(fork["modelSelection"]?["provider"] == "codex" && fork["modelSelection"]?["model"] == "gpt-6-sol")
+        #expect(fork["importedMessages"]?.array?.count == 1 && backend.command("thread.meta.update") == nil)
+    }
+
+    /// Said, but no turn ever started (its agent could not start): the engine has not bound it, so it switches in place.
+    @Test func aChatNoAgentStartedSwitchesInPlace() async throws {
+        let backend = ThreadBackend()
+        backend.thread["messages"] = [["id": "m1", "role": "user", "text": "Hi", "createdAt": "x", "streaming": false]]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        box.choose(.codex, AgentSelection(model: "gpt-6-sol", effort: nil))
+        try await eventually("switched") { backend.command("thread.meta.update")?["modelSelection"]?["provider"] == "codex" }
+        #expect(backend.command("thread.fork.create") == nil)
+    }
+
+    /// Words after a command of the chat's own that takes none go to the agent, as typed; `/new` starts with its words.
+    @Test func wordsAfterACommandAreNotLost() async throws {
+        let backend = ThreadBackend()
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        write("/compact keep the API decisions", in: box); box.act()
+        try await eventually("to Claude") { backend.command("thread.turn.start")?["message"]?["text"] == "/compact keep the API decisions" }
+        #expect(!backend.calls.contains { $0.method == "provider.compactThread" })
+        write("/new fix the login", in: box); box.act()
+        try await eventually("new") { backend.commands.contains { $0["type"] == "thread.create" } }
+        let created = try #require(backend.command("thread.create")?["threadId"])
+        try await eventually("its first message") {
+            backend.commands.contains { $0["type"] == "thread.turn.start" && $0["threadId"] == created && $0["message"]?["text"] == "fix the login" }
+        }
+    }
+
+    /// A command of the person's own keeps its name over the chat's.
+    @Test func thePersonsOwnCommandWins() async throws {
+        let backend = ThreadBackend()
+        backend.listed = [["name": "status", "description": "Our deploy status", "personal": true]]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        write("/status", in: box); box.act()
+        try await eventually("sent") { backend.command("thread.turn.start")?["message"]?["text"] == "/status" }
+        #expect(box.opening == nil)
+    }
+
+    /// A message goes into the turn at work, as Return does in both CLIs (the engine keeps a command waiting); one left Not
+    /// sent goes by its Send.
+    @Test func aMessageSteersIntoTheTurnAtWork() async throws {
+        let backend = ThreadBackend()
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        write("now", in: box); box.act()
+        try await eventually("sent") { backend.command("thread.turn.start")?["message"]?["text"] == "now" }
+        #expect(backend.command("thread.turn.start")?["dispatchMode"] == "steer")
+        live.chat.transcript.tell(["kind": "steer", "message": "m2"])
+        try await eventually("its Send") { backend.command("thread.turn.steer")?["messageId"] == "m2" }
+    }
+
+    /// A queued message's × takes it back into the box, as Up does in the CLIs. A Stop does as the chat's CLI does on Escape:
+    /// Codex puts what was queued back in the box (not what went to the agent meanwhile), Claude runs it next. Escape in an
+    /// empty box is Stop; with something written it is the text's.
+    @Test(arguments: ["codex", "claudeAgent"]) func queuedMessagesComeBackIntoTheBox(_ provider: String) async throws {
+        let backend = ThreadBackend()
+        let said: (String, String) -> JSONValue = { ["id": .string($0), "role": "user", "text": .string($1), "startsNewTurn": true] }
+        backend.thread["modelSelection"] = ["provider": .string(provider), "model": "m"]
+        backend.thread["session"] = ["status": "running", "activeTurnId": "A"]
+        backend.thread["messages"] = [said("m1", "first"), said("m2", "second"), said("m3", "third"), said("m4", "fourth")]
+        backend.thread["queuedMessageIds"] = ["m2", "m3", "m4"]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        // Pressed twice before the thread has let it go: it comes back once.
+        live.chat.transcript.tell(["kind": "unqueue", "message": "m3"])
+        live.chat.transcript.tell(["kind": "unqueue", "message": "m3"])
+        try await eventually("asked") { backend.command("thread.turn.unqueue")?["messageId"] == "m3" }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(backend.commands.filter { $0["type"] == "thread.turn.unqueue" }.count == 1)
+        // Back once the thread has let it go.
+        #expect(box.text.isEmpty)
+        backend.thread["messages"] = [said("m1", "first"), said("m2", "second"), said("m4", "fourth")]
+        backend.thread["queuedMessageIds"] = ["m2", "m4"]
+        live.changed()
+        try await eventually("given back") { box.text == "third" }
+
+        write("draft", in: box); box.press("Escape")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(backend.command("thread.turn.interrupt") == nil)
+        write("", in: box); box.press("Escape")
+        try await eventually("stopped") { backend.command("thread.turn.interrupt") != nil }
+        let types = backend.commands.compactMap { $0["type"]?.string }
+        guard provider == "codex" else {
+            // Claude's queue goes on.
+            #expect(!types.contains("thread.turn.unqueue") || backend.commands.last { $0["type"] == "thread.turn.unqueue" }?["messageId"] == "m3")
+            return
+        }
+        // What waits is taken back first, each by name, so the turn's end starts none of it.
+        #expect(types.suffix(3) == ["thread.turn.unqueue", "thread.turn.unqueue", "thread.turn.interrupt"])
+        #expect(backend.commands.filter { $0["type"] == "thread.turn.unqueue" }.suffix(2).map { $0["messageId"] } == ["m2", "m4"])
+        // m2 went to the agent before the Stop was heard; only m4 comes back.
+        backend.thread["messages"] = [said("m1", "first"), said("m2", "second")]
+        backend.thread["queuedMessageIds"] = []
+        live.changed()
+        try await eventually("the rest given back") { box.text == "fourth" }
+    }
+
+    /// Codex's Stop gives the queue back in the order it was sent, though the thread lets the messages go one read at a time.
+    @Test func stopGivesTheQueueBackInItsOrder() async throws {
+        let backend = ThreadBackend()
+        let said: (String, String) -> JSONValue = { ["id": .string($0), "role": "user", "text": .string($1), "startsNewTurn": true] }
+        backend.thread["modelSelection"] = ["provider": "codex", "model": "m"]
+        backend.thread["session"] = ["status": "running", "activeTurnId": "A"]
+        backend.thread["messages"] = [said("m1", "first"), said("m2", "second"), said("m3", "third")]
+        backend.thread["queuedMessageIds"] = ["m2", "m3"]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        box.press("Escape")
+        try await eventually("stopped") { backend.command("thread.turn.interrupt") != nil }
+        backend.thread["messages"] = [said("m1", "first"), said("m3", "third")]
+        backend.thread["queuedMessageIds"] = ["m3"]
+        live.changed()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(box.text.isEmpty)
+        backend.thread["messages"] = [said("m1", "first")]
+        backend.thread["queuedMessageIds"] = []
+        live.changed()
+        try await eventually("given back") { box.text == "second\nthird" }
+    }
+
+    /// A message left with nothing to wait for (Not sent) is sent by its Send, or taken back by its ×, its image with it.
+    @Test func aStrandedMessageIsSentOrTakenBackWithItsImage() async throws {
+        let backend = ThreadBackend()
+        backend.thread["messages"] = [["id": "m1", "role": "user", "text": "look at this", "startsNewTurn": true,
+                                       "attachments": [["type": "image", "id": "img-1", "name": "shot.png", "mimeType": "image/png", "sizeBytes": 4]]]]
+        backend.thread["strandedMessageIds"] = ["m1"]
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        live.chat.transcript.tell(["kind": "steer", "message": "m1"])
+        try await eventually("sent") { backend.command("thread.turn.steer")?["messageId"] == "m1" }
+        live.chat.transcript.tell(["kind": "unqueue", "message": "m1"])
+        try await eventually("asked") { backend.command("thread.turn.unqueue")?["messageId"] == "m1" }
+        #expect(backend.calls.contains { $0.method == "attachments.read" && $0.params["attachmentId"] == "img-1" })
+        backend.thread["messages"] = []
+        backend.thread["strandedMessageIds"] = []
+        live.changed()
+        try await eventually("given back") { box.text == "look at this" && box.attachments.count == 1 }
+        #expect(box.attachments.first?.kind == "image")
+    }
+
+    /// Shift-Tab turns Plan mode on and off, as in Codex's CLI.
+    @Test func shiftTabGoesToTheNextMode() async throws {
+        let backend = ThreadBackend()
+        let live = try await open(backend), box = live.chat.box
+        defer { live.retire() }
+        box.press("BackTab")
+        try await eventually("plan") { backend.command("thread.interaction-mode.set")?["interactionMode"] == "plan" }
+        box.press("BackTab")
+        try await eventually("out of plan") { backend.command("thread.interaction-mode.set")?["interactionMode"] == "default" }
+        #expect(backend.command("thread.runtime-mode.set") == nil)
+    }
+
+    @Test func aCommandIsReadFromItsText() {
+        #expect(ChatCommand.parse("  /model  sonnet 4 ")! == ("model", "sonnet 4"))
+        #expect(ChatCommand.parse("/prompts:triage")! == ("prompts:triage", ""))
+        #expect(ChatCommand.parse("/Users/me/file") == nil && ChatCommand.parse("hello /model") == nil && ChatCommand.parse("/") == nil)
     }
 }

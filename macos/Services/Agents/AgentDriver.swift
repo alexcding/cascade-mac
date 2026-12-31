@@ -92,6 +92,9 @@ protocol AgentDriver: Sendable {
     var clearCommand: String { get }
     /// A slash command that opens a conversation's first message is run, not read as words.
     var runsCommandAsFirstPrompt: Bool { get }
+    /// Escape mid-turn puts what was queued back in the CLI's box (Codex); otherwise the first of it runs next (Claude).
+    /// A chat's Stop does the same (measured with both CLIs, `docs/CHAT-COMMANDS.md`).
+    var stopGivesBackQueued: Bool { get }
     /// Reads the list a command opened in the terminal, for the chat to show (`AgentMenu`); nil for a
     /// CLI whose lists the app does not know.
     var menuReader: (@Sendable ([String]) -> AgentMenu?)? { get }
@@ -172,6 +175,7 @@ struct ClaudeDriver: AgentDriver {
     let compactCommand = "/compact"
     let clearCommand = "/clear"
     let runsCommandAsFirstPrompt = true
+    let stopGivesBackQueued = false
 
     func promptLine(_ rows: [String]) -> AgentPromptLine? { ClaudePrompt.line(rows) }
     func hasPromptDraft(_ rows: [String]) -> Bool { ClaudePrompt.hasDraft(rows) }
@@ -323,6 +327,7 @@ struct CodexDriver: AgentDriver {
     let clearCommand = "/clear"
     /// Codex sends it to the model as it is written.
     let runsCommandAsFirstPrompt = false
+    let stopGivesBackQueued = true
     let menuReader: (@Sendable ([String]) -> AgentMenu?)? = CodexMenu.read
     func promptLine(_ rows: [String]) -> AgentPromptLine? { CodexMenu.promptLine(rows) }
     func hasPromptDraft(_ rows: [String]) -> Bool { CodexMenu.hasDraft(rows) }

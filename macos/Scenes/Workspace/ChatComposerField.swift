@@ -117,7 +117,7 @@ enum ChatComposerField {
             case #selector(NSResponder.insertNewline(_:)):
                 if !(NSApp.currentEvent?.modifierFlags.intersection([.shift, .option]).isEmpty ?? true) {
                     insertNewline(in: textView)
-                } else if let row {
+                } else if let row, chat.completion.returnPicks {
                     chat.complete(with: row)
                 } else if !chat.dictation.takesSend() {
                     Task { await chat.submit() }
@@ -349,14 +349,34 @@ final class ComposerTextView: NSTextView {
         registerForDraggedTypes(registeredDraggedTypes + [.fileURL, .tiff, .png])
     }
 
+    /// The rest of the command being typed, drawn in grey after the caret: Tab writes it.
+    var hint: String? {
+        didSet { if hint != oldValue { needsDisplay = true } }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawHint()
         guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
         // On its one line, cut short where the field ends.
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         (placeholder as NSString).draw(in: bounds.insetBy(dx: textContainerInset.width, dy: textContainerInset.height),
                                        withAttributes: [.font: textFont, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style])
+    }
+
+    private func drawHint() {
+        let caret = selectedRange()
+        guard let hint, !hint.isEmpty, caret.length == 0, caret.location > 0, !hasMarkedText(),
+              let layout = layoutManager, let container = textContainer, layout.numberOfGlyphs > 0 else { return }
+        // Right after the last letter typed, on its line.
+        let glyph = layout.glyphIndexForCharacter(at: caret.location - 1)
+        guard glyph < layout.numberOfGlyphs else { return }
+        let letter = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let origin = textContainerOrigin
+        (hint as NSString).draw(at: NSPoint(x: letter.maxX + origin.x, y: line.minY + origin.y),
+                                withAttributes: [.font: textFont, .foregroundColor: NSColor.placeholderTextColor])
     }
 
     override func keyDown(with event: NSEvent) {

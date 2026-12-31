@@ -93,7 +93,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 /// The chat has no queue: a message is typed as it is sent, mid-turn too, and the CLI queues it its own way.
 /// What becomes of it is read back from the transcript and the terminal. One thing stops it: a question up
 /// in the terminal the chat covers, which its Enter would answer. The message then goes back into the box.
-@MainActor @Observable final class TranscriptChatModel: ChatAsking {
+@MainActor @Observable final class TranscriptChatModel: ChatAgent {
     /// The conversation as it is read.
     struct Thread {
         /// The thread id, project and folder it is shown under.
@@ -198,6 +198,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private let hand: ((_ text: String) async throws -> Bool)?
     /// Stops the agent's turn, as Escape does in its terminal.
     @ObservationIgnored private let interruptAgent: () async throws -> Void
+    /// Presses a key in the agent's terminal: Shift-Tab, which the CLI takes as its next mode. Nil where there is none to press.
+    @ObservationIgnored private let pressKey: ((String) async throws -> Void)?
+    /// The box has the session's model panel (`TranscriptChatOverlay`), which switches the CLI's model in its terminal.
+    @ObservationIgnored var hasModelPanel = false
+
     /// The CLI's commands in this worktree, for the composer's `/`; nil offers none.
     @ObservationIgnored private let commands: (() async -> [AgentCommand])?
     @ObservationIgnored private let permissions: Permissions
@@ -265,6 +270,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          deliver: @escaping Deliver,
          hand: ((_ text: String) async throws -> Bool)? = nil,
          interrupt: @escaping () async throws -> Void = {},
+         key: ((String) async throws -> Void)? = nil,
          commands: (() async -> [AgentCommand])? = nil,
          menus: AgentMenuModel? = nil,
          screen: @escaping () async -> [String]? = { nil },
@@ -287,6 +293,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.deliver = deliver
         self.hand = hand
         interruptAgent = interrupt
+        pressKey = key
         self.commands = commands
         self.menus = menus
         self.screen = screen
@@ -338,12 +345,18 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         let context = thread.context, files = thread.files, draft = "workspace.chatDraft.\(context.threadId)"
         let composer = TerminalComposer(
             box: ChatPageComposer(), place: .init(agent: nil, folder: files == nil ? "" : context.cwd),
-            source: .init(commands: { [weak self] _, _ in await self?.commandRows() ?? [] },
+            source: .init(commands: { [weak self] _, _ in
+                              guard let self else { return [] }
+                              return await ChatCommands.menu(for: self)
+                          },
                           files: { folder, query in ComposerCompletion.Source.files(try? await files?("projects.searchEntries", ComposerCompletion.Source.search(query, in: folder))) }),
             placeholder: placeholder ?? String(localized: "Ask \(agentName) anything, / for commands, @ for files"), takesFiles: takesFiles,
             session: .init(
                 send: { [weak self] text, files in
                     guard let self else { throw Self.unavailable }
+                    // The chat's own, where it can do them here (a bare `/model` opens the box's panel, which picks in the terminal);
+                    // the rest is typed into the CLI, which runs its own.
+                    if files.isEmpty, try await ChatCommands.run(text, on: self, in: native) { return }
                     try await accept(text, files: files)
                 },
                 stop: { [weak self] in try await self?.interrupt() },
@@ -358,7 +371,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 failed: { [weak self] message in self?.sendError = message },
                 // A draft stays the session's, in whichever agent it is and across relaunches.
                 draft: UserDefaults.standard.string(forKey: draft) ?? "",
-                keep: { text in text.isEmpty ? UserDefaults.standard.removeObject(forKey: draft) : UserDefaults.standard.set(text, forKey: draft) }))
+                keep: { text in text.isEmpty ? UserDefaults.standard.removeObject(forKey: draft) : UserDefaults.standard.set(text, forKey: draft) },
+                nextMode: pressKey == nil ? nil : { [weak self] in
+                    guard let self else { throw Self.unavailable }
+                    try await nextMode()
+                }))
         let chat = TerminalChat(transcript: ChatTranscript(), composer: composer, context: context,
                                 openLink: { [weak self] url in self?.open(url) },
                                 openFile: { [weak self] path, line in self?.openFile(path, line) })
@@ -373,13 +390,18 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         return chat
     }
 
-    private func commandRows() async -> [ComposerCompletion.Menu.Row] {
-        (await commands?() ?? []).map { ComposerCompletion.Source.command($0.name, detail: Self.detail(of: $0)) }
+    // MARK: As a `ChatAgent`: the terminal bridge
+
+    /// The CLI picks its own model, plan mode and the rest in its terminal; of the chat's own, only the box's model panel, which
+    /// switches it there.
+    var abilities: ChatAbilities { hasModelPanel ? .modelPanel : [] }
+
+    /// The CLI's commands in this worktree, which its terminal runs.
+    func availableCommands() async -> [ChatCommand] {
+        (await commands?() ?? []).map { ChatCommand(name: $0.name, description: $0.description, hint: $0.hint, personal: $0.source != "builtin") }
     }
-    private static func detail(of command: AgentCommand) -> String? {
-        let detail = [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: "  ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return detail.isEmpty ? nil : detail
-    }
+
+    func prompt(_ text: String, files: [ChatAttachment]) async throws { try await accept(text, files: files) }
 
     /// The person's answer to the approval on screen: `accept`, `acceptForSession` or `decline`.
     func decide(_ prompt: AgentPermissionPrompt, _ decision: String) async throws {
@@ -848,8 +870,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 }
             }
             try await reachPrompt(message)
-            // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
-            let submit = !atPrompt && busy && message.text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"
+            // Mid-turn a message goes into the turn at work with Return (Codex takes it at once, Claude at its next step). A
+            // command goes to the CLI's queue (Codex's Tab), since a CLI may refuse mid-turn what it would run at its prompt.
+            let queued = ChatCommand.parse(message.text) != nil
+            let submit = !atPrompt && busy && queued ? profile?.queueKey ?? "\r" : "\r"
             // The agent can put up a prompt between one key and the next, so each looks for one.
             try await deliver(message.text, message.files, submit) { [weak self] in
                 guard let self else { return }
@@ -958,6 +982,22 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         try await interruptAgent()
     }
 
+    /// Shift-Tab into the terminal, where the CLI takes it as its next mode (Claude: asking, accepting edits, planning). Never
+    /// into a question, a list or a message being typed, where it would move a choice or the text.
+    private func nextMode() async throws {
+        guard let pressKey, !retired else { return }
+        if asking || transcriptAsking || permission != nil || menus?.menu != nil {
+            throw BackendError.operation(String(localized: "\(agentName) is asking something in the terminal. Answer that first."))
+        }
+        guard !sending else { return }
+        // Only with the CLI's own prompt on its screen: a prompt no hook told of takes Shift-Tab as a choice (Claude's
+        // "allow all edits during this session").
+        guard let rows = await screen(), promptLine(rows) != nil else {
+            throw BackendError.operation(String(localized: "\(agentName) is asking something in the terminal. Answer that first."))
+        }
+        try await pressKey("\u{1b}[Z")
+    }
+
     /// An image as a file the terminal can be given, as a paste there is.
     private func stageImage(_ data: Data, _ type: UTType, name: String?) async -> ChatAttachment? {
         guard let path = await stage(TerminalPastePayload.stageable(data: data, type: type)) else { return nil }
@@ -985,6 +1025,14 @@ extension TranscriptChatModel {
         {
             guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
             try await terminal.writeAgentInput("\u{1b}")
+        }
+    }
+
+    /// A key pressed in the agent's terminal, as typed there.
+    static func keying(_ terminal: @escaping @MainActor () -> TerminalSession?) -> (String) async throws -> Void {
+        { key in
+            guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+            try await terminal.writeAgentInput(key)
         }
     }
 

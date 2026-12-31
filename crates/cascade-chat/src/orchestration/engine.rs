@@ -454,6 +454,9 @@ pub(super) enum Internal {
         retried: bool,
         /// The recap the turn carried, for a conversation that lacked the chat's history.
         recap: Option<TranscriptBootstrap>,
+        /// A command the agent runs bare (a review, `/compact`, Codex's `/init`): it carried none of
+        /// the chat's pending knowledge, which goes with the next turn.
+        bare: bool,
         result: Result<ProviderTurnStartResult, String>,
     },
     /// `generation` is the session the interrupt went to and `latest_turn` the thread's latest
@@ -585,6 +588,9 @@ pub(super) struct Entry {
     pub edit_in_flight: bool,
     /// Turn starts that arrived while an edit was in flight, started when it ends.
     pub deferred_turn_starts: Vec<(OrchestrationEvent, ThreadTurnStartRequestedPayload)>,
+    /// Cascade: the interaction mode the turn at work was started in. A message sent in another (Plan turned on meanwhile)
+    /// waits for that turn rather than steering into it, as a steer carries no mode.
+    pub turn_interaction: Option<ProviderInteractionMode>,
     /// A first-turn title being generated: the title it may replace. Any title set meanwhile
     /// clears it, and the generated one is then dropped.
     pub title_generation: Option<String>,
@@ -1024,6 +1030,7 @@ impl Actor {
                 last_used: Instant::now(),
                 edit_in_flight: false,
                 deferred_turn_starts: Vec::new(),
+                turn_interaction: None,
                 title_generation: None,
             },
         );
@@ -1366,6 +1373,19 @@ impl Actor {
             let now = now_iso();
             for command in plan_orphaned_task_commands(&thread, started_at.as_str(), now.as_str()) {
                 self.run_logged(&mut ctx, command);
+            }
+            // Cascade: what waited in the queue, which did not outlive the last run, waits for nothing now.
+            if !thread.queued_message_ids.is_empty() {
+                self.run_logged(
+                    &mut ctx,
+                    InternalThreadCommand::MessagesMarkQueue(ThreadMessagesMarkQueueCommand {
+                        command_id: server_command_id("messages-strand-restart"),
+                        thread_id: thread.id.clone(),
+                        message_ids: thread.queued_message_ids.clone(),
+                        mark: QueueMark::Stranded,
+                        created_at: now.clone(),
+                    }),
+                );
             }
             if !live {
                 // No CLI outlived the last run: a session it left ready (or idle, or failed) is

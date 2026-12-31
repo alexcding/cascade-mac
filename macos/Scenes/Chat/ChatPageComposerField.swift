@@ -68,10 +68,11 @@ enum ChatPageComposerField {
             case #selector(NSResponder.insertTab(_:)):
                 if menu { composer.press("Tab") } else { textView.window?.selectNextKeyView(nil) }
             case #selector(NSResponder.insertBacktab(_:)):
-                textView.window?.selectPreviousKeyView(nil)
+                // The agent's next mode, as in the CLIs, where the chat has one; else the previous control.
+                composer.press("BackTab")
             case #selector(NSResponder.cancelOperation(_:)):
-                // Never the system's word completion, which Escape opens in a text view.
-                if menu { composer.closeMenu() } else if composer.dictation.active { composer.dictation.cancel() } else { textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil) }
+                // Never the system's word completion, which Escape opens in a text view. An empty box stops the agent, as in the CLIs.
+                if menu { composer.closeMenu() } else if composer.dictation.active { composer.dictation.cancel() } else { composer.press("Escape") }
             case #selector(NSResponder.complete(_:)):
                 break
             case #selector(NSResponder.insertNewline(_:)):
@@ -96,6 +97,8 @@ enum ChatPageComposerField {
             case "ArrowUp": textView.moveUp(nil)
             case "ArrowDown": textView.moveDown(nil)
             case "Tab": textView.window?.selectNextKeyView(nil)
+            case "BackTab": textView.window?.selectPreviousKeyView(nil)
+            case "Escape": textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
             case "Enter": insert("\n")
             case "Slash": insert("/")
             default: break
@@ -124,7 +127,7 @@ enum ChatPageComposerField {
 
         // MARK: ComposerTextHandling
 
-        /// Return with ⌘ or ⌃, which sends as it does alone, and the second of two slashes.
+        /// Return with ⌘ or ⌃, which sends as Return does, and the second of two slashes.
         func handles(_ event: NSEvent) -> Bool {
             guard let textView, !textView.hasMarkedText() else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

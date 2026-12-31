@@ -272,8 +272,9 @@ extension AppViewModel {
                       !RemoteAgentPrompt.returned(transcript, since: started), Date() < until else { break }
                 try await Task.sleep(for: .milliseconds(200))
             }
-            // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
-            let command = text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+            // Mid-turn a message goes into the turn at work, as one sent here does; a command goes to the CLI's queue (Codex's Tab),
+            // since a CLI may refuse mid-turn what it would run at its prompt.
+            let command = ChatCommand.parse(text) != nil
             let submit = command && turns.busy && !atPrompt() ? transcript?.agent?.queueKey ?? "\r" : "\r"
             try await TranscriptChatModel.sendShared(text, files: files, in: chat, submit: submit,
                                                      deliver: TranscriptChatModel.typing(into: { terminal }, agentPgid: group)) { typed in
@@ -576,6 +577,7 @@ extension AppViewModel {
                 } catch BackendError.operation("Not found") { return false }
             },
             interrupt: TranscriptChatModel.interrupting { terminal },
+            key: TranscriptChatModel.keying { terminal },
             commands: {
                 struct Commands: Decodable { let commands: [AgentCommand] }
                 return (try? await service.completions(peer: peer, session: id, files: nil).decode(Commands.self).commands) ?? []

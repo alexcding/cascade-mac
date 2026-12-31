@@ -40,7 +40,9 @@ enum Inside {
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     /// `sending`: typed or on its way, and not in the thread yet. `joins`: it went into the turn at work.
-    User { text: String, files: Vec<String>, sending: bool, joins: bool },
+    /// `queued`: it waits in the chat's queue (the thread's `queuedMessageIds`); `lost`: left there with nothing to wait for
+    /// (`strandedMessageIds`).
+    User { text: String, files: Vec<String>, sending: bool, joins: bool, queued: bool, lost: bool },
     Words { text: String, live: bool },
     Thought(String),
     Tool(Tool),
@@ -346,6 +348,8 @@ impl Output {
         let mut last = 0.;
         // Sent while the turn at work already was: it waits for that turn to end.
         let asked = time(&turn["requestedAt"]).filter(|_| current.is_some() && turn["completedAt"].is_null());
+        let queue: HashSet<&str> = list("queuedMessageIds").iter().filter_map(Value::as_str).collect();
+        let stranded: HashSet<&str> = list("strandedMessageIds").iter().filter_map(Value::as_str).collect();
         for m in list("messages") {
             let at = time(&m["createdAt"]).unwrap_or(last);
             last = at;
@@ -353,9 +357,12 @@ impl Output {
             let what = match text(m, "role") {
                 "user" => {
                     let files = m["attachments"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str().or(f["type"].as_str())).map(String::from).collect();
-                    let waits = m["startsNewTurn"] == true && asked.is_some_and(|asked| at > asked);
-                    if m["startsNewTurn"] == true { own.insert(text(m, "id").to_string(), waits); }
-                    What::User { text: said, files, sending: false, joins: waits || m["startsNewTurn"] == false }
+                    let lost = stranded.contains(text(m, "id"));
+                    let queued = queue.contains(text(m, "id")) || lost;
+                    let waits = queued || m["startsNewTurn"] == true && asked.is_some_and(|asked| at > asked);
+                    // One still in the queue has no turn yet: it is drawn at the end, past every answer.
+                    if m["startsNewTurn"] == true && !queued { own.insert(text(m, "id").to_string(), waits); }
+                    What::User { text: said, files, sending: false, joins: waits || m["startsNewTurn"] == false, queued, lost }
                 }
                 "assistant" if !said.trim().is_empty() => What::Words { text: said, live: m["streaming"] == true },
                 _ => continue,
@@ -419,7 +426,9 @@ impl Output {
         // A call left open by a turn that is over runs no more.
         for (_, _, e) in &mut events { if let What::Tool(t) = &mut e.what { t.stopped = !t.done && (current.is_none() || e.turn.as_deref() != current) } }
         events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        self.events = in_turns(events.into_iter().map(|e| e.2).collect(), &own, current);
+        let (held, said): (Vec<_>, Vec<_>) = events.into_iter().map(|e| e.2).partition(|e| matches!(e.what, What::User { queued: true, .. }));
+        self.events = in_turns(said, &own, current);
+        self.events.extend(held);
         // A turn on its way counts from when it was asked for, or from the end of the last one, which is still the thread's latest.
         let over = time(&turn["completedAt"]);
         let asked = || self.events.iter().filter(|e| matches!(e.what, What::User { .. })).map(|e| e.at).chain(over).reduce(f64::max);
@@ -439,14 +448,16 @@ impl Output {
     pub fn items(&self, day: impl Fn(f64) -> String) -> Vec<Item> {
         let folder = self.folder.as_str();
         let sent = self.pending.iter().filter(|p| !p.there).map(|p| Event {
-            id: format!("{SENDING}{}", p.sent.id), at: f64::MAX, turn: None, what: What::User { text: p.sent.text.clone(), files: p.sent.files.clone(), sending: true, joins: self.working.is_some() },
+            id: format!("{SENDING}{}", p.sent.id), at: f64::MAX, turn: None, what: What::User { queued: false, lost: false, text: p.sent.text.clone(), files: p.sent.files.clone(), sending: true, joins: self.working.is_some() },
         });
         let events: Vec<Event> = self.events.iter().cloned().chain(sent).collect();
-        let starts = |e: &Event| matches!(e.what, What::User { joins: false, .. });
+        // A message held in the queue, drawn at the end, closes the turn before it too, but begins none.
+        let opens = |e: &Event| matches!(e.what, What::User { joins: false, .. });
+        let starts = |e: &Event| opens(e) || matches!(e.what, What::User { queued: true, .. });
         let mut out: Vec<Item> = vec![];
         let put = |out: &mut Vec<Item>, id: String, gap: f32, kind: Kind| out.push(Item { id, gap, kind });
         // The turn at work is the last one; its last run keeps its steps in view.
-        let begins = events.iter().rposition(|e| starts(e) && e.at < f64::MAX).unwrap_or(0);
+        let begins = events.iter().rposition(|e| opens(e) && e.at < f64::MAX).unwrap_or(0);
         let held = self.working.and_then(|_| (begins..events.len()).rev().find(|&i| events[i].step())).map(|mut i| { while i > begins && events[i - 1].runs() { i -= 1 } i });
         let (mut from, mut said, mut end, mut reply) = (None::<f64>, Vec::<String>::new(), None::<f64>, None::<String>);
         let (mut turn, mut first) = (None::<String>, 0usize);
@@ -476,8 +487,8 @@ impl Output {
                 continue;
             }
             match &e.what {
-                What::User { text, files, sending, .. } => put(&mut out, e.id.clone(), 16., Kind::User {
-                    text: text.clone(), files: files.clone(), extras: 0, copy: Some(text.clone()), time: (!sending).then(|| day(e.at)),
+                What::User { text, files, sending, queued, lost, .. } => put(&mut out, e.id.clone(), 16., Kind::User {
+                    text: text.clone(), files: files.clone(), extras: 0, copy: Some(text.clone()), time: (!sending).then(|| day(e.at)), queued: *queued, lost: *lost,
                 }),
                 What::Words { text, live } => {
                     put(&mut out, e.id.clone(), GAP, Kind::Text { text: text.clone(), live: *live, muted: false, inset: 0 });
@@ -700,6 +711,48 @@ mod tests {
         assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 20)], &[("a", 8, "B")], Some(("C", 21))), ["u", "v", "a", "a:foot", "w", "working"]);
         // One of two that waited is at work, and has said nothing.
         assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 6)], &[("a", 3, "A"), ("b", 9, "A")], Some(("B", 5))), ["u", "a", "b", "b:foot", "v", "w", "working"]);
+    }
+
+    /// A message the thread has as queued is shown so, with Steer while a turn is at work, and as lost, to send, with none.
+    #[test]
+    fn a_waiting_message_is_queued() {
+        let at = |s: u32| format!("2026-10-05T10:00:{s:02}.000Z");
+        let queued = |status: &str, listed: &[&str], stranded: &[&str]| {
+            let mut o = Output::default();
+            o.read(&json!({"thread": {"id": "t", "activities": [], "session": {"status": status, "activeTurnId": "A"}, "queuedMessageIds": listed, "strandedMessageIds": stranded,
+                "messages": [{"id": "u", "role": "user", "text": "u", "startsNewTurn": true, "createdAt": at(1)}, {"id": "v", "role": "user", "text": "v", "startsNewTurn": true, "createdAt": at(5)}],
+                "latestTurn": {"turnId": "A", "requestedAt": at(1), "startedAt": at(1), "completedAt": null}}}).to_string());
+            o.items(|_| String::new()).into_iter().filter_map(|i| match i.kind { Kind::User { queued, lost, .. } => Some((i.id, queued, lost)), _ => None }).collect::<Vec<_>>()
+        };
+        let row = |id: &str, queued: bool, lost: bool| (id.to_string(), queued, lost);
+        assert_eq!(queued("running", &["v"], &[]), [row("u", false, false), row("v", true, false)]);
+        // Steered, or its turn asked for: the thread no longer has it queued.
+        assert_eq!(queued("running", &[], &[]), [row("u", false, false), row("v", false, false)]);
+        // Left when the agent stopped or the app quit: it waits for nothing, and goes when sent, another turn at work or not.
+        assert_eq!(queued("stopped", &[], &["v"]), [row("u", false, false), row("v", true, true)]);
+        assert_eq!(queued("running", &[], &["v"]), [row("u", false, false), row("v", true, true)]);
+    }
+
+    /// A message left Not sent takes no answer's place: what was sent after it is answered under it, and it stays at the end.
+    #[test]
+    fn a_message_not_sent_stays_at_the_end() {
+        let at = |s: u32| format!("2026-10-05T10:00:{s:02}.000Z");
+        let mut o = Output::default();
+        o.read(&json!({"thread": {"id": "t", "activities": [], "session": {"status": "ready"}, "strandedMessageIds": ["v"],
+            "messages": [
+                {"id": "u", "role": "user", "text": "u", "startsNewTurn": true, "createdAt": at(1)},
+                {"id": "a", "role": "assistant", "text": "a", "turnId": "A", "createdAt": at(2)},
+                {"id": "v", "role": "user", "text": "v", "startsNewTurn": true, "createdAt": at(3)},
+                {"id": "w", "role": "user", "text": "w", "startsNewTurn": true, "createdAt": at(10)},
+                {"id": "b", "role": "assistant", "text": "b", "turnId": "B", "createdAt": at(11)}],
+            "latestTurn": {"turnId": "B", "requestedAt": at(10), "startedAt": at(10), "completedAt": at(12)}}}).to_string());
+        let ids: Vec<&str> = o.items(|_| String::new()).into_iter().filter_map(|i| match i.kind {
+            Kind::User { text, .. } | Kind::Text { text, .. } => Some(if text == "v" { "v" } else if text == "w" { "w" } else if text == "u" { "u" } else if text == "a" { "a" } else { "b" }),
+            Kind::Foot { .. } => Some("foot"),
+            _ => None,
+        }).collect();
+        // Each answer's foot is under it, not under the message left.
+        assert_eq!(ids, ["u", "a", "foot", "w", "b", "foot", "v"]);
     }
 
     #[test]

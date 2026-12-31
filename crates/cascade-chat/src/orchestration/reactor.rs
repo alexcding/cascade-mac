@@ -29,7 +29,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::{adapter::ProviderSessionHandle, codex::COMPACT, claude::adapter::is_claude_native_slash_command},
+    provider::{acp::commands as bridge, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -90,12 +90,16 @@ fn recap_tail_preview(recap: &str) -> String {
     format!("…{}", tail.trim_start())
 }
 
-/// Synara `providerContextLifecycleSummary`, for a recap sent because the history was lost.
-fn context_lifecycle_summary(recap: &TranscriptBootstrap) -> String {
+/// Synara `providerContextLifecycleSummary`, for a recap sent because the history was lost. Cascade: a fork with no conversation
+/// of its source to fork (one that goes on with another agent, which is how a chat changes agent) lost nothing, and says so.
+fn context_lifecycle_summary(recap: &TranscriptBootstrap, reason: HistoryLoss) -> String {
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {} {what}", if n == 1 { "message" } else { "messages" }));
     let left_out: Vec<String> =
         [count(recap.omitted_messages, "omitted"), count(recap.shortened_messages, "shortened")].into_iter().flatten().collect();
-    let summary = "The session's history was lost, so the model continues from a summary.";
+    let summary = match reason {
+        HistoryLoss::FreshSession => "The model was told this chat's earlier messages, as a summary.",
+        _ => "The session's history was lost, so the model continues from a summary.",
+    };
     match left_out.is_empty() {
         true => summary.to_owned(),
         false => format!("Summary: {}. {summary}", left_out.join("; ")),
@@ -176,10 +180,14 @@ impl Actor {
             E::ThreadRuntimeModeSet(_) => {}
             E::ThreadTurnQueued(payload) => {
                 if let Some(entry) = self.entry_mut(&ctx.thread_id) {
-                    entry.queue.push_back(payload.clone());
+                    if !entry.queue.iter().any(|p| p.message_id == payload.message_id) {
+                        entry.queue.push_back(payload.clone());
+                    }
                 }
             }
             E::ThreadTurnStartRequested(payload) => self.on_turn_start_requested(ctx, event, payload),
+            E::ThreadTurnSteerRequested(steer) => self.steer_queued(ctx, event, &steer.message_id),
+            E::ThreadTurnUnqueueRequested(unqueue) => self.unqueue(ctx, unqueue.message_id.as_ref()),
             E::ThreadTurnInterruptRequested(payload) => {
                 self.interrupt_provider_turn(ctx, payload.turn_id.clone(), &payload.created_at)
             }
@@ -665,8 +673,8 @@ impl Actor {
     /// next turn, and show the session stopped. `interrupt` is a Stop's interrupt failure held
     /// back: reported only when no session is stopped or its stop fails (b1dca5b25).
     fn process_session_stop(&mut self, ctx: &mut Ctx, at: &IsoDateTime, interrupt: Option<InterruptFailure>) {
+        self.strand_queue(ctx);
         if let Some(entry) = self.entry_mut(&ctx.thread_id) {
-            entry.queue.clear();
             entry.reservation = None;
             entry.terminal_before_bind.clear();
         }
@@ -750,9 +758,12 @@ impl Actor {
             .map(|l| l.provider)
             .unwrap_or_else(|| model_selection_provider(&thread.model_selection));
         let steers = self.adapters.get(&provider).is_some_and(|a| a.capabilities().supports_turn_steering);
-        let steer = payload.dispatch_mode == TurnDispatchMode::Steer;
+        // Cascade: a message is sent to steer by default; it waits for the turn at work instead where that turn cannot take it
+        // (`steerable`: a command, or settings the turn was not started with).
+        let asked_to_steer = payload.dispatch_mode == TurnDispatchMode::Steer;
+        let steer = asked_to_steer && self.steerable(&ctx.thread_id, payload, &message);
         let native_steer = steer && steers && live_turn.is_some();
-        if steer {
+        if asked_to_steer {
             self.run_logged(
                 ctx,
                 InternalThreadCommand::MessageUserSetTurnBoundary(ThreadMessageUserSetTurnBoundaryCommand {
@@ -778,9 +789,19 @@ impl Actor {
             .and_then(|e| e.reservation.as_ref())
             .is_some_and(|r| r.message_id != payload.message_id);
         if !native_steer && (live_turn.is_some() || in_flight) {
-            // Steer by interrupt, then queue: the turn runs when the live one ends.
+            // Steer by interrupt, then queue: the turn runs when the live one ends, ahead of
+            // what was queued before it, since it was sent to go now.
+            // In the order sent; only a steer by interrupt (an agent that cannot steer) goes first.
             if let Some(entry) = self.entry_mut(&ctx.thread_id) {
-                entry.queue.push_back(payload.clone());
+                if steer && live_turn.is_some() {
+                    entry.queue.push_front(payload.clone());
+                } else {
+                    entry.queue.push_back(payload.clone());
+                }
+            }
+            // Cascade: one the decider did not queue (sent while the first turn's send was in flight) is shown waiting too.
+            if !thread.queued_message_ids.contains(&payload.message_id) {
+                self.mark_queue(ctx, vec![payload.message_id.clone()], QueueMark::Queued);
             }
             if steer && live_turn.is_some() {
                 self.interrupt_provider_turn(ctx, live_turn, &payload.created_at);
@@ -795,6 +816,168 @@ impl Actor {
         }
         self.maybe_rename_thread_for_first_turn(ctx, &message);
         self.dispatch_turn(ctx, payload.clone(), message, native_steer, false);
+    }
+
+    /// Cascade: a queued message goes into the turn at work now, as if it had been sent to steer.
+    /// One no longer queued (its turn started, or it was taken back) is left as it is. One the thread
+    /// still has as queued that this queue lost (the app quit, or its session was stopped, while it
+    /// waited) is sent now: into the turn at work, or as a turn of its own.
+    fn steer_queued(&mut self, ctx: &mut Ctx, event: &OrchestrationEvent, message_id: &crate::contracts::base::MessageId) {
+        // A command waits for the turn at work, where it is: it runs as a turn of its own.
+        let command = self.thread(&ctx.thread_id).and_then(|t| t.messages.iter().find(|m| &m.id == message_id)).is_some_and(|m| runs_as_command(&m.text));
+        if command && self.live_turn(&ctx.thread_id).is_some() && self.entries.get(&ctx.thread_id).is_some_and(|e| e.queue.iter().any(|p| &p.message_id == message_id)) {
+            return;
+        }
+        let Some(entry) = self.entry_mut(&ctx.thread_id) else { return };
+        if let Some(at) = entry.queue.iter().position(|p| &p.message_id == message_id) {
+            let Some(mut payload) = entry.queue.remove(at) else { return };
+            payload.dispatch_mode = TurnDispatchMode::Steer;
+            return self.on_turn_start_requested(ctx, event, &payload);
+        }
+        if !self.lost_from_queue(&ctx.thread_id).contains(message_id) {
+            return;
+        }
+        let Some(thread) = self.thread(&ctx.thread_id) else { return };
+        let mut payload = ThreadTurnStartRequestedPayload {
+            thread_id: ctx.thread_id.clone(),
+            message_id: message_id.clone(),
+            model_selection: Some(thread.model_selection.clone()),
+            provider_options: None,
+            review_target: None,
+            assistant_delivery_mode: None,
+            dispatch_mode: TurnDispatchMode::Queue,
+            dispatch_origin: None,
+            runtime_mode: thread.runtime_mode,
+            interaction_mode: thread.interaction_mode,
+            source_proposed_plan: None,
+            created_at: now_iso(),
+        };
+        if self.live_turn(&ctx.thread_id).is_some() {
+            // Into the turn at work; a command waits for it instead (`on_turn_start_requested`).
+            payload.dispatch_mode = TurnDispatchMode::Steer;
+            return self.on_turn_start_requested(ctx, event, &payload);
+        }
+        if let Some(entry) = self.entry_mut(&ctx.thread_id) {
+            entry.queue.push_front(payload);
+        }
+        self.drain_queued_turns(ctx);
+        // Behind a turn still being sent, it waits for that one now: Queued, no longer Not sent.
+        if self.entry_mut(&ctx.thread_id).is_some_and(|entry| entry.queue.iter().any(|p| &p.message_id == message_id)) {
+            self.mark_queue(ctx, vec![message_id.clone()], QueueMark::Queued);
+        }
+    }
+
+    /// The messages left with nothing to wait for (stranded), and any the thread has as queued that this queue does not
+    /// hold and no turn is being sent for.
+    fn lost_from_queue(&self, thread_id: &ThreadId) -> Vec<crate::contracts::base::MessageId> {
+        let Some(entry) = self.entries.get(thread_id) else { return vec![] };
+        let Some(thread) = entry.thread.as_ref() else { return vec![] };
+        thread
+            .stranded_message_ids
+            .iter()
+            .chain(&thread.queued_message_ids)
+            .filter(|id| !entry.queue.iter().any(|p| &p.message_id == *id))
+            .filter(|id| entry.reservation.as_ref().is_none_or(|r| &r.message_id != *id))
+            .filter(|id| thread.messages.iter().any(|m| &m.id == *id))
+            .cloned()
+            .collect()
+    }
+
+    /// Cascade: whether a message can go into the turn at work. A command runs as a turn of its own (as in Codex's CLI), and a
+    /// steer carries only words: one sent with another model, access, provider options or interaction mode than the turn was
+    /// started with waits for that turn, to start one of its own with them.
+    fn steerable(&self, thread_id: &ThreadId, payload: &ThreadTurnStartRequestedPayload, message: &OrchestrationMessage) -> bool {
+        if runs_as_command(&message.text) {
+            return false;
+        }
+        let Some(entry) = self.entries.get(thread_id) else { return false };
+        let Some(live) = self.sessions.get(thread_id) else { return true };
+        let selection = payload.model_selection.as_ref().or(entry.thread.as_ref().map(|t| &t.model_selection));
+        let changed = live.runtime_mode != payload.runtime_mode
+            || selection.is_some_and(|s| *s != live.model_selection)
+            || payload.provider_options.as_ref().is_some_and(|o| live.provider_options.as_ref() != Some(o))
+            || entry.turn_interaction.is_some_and(|mode| mode != payload.interaction_mode);
+        !changed
+    }
+
+    /// Cascade: a steer the agent refused (Codex takes none into a review or a compaction): the message waits for the turn
+    /// instead, as a turn of its own. The session is not failed: its turn goes on.
+    fn steer_refused(&mut self, ctx: &mut Ctx, payload: &ThreadTurnStartRequestedPayload, detail: &str) {
+        tracing::info!(thread = %ctx.thread_id, detail, "chat: a steer was refused; the message waits for the turn");
+        self.run_logged(
+            ctx,
+            InternalThreadCommand::MessageUserSetTurnBoundary(ThreadMessageUserSetTurnBoundaryCommand {
+                command_id: CommandId::new(format!("server:message-turn-boundary:{}:refused", payload.message_id)),
+                thread_id: ctx.thread_id.clone(),
+                message_id: payload.message_id.clone(),
+                starts_new_turn: true,
+                created_at: payload.created_at.clone(),
+            }),
+        );
+        let mut queued = payload.clone();
+        queued.dispatch_mode = TurnDispatchMode::Queue;
+        if let Some(entry) = self.entry_mut(&ctx.thread_id) {
+            entry.queue.push_back(queued);
+        }
+        self.mark_queue(ctx, vec![payload.message_id.clone()], QueueMark::Queued);
+        self.drain_queued_turns(ctx);
+    }
+
+    /// Cascade: what waits in the queue is left with nothing to wait for (the agent was stopped, or a message edited): out of
+    /// the queue, and marked so on the thread, to go only when sent.
+    fn strand_queue(&mut self, ctx: &mut Ctx) {
+        let Some(entry) = self.entry_mut(&ctx.thread_id) else { return };
+        let mut ids: Vec<_> = entry.queue.drain(..).map(|p| p.message_id).collect();
+        if let Some(thread) = entry.thread.as_ref() {
+            ids.extend(thread.queued_message_ids.iter().cloned());
+        }
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
+        if !ids.is_empty() {
+            self.mark_queue(ctx, ids, QueueMark::Stranded);
+        }
+    }
+
+    fn mark_queue(&mut self, ctx: &mut Ctx, message_ids: Vec<crate::contracts::base::MessageId>, mark: QueueMark) {
+        self.run_logged(
+            ctx,
+            InternalThreadCommand::MessagesMarkQueue(ThreadMessagesMarkQueueCommand {
+                command_id: server_command_id("messages-mark-queue"),
+                thread_id: ctx.thread_id.clone(),
+                message_ids,
+                mark,
+                created_at: now_iso(),
+            }),
+        );
+    }
+
+    /// Cascade: queued messages taken back, the one named or all, before any turn has them: out of the
+    /// queue and out of the conversation. One whose turn has started already is left.
+    fn unqueue(&mut self, ctx: &mut Ctx, message_id: Option<&crate::contracts::base::MessageId>) {
+        let lost = self.lost_from_queue(&ctx.thread_id);
+        let Some(entry) = self.entry_mut(&ctx.thread_id) else { return };
+        let mut taken: Vec<_> = entry
+            .queue
+            .iter()
+            .map(|p| p.message_id.clone())
+            .chain(lost)
+            .filter(|id| message_id.is_none_or(|wanted| wanted == id))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        taken.retain(|id| seen.insert(id.clone()));
+        if taken.is_empty() {
+            return;
+        }
+        entry.queue.retain(|p| !taken.contains(&p.message_id));
+        self.run_logged(
+            ctx,
+            InternalThreadCommand::MessagesUnqueue(ThreadMessagesUnqueueCommand {
+                command_id: server_command_id("messages-unqueue"),
+                thread_id: ctx.thread_id.clone(),
+                message_ids: taken,
+                created_at: now_iso(),
+            }),
+        );
     }
 
     /// Synara `dispatchTurnForThreadCore`: have a session, then send (or steer) the turn beside
@@ -823,6 +1006,11 @@ impl Actor {
                 return;
             }
         };
+        if !native_steer {
+            if let Some(entry) = self.entry_mut(&ctx.thread_id) {
+                entry.turn_interaction = Some(payload.interaction_mode);
+            }
+        }
         let Some(entry) = self.entries.get(&ctx.thread_id) else { return };
         let thread = entry.thread.as_ref().expect("a turn's thread exists");
         let baseline_count = thread.checkpoints.iter().map(|c| c.checkpoint_turn_count).max().unwrap_or(0);
@@ -830,17 +1018,20 @@ impl Actor {
         let lease = entry.lease.clone();
         let mut nothing_to_tell = !has_prior_transcript(thread, &payload.message_id);
         let mut recap = None;
+        let mut bare = payload.review_target.is_some();
         if payload.review_target.is_none() && !native_steer {
             let provider = model_selection_provider(&session.model_selection);
             let lacks_history = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.lacks_history.is_some());
-            // A native command must reach Claude bare, and so must the one Codex's adapter has: the turn
-            // after it carries the recap.
+            // A native command must reach Claude bare, and so must the ones the ACP bridge runs for
+            // Codex (a review, `/compact`, `/init`): the turn after it carries the recap.
             let command = match provider {
                 ProviderKind::ClaudeAgent => is_claude_native_slash_command(Some(&message.text), None),
-                ProviderKind::Codex => message.text == COMPACT,
+                ProviderKind::Codex => bridge::runs_itself(provider, &message.text),
                 _ => false,
             };
-            if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
+            bare = command;
+            if command {
+            } else if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
                 input.input = Some(with_handoff_context(&knowledge, &message.text));
                 nothing_to_tell = true;
             } else if lacks_history && !command && !nothing_to_tell {
@@ -902,6 +1093,7 @@ impl Actor {
                 native_steer,
                 retried,
                 recap,
+                bare,
                 result: result.map_err(|error| format!("{error:#}")),
             });
         });
@@ -946,6 +1138,7 @@ impl Actor {
         native_steer: bool,
         retried: bool,
         recap: Option<TranscriptBootstrap>,
+        bare: bool,
         result: Result<crate::contracts::provider::ProviderTurnStartResult, String>,
     ) {
         // A send answered by a session since replaced (a restart while it was in flight): its turn's
@@ -975,9 +1168,12 @@ impl Actor {
         match result {
             Ok(started) => {
                 // The turn carried the chat's pending knowledge, forked or recapped: the
-                // conversation has it now.
+                // conversation has it now. A bare command carried no recap; a fork it does have.
+                let recapped = self.entries.get(&ctx.thread_id).and_then(|e| e.knowledge.as_ref()).is_some_and(|k| {
+                    self.sessions.get(&ctx.thread_id).is_some_and(|live| model_selection_provider(&live.model_selection) != k.provider)
+                });
                 if let Some(entry) = self.entry_mut(&ctx.thread_id) {
-                    if entry.knowledge.is_some() && !entry.fork_bound {
+                    if entry.knowledge.is_some() && !entry.fork_bound && !(bare && recapped) {
                         entry.knowledge_applied = true;
                     }
                 }
@@ -1029,6 +1225,7 @@ impl Actor {
                     self.drain_queued_turns(ctx);
                 }
             }
+            Err(detail) if native_steer => self.steer_refused(ctx, &payload, &detail),
             Err(detail) if !retried && is_stale_claude_resume_error(&detail) => {
                 // Synara's stale-resume retry (PCR:3591): forget the conversation and send again.
                 self.reset_provider_conversation(ctx);
@@ -1061,11 +1258,15 @@ impl Actor {
             "recapPreview": preview,
             "recapPreviewTruncated": preview.chars().count() < characters,
         });
+        let tone = match reason {
+            HistoryLoss::FreshSession => OrchestrationThreadActivityTone::Info,
+            _ => OrchestrationThreadActivityTone::Error,
+        };
         self.append_activity(
             ctx,
-            OrchestrationThreadActivityTone::Error,
+            tone,
             PROVIDER_CONTEXT_LIFECYCLE_ACTIVITY_KIND,
-            &context_lifecycle_summary(recap),
+            &context_lifecycle_summary(recap, reason),
             payload,
             Some(turn_id.clone()),
         );
@@ -1959,8 +2160,8 @@ impl Actor {
             self.set_session_error(ctx, "Another message edit is still being applied.", Some(payload.runtime_mode));
             return;
         }
+        self.strand_queue(ctx);
         if let Some(entry) = self.entry_mut(&ctx.thread_id) {
-            entry.queue.clear();
             // A turn whose send is still in flight keeps holding the queue: the resend waits for
             // it rather than going out beside it.
             if entry.reservation.as_ref().is_some_and(|r| r.turn_id.is_some()) {
@@ -2143,8 +2344,8 @@ impl Actor {
 
     pub(super) fn handle_internal(&mut self, ctx: &mut Ctx, message: Internal) {
         match message {
-            Internal::TurnSent { generation, payload, native_steer, retried, recap, result, .. } => {
-                self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, result)
+            Internal::TurnSent { generation, payload, native_steer, retried, recap, bare, result, .. } => {
+                self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, bare, result)
             }
             Internal::Interrupted { turn_id, generation, latest_turn, outcome, .. } => {
                 self.on_interrupted(ctx, turn_id, generation, latest_turn, outcome)
@@ -2316,6 +2517,15 @@ pub(super) fn build_prompt_thread_title_fallback(message: &str) -> String {
         return GENERIC_CHAT_THREAD_TITLE.to_owned();
     }
     truncate_chat_thread_title(&words.join(" "))
+}
+
+/// Cascade: a message the bridge may run as a command of its own (`/review`), which no turn at work can take in: a `/` and a
+/// name, as the app reads one (`ChatCommand.parse`), so a path (`/Users/me/a.swift fails`) is words.
+fn runs_as_command(text: &str) -> bool {
+    let Some(rest) = text.trim_start().strip_prefix('/') else { return false };
+    let name = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-' | '.'))
 }
 
 #[cfg(test)]

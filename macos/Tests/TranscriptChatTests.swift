@@ -20,6 +20,8 @@ import Testing
     var staged = 0
     /// The times its turn was stopped.
     var interrupts = 0
+    /// Keys pressed in the terminal other than a message's.
+    var keys: [String] = []
     /// What the CLI's profile says: a message typed while it works goes into its own queue.
     var queuesMidTurn = false
     /// The messages whose Enter was pressed.
@@ -71,6 +73,7 @@ import Testing
             },
             hand: hand,
             interrupt: { self.interrupts += 1 },
+            key: { self.keys.append($0) },
             commands: { self.commands },
             menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
             screen: { self.screen },
@@ -389,18 +392,23 @@ private func stamp(_ date: Date) -> String {
     #expect(transcript.turns?.first?.blocks.first?.kind == "run")
 }
 
-// Codex refuses a command entered mid-turn, and queues one sent with Tab; a message it takes at once.
-@MainActor @Test func aCommandSentMidTurnGoesToTheCLIsOwnQueue() async {
+// Mid-turn a message goes to the CLI's own queue (Codex's Tab), and one sent to steer (⌘Return) into the turn at once,
+// but for a command, which Codex refuses mid-turn. At its prompt each is entered.
+@MainActor @Test func aMessageSentMidTurnGoesToTheCLIsOwnQueue() async {
     let fixture = ChatFixture()
     fixture.queuesMidTurn = true
     fixture.queueKey = "\t"
     let chat = fixture.model()
     await chat.refresh()
     chat.setAgentState(busy: true, idle: false)
-    for text in ["/compact", "and the tests"] { await chat.send(text) }
+    await chat.send("/compact")
+    await chat.send("and the tests")
+    await chat.send("/Users/me/a.swift fails")
     chat.setAgentState(busy: false, idle: true)
     await chat.send("/compact")
-    #expect(fixture.entered == ["/compact", "and the tests", "/compact"] && fixture.submitted == ["\t", "\r", "\r"])
+    // Mid-turn a message goes into the turn (Return), a command to the CLI's queue (Codex's Tab); a path is words.
+    #expect(fixture.entered == ["/compact", "and the tests", "/Users/me/a.swift fails", "/compact"])
+    #expect(fixture.submitted == ["\t", "\r", "\r", "\r"])
 }
 
 /// Its Enter would pick the question's first answer, or allow the tool: the message goes back into the box,
@@ -595,6 +603,36 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     try await eventually { box.action?.kind == .stop }
     box.act()
     try await eventually { fixture.interrupts == 1 }
+}
+
+/// Escape in an empty box stops the agent, as in the CLIs; with something written it is the text's. Shift-Tab is the CLI's
+/// own next mode, pressed in the terminal, but never into a question there.
+@MainActor @Test func escapeStopsAndShiftTabIsTheCLIsNextMode() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    fixture.show(chat)
+    defer { chat.retire() }
+    let box = try #require(chat.native?.box)
+    chat.setAgentState(busy: true, idle: false)
+    try await eventually { box.action?.kind == .stop }
+    ChatFixture.write("not yet", in: box)
+    box.press("Escape")
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(fixture.interrupts == 0)
+    ChatFixture.write("", in: box)
+    box.press("Escape")
+    try await eventually { fixture.interrupts == 1 }
+    // A prompt no hook told of is on the screen: Shift-Tab would pick in it.
+    fixture.screen = ["  Select a review preset", "", "› 1. Review a commit", "  2. Custom review instructions", "", "  enter select · esc back"]
+    box.press("BackTab")
+    try await eventually { chat.error?.contains("is asking something") == true }
+    #expect(fixture.keys.isEmpty)
+    fixture.screen = ["› Ask Codex to do anything", "  ? for shortcuts"]
+    box.press("BackTab")
+    try await eventually { fixture.keys == ["\u{1b}[Z"] }
+    chat.setAgentState(busy: true, idle: false, asking: true)
+    box.press("BackTab")
+    try await eventually { chat.error?.contains("is asking something") == true }
+    #expect(fixture.keys.count == 1)
 }
 
 /// A new Codex conversation says nothing of being ready before its first message, but its screen does. What

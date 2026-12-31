@@ -239,6 +239,16 @@ impl ClaudeCli {
     }
 
     /// Reads stdin to its end: the engine stopped the session.
+    /// Nothing more is written to the CLI as a user message for a moment.
+    async fn expect_quiet(&mut self) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(400);
+        while let Ok(line) = tokio::time::timeout_at(until, self.stdin.next_line()).await {
+            let Some(line) = line.unwrap() else { return };
+            let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            assert_ne!(value["type"], "user", "no message was to go: {line}");
+        }
+    }
+
     async fn expect_closed(&mut self) {
         loop {
             match timeout(WAIT, self.stdin.next_line()).await.expect("stdin stayed open").unwrap() {
@@ -780,6 +790,243 @@ async fn a_queued_turn_runs_when_the_first_one_ends() {
     engine.shutdown().await;
 }
 
+/// Cascade: a queued message steered goes into the turn at work, and is that turn's.
+#[tokio::test]
+async fn a_queued_turn_steered_goes_into_the_turn_at_work() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-steer-queued";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "queue")).await.unwrap();
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    let first = wait_for(&engine, thread, "the first turn to run", running).await;
+    let turn = first.session.unwrap().active_turn_id.unwrap();
+    engine.dispatch(turn_start(thread, "msg-2", "Stop at ten", "queue")).await.unwrap();
+
+    engine
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "steer-it", "threadId": thread, "messageId": "msg-2", "createdAt": T0 })))
+        .await
+        .unwrap();
+    let steered = cli.read_user_message().await;
+    assert_eq!(steered["message"]["content"][0]["text"], "Stop at ten");
+    let joined = wait_for(&engine, thread, "the message to join the turn", |t| {
+        t.messages.iter().any(|m| m.id.as_str() == "msg-2" && m.starts_new_turn == Some(false))
+    })
+    .await;
+    assert_eq!(joined.session.unwrap().active_turn_id, Some(turn));
+    assert!(joined.queued_message_ids.is_empty(), "{:?}", joined.queued_message_ids);
+    // Steered once, it is no longer queued: a second steer finds nothing, and the turn's end starts none.
+    engine
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "steer-again", "threadId": thread, "messageId": "msg-2", "createdAt": T0 })))
+        .await
+        .unwrap();
+    cli.write_line(&claude_result("result-first", "success")).await;
+    wait_for(&engine, thread, "the turn's end", turn_completed).await;
+    cli.expect_quiet().await;
+    // A message the thread does not have is refused.
+    let refused = engine
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "steer-none", "threadId": thread, "messageId": "msg-9", "createdAt": T0 })))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ChatError::Invalid(_)));
+    engine.shutdown().await;
+}
+
+/// Cascade: a command is never steered, as in Codex's CLI: sent to steer (⌘Return) or steered from the queue, it waits for the
+/// turn at work and runs as a turn of its own.
+#[tokio::test]
+async fn a_command_waits_for_the_turn_at_work() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-steer-command";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "queue")).await.unwrap();
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    wait_for(&engine, thread, "the first turn to run", running).await;
+    engine.dispatch(turn_start(thread, "msg-2", "/compact", "steer")).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-3", "/compact keep it short", "queue")).await.unwrap();
+    engine
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "steer-it", "threadId": thread, "messageId": "msg-3", "createdAt": T0 })))
+        .await
+        .unwrap();
+    let waiting = wait_for(&engine, thread, "both queued", |t| queued_ids(t) == ["msg-2", "msg-3"]).await;
+    assert!(waiting.session.unwrap().active_turn_id.is_some());
+    // A turn of its own, drawn as one.
+    assert!(waiting.messages.iter().filter(|m| m.id.as_str() != "msg-1").all(|m| m.starts_new_turn == Some(true)));
+    cli.expect_quiet().await;
+    cli.write_line(&claude_result("result-first", "success")).await;
+    let next = cli.read_user_message().await;
+    assert_eq!(next["message"]["content"][0]["text"], "/compact");
+    engine.shutdown().await;
+}
+
+/// Cascade: a message sent with access the turn at work was not started with waits for that turn (a steer carries only words),
+/// and one sent while the first turn is still being sent waits in the order sent. A path is no command: it steers.
+#[tokio::test]
+async fn a_message_steers_only_where_the_turn_can_take_it() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-steerable";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "steer")).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-2", "second", "steer")).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-3", "third", "steer")).await.unwrap();
+    wait_for(&engine, thread, "two sent as it starts, queued in order", |t| queued_ids(t) == ["msg-2", "msg-3"]).await;
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    wait_for(&engine, thread, "the first turn to run", running).await;
+    cli.write_line(&claude_result("result-first", "success")).await;
+    assert_eq!(cli.read_user_message().await["message"]["content"][0]["text"], "second");
+    wait_for(&engine, thread, "the second turn to run", running).await;
+
+    // A path at the start is words: into the turn at work.
+    engine.dispatch(turn_start(thread, "msg-4", "/Users/me/a.swift fails, fix that first", "steer")).await.unwrap();
+    assert_eq!(cli.read_user_message().await["message"]["content"][0]["text"], "/Users/me/a.swift fails, fix that first");
+    // Sent with full access, which the turn was not started with: it waits.
+    let mut full = turn_start(thread, "msg-5", "and update the tests", "steer");
+    if let ClientThreadCommand::TurnStart(start) = &mut full { start.runtime_mode = RuntimeMode::FullAccess; }
+    engine.dispatch(full).await.unwrap();
+    let waiting = wait_for(&engine, thread, "msg-5 queued", |t| queued_ids(t).contains(&"msg-5")).await;
+    assert!(waiting.messages.iter().any(|m| m.id.as_str() == "msg-5" && m.starts_new_turn == Some(true)));
+    assert!(waiting.session.unwrap().last_error.is_none());
+    cli.expect_quiet().await;
+    engine.shutdown().await;
+}
+
+fn unqueue(thread: &str, command_id: &str, message: Option<&str>) -> ClientThreadCommand {
+    let mut value = json!({ "type": "thread.turn.unqueue", "commandId": command_id, "threadId": thread, "createdAt": T0 });
+    if let Some(message) = message {
+        value["messageId"] = json!(message);
+    }
+    command(value)
+}
+
+fn queued_ids(thread: &OrchestrationThread) -> Vec<&str> {
+    thread.queued_message_ids.iter().map(|id| id.as_str()).collect()
+}
+
+fn stranded_ids(thread: &OrchestrationThread) -> Vec<&str> {
+    thread.stranded_message_ids.iter().map(|id| id.as_str()).collect()
+}
+
+/// Cascade: a message sent while the first turn's send is still in flight waits in the queue too, and is shown so; a
+/// stopped agent leaves what waited with nothing to wait for (Not sent), to be sent or taken back by the person.
+#[tokio::test]
+async fn a_message_sent_as_the_agent_starts_is_queued_and_a_stop_strands_it() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-strand";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "queue")).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-2", "Sent as it starts", "queue")).await.unwrap();
+    wait_for(&engine, thread, "msg-2 shown queued", |t| queued_ids(t) == ["msg-2"]).await;
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    let first = cli.read_user_message().await;
+    assert_eq!(first["message"]["content"][0]["text"], "Count to a thousand");
+    wait_for(&engine, thread, "the first turn to run", running).await;
+
+    engine
+        .dispatch(command(json!({ "type": "thread.session.stop", "commandId": "stop-session", "threadId": thread, "createdAt": T0 })))
+        .await
+        .unwrap();
+    let stopped = wait_for(&engine, thread, "msg-2 stranded", |t| stranded_ids(t) == ["msg-2"]).await;
+    assert!(stopped.queued_message_ids.is_empty());
+    // Taken back from there, it leaves the conversation.
+    engine.dispatch(unqueue(thread, "take-two", Some("msg-2"))).await.unwrap();
+    let taken = wait_for(&engine, thread, "msg-2 to go", |t| !t.messages.iter().any(|m| m.id.as_str() == "msg-2")).await;
+    assert!(taken.stranded_message_ids.is_empty());
+    engine.shutdown().await;
+}
+
+/// Cascade: queued messages are kept with the thread, and taken back (×, or a Stop, which in both CLIs puts them back in the
+/// box) out of the queue and the conversation before any turn has them.
+#[tokio::test]
+async fn queued_messages_are_taken_back_before_any_turn_has_them() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-unqueue";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "queue")).await.unwrap();
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    wait_for(&engine, thread, "the first turn to run", running).await;
+    for (id, text) in [("msg-2", "Then two"), ("msg-3", "Then three"), ("msg-4", "Then four")] {
+        engine.dispatch(turn_start(thread, id, text, "queue")).await.unwrap();
+    }
+    wait_for(&engine, thread, "three queued", |t| queued_ids(t) == ["msg-2", "msg-3", "msg-4"]).await;
+
+    // One taken back.
+    engine.dispatch(unqueue(thread, "take-three", Some("msg-3"))).await.unwrap();
+    let left = wait_for(&engine, thread, "msg-3 to go", |t| !t.messages.iter().any(|m| m.id.as_str() == "msg-3")).await;
+    assert_eq!(queued_ids(&left), ["msg-2", "msg-4"]);
+    // The rest, as a Stop takes them, then the Stop itself: the turn's end starts nothing.
+    engine.dispatch(unqueue(thread, "take-all", None)).await.unwrap();
+    engine.dispatch(interrupt(thread, "stop-it")).await.unwrap();
+    let emptied = wait_for(&engine, thread, "the queue to empty", |t| t.queued_message_ids.is_empty()).await;
+    let said: Vec<&str> = emptied.messages.iter().filter(|m| m.role == OrchestrationMessageRole::User).map(|m| m.id.as_str()).collect();
+    assert_eq!(said, ["msg-1"]);
+    cli.read_until("the interrupt", |v| v["request"]["subtype"] == "interrupt").await;
+    cli.write_line(&claude_result("result-first", "error_during_execution")).await;
+    wait_for(&engine, thread, "the turn's end", |t| !running(t)).await;
+    cli.expect_quiet().await;
+    engine.shutdown().await;
+}
+
+/// Cascade: a message left queued when the app quit is still shown queued, runs on nothing by itself, and is sent when the
+/// person says.
+#[tokio::test]
+async fn a_message_left_queued_by_a_restart_is_sent_when_asked() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-lost-queue";
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Count to a thousand", "queue")).await.unwrap();
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    wait_for(&engine, thread, "the first turn to run", running).await;
+    engine.dispatch(turn_start(thread, "msg-2", "And then the next thing", "queue")).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-3", "And the last", "queue")).await.unwrap();
+    wait_for(&engine, thread, "msg-2 and msg-3 queued", |t| queued_ids(t) == ["msg-2", "msg-3"]).await;
+    engine.shutdown().await;
+
+    let spawner = ScriptedSpawner::new();
+    let (reopened, _) = start(data.path(), &spawner).await;
+    let read_back = reopened.thread(ThreadId::new(thread)).await.unwrap().unwrap();
+    // It waits for nothing now: drawn Not sent, and it runs on no other turn's end.
+    assert!(read_back.queued_message_ids.is_empty());
+    assert_eq!(stranded_ids(&read_back), ["msg-2", "msg-3"]);
+    reopened
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "send-it", "threadId": thread, "messageId": "msg-2", "createdAt": T0 })))
+        .await
+        .unwrap();
+    // Sent while msg-2's turn is still being sent: it waits for that one, shown Queued.
+    reopened
+        .dispatch(command(json!({ "type": "thread.turn.steer", "commandId": "send-three", "threadId": thread, "messageId": "msg-3", "createdAt": T0 })))
+        .await
+        .unwrap();
+    let (mut cli, _exit) = ClaudeCli::spawned(&spawner).await;
+    let sent = cli.read_user_message().await;
+    assert_eq!(sent["message"]["content"][0]["text"], "And then the next thing");
+    let sent = wait_for(&reopened, thread, "its own turn", running).await;
+    assert!(sent.stranded_message_ids.is_empty(), "{:?}", sent.stranded_message_ids);
+    assert_eq!(queued_ids(&sent), ["msg-3"]);
+    reopened.shutdown().await;
+}
+
 #[tokio::test]
 async fn deleting_a_thread_stops_its_session_and_removes_it() {
     let data = tempfile::tempdir().unwrap();
@@ -917,6 +1164,39 @@ impl CodexCli {
         while self.read().await.is_some() {}
         let _ = exit.send(Some(0));
     }
+}
+
+/// Cascade: a steer Codex refuses (it takes none into a review or a compaction) leaves the message waiting for the turn, as a
+/// turn of its own; the session is not failed.
+#[tokio::test]
+async fn a_steer_codex_refuses_waits_for_the_turn() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-codex-refused";
+    engine.dispatch(create_thread(thread, "codex", "gpt-6-astra", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Review this", "steer")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("the engine started no CLI");
+    let mut cli = CodexCli { from_engine: BufReader::new(child.stdin).lines(), to_engine: child.stdout };
+    // The recording up to its turn's start.
+    for line in CODEX_FIXTURE.lines().filter(|line| !line.trim().is_empty()).take(10) {
+        let mut message: Value = serde_json::from_str(line).unwrap();
+        if message.get("method").is_none() {
+            let method = ["initialize", "thread/start", "turn/start"][message["id"].as_i64().unwrap() as usize - 1];
+            message["id"] = cli.expect_request(method).await["id"].clone();
+        }
+        cli.write(&message).await;
+    }
+    wait_for(&engine, thread, "the first turn to run", running).await;
+    engine.dispatch(turn_start(thread, "msg-2", "also check auth", "steer")).await.unwrap();
+    let steer = cli.expect_request("turn/steer").await;
+    cli.write(&json!({ "id": steer["id"], "error": { "code": -32600, "message": "cannot steer a review turn" } })).await;
+    let waiting = wait_for(&engine, thread, "msg-2 queued", |t| queued_ids(t) == ["msg-2"]).await;
+    let session = waiting.session.unwrap();
+    assert!(session.last_error.is_none() && session.active_turn_id.is_some(), "{session:?}");
+    assert!(waiting.messages.iter().any(|m| m.id.as_str() == "msg-2" && m.starts_new_turn == Some(true)));
+    engine.shutdown().await;
 }
 
 #[tokio::test]

@@ -142,6 +142,37 @@ async fn working_patch(dir: &str) -> anyhow::Result<String> {
     }
 }
 
+/// What `/diff` shows in a chat, as Codex's terminal does: the working tree's changes, then each
+/// file git does not track yet as a new one (the first 50 of them). Refused past `MAX_DIFF_BYTES`,
+/// as the Changes view refuses it, and outside a git checkout.
+pub(crate) async fn working_diff(dir: &str) -> anyhow::Result<String> {
+    let top = cli::run_raw("git", ["--no-optional-locks", "-C", dir, "rev-parse", "--show-toplevel"], Duration::from_secs(15), None, &[]).await;
+    let top = top.ok().map(|out| String::from_utf8_lossy(&out).trim().to_string()).filter(|top| !top.is_empty());
+    let Some(top) = top else { anyhow::bail!("This folder is not a git checkout.") };
+    // From the checkout's top, as the tracked changes are: a new file outside a chat's subfolder is shown too.
+    let dir = top.as_str();
+    let mut patch = working_patch(dir).await?;
+    // NUL-separated: a name git would quote (`"caf\303\251.txt"`) is the file's own.
+    let untracked = cli::run_raw("git", ["--no-optional-locks", "-C", dir, "ls-files", "-z", "--others", "--exclude-standard"], Duration::from_secs(15), None, &[]).await?;
+    for file in untracked.split(|byte| *byte == 0).filter(|name| !name.is_empty()).take(50) {
+        if patch.len() > MAX_DIFF_BYTES {
+            break;
+        }
+        let file = String::from_utf8_lossy(file);
+        // Read whole by git: one too large is not read at all.
+        let size = std::fs::metadata(std::path::Path::new(dir).join(file.as_ref())).map(|m| m.len()).unwrap_or(0);
+        anyhow::ensure!(size as usize <= MAX_DIFF_BYTES, "These changes are too large to show here.");
+        let args = ["--no-optional-locks", "-C", dir].into_iter().chain(PLAIN_PATCH)
+            .chain(["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", &file]);
+        // `--no-index` says there are differences by its exit code.
+        if let Ok(added) = cli::output_of("git", args, Duration::from_secs(15), None, &[], None, &[1]).await {
+            patch.push_str(&String::from_utf8_lossy(&added));
+        }
+    }
+    anyhow::ensure!(patch.len() <= MAX_DIFF_BYTES, "These changes are too large to show here.");
+    Ok(patch)
+}
+
 /// The request named something that is not there or cannot be used as asked: a branch name, a
 /// base, a checkout, or an operation git refused. Its message is git's own words when it has them.
 fn unprocessable(message: impl Into<String>) -> ApiError {
@@ -160,3 +191,30 @@ pub(crate) use git::*;
 pub(crate) use ide::*;
 pub(crate) use patch::*;
 pub(crate) use worktree::*;
+
+#[cfg(test)]
+mod working_diff_tests {
+    use super::working_diff;
+
+    /// A new file whose name git would quote is shown; a folder git does not keep is refused in words.
+    #[tokio::test]
+    async fn untracked_files_with_any_name_are_shown() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().to_str().unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(repo.path().join("café 说明.txt"), "new\n").unwrap();
+        std::fs::write(repo.path().join("plain.txt"), "plain\n").unwrap();
+        let patch = working_diff(dir).await.unwrap();
+        assert!(patch.contains("+new") && patch.contains("+plain"), "{patch}");
+        // From a subfolder, a new file outside it is shown too.
+        std::fs::create_dir(repo.path().join("app")).unwrap();
+        std::fs::write(repo.path().join("app/inside.txt"), "inside\n").unwrap();
+        let patch = working_diff(repo.path().join("app").to_str().unwrap()).await.unwrap();
+        assert!(patch.contains("+plain") && patch.contains("+inside"), "{patch}");
+
+        let plain = tempfile::tempdir().unwrap();
+        let refused = working_diff(plain.path().to_str().unwrap()).await.unwrap_err();
+        assert_eq!(refused.to_string(), "This folder is not a git checkout.");
+    }
+}

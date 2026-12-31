@@ -461,6 +461,9 @@ pub fn project(thread: Option<OrchestrationThread>, event: &OrchestrationEvent) 
         }
 
         E::ThreadTurnStartRequested(payload) => {
+            // Cascade: a queued message's turn is asked for, so it waits no more.
+            thread.queued_message_ids.retain(|id| id != &payload.message_id);
+            thread.stranded_message_ids.retain(|id| id != &payload.message_id);
             let requested = payload.model_selection.as_ref().filter(|selection| {
                 can_project_turn_model_selection_for_session(
                     thread.session.as_ref(),
@@ -650,8 +653,36 @@ pub fn project(thread: Option<OrchestrationThread>, event: &OrchestrationEvent) 
             thread.updated_at = occurred_at.clone();
         }
 
-        // Requests for the provider: they change nothing in the read model.
-        E::ThreadTurnQueued(_)
+        // Cascade: which messages wait in the chat's queue, kept with the thread.
+        E::ThreadTurnQueued(payload) => {
+            thread.stranded_message_ids.retain(|id| id != &payload.message_id);
+            if !thread.queued_message_ids.contains(&payload.message_id) {
+                thread.queued_message_ids.push(payload.message_id.clone());
+            }
+        }
+        E::ThreadMessagesUnqueued(payload) => {
+            thread.messages.retain(|m| !payload.message_ids.contains(&m.id));
+            thread.queued_message_ids.retain(|id| !payload.message_ids.contains(id));
+            thread.stranded_message_ids.retain(|id| !payload.message_ids.contains(id));
+            thread.updated_at = payload.created_at.clone();
+        }
+        E::ThreadMessagesQueueMarked(payload) => {
+            let (to, from) = match payload.mark {
+                QueueMark::Queued => (&mut thread.queued_message_ids, &mut thread.stranded_message_ids),
+                QueueMark::Stranded => (&mut thread.stranded_message_ids, &mut thread.queued_message_ids),
+            };
+            from.retain(|id| !payload.message_ids.contains(id));
+            for id in &payload.message_ids {
+                if !to.contains(id) {
+                    to.push(id.clone());
+                }
+            }
+        }
+
+        // Requests for the provider: they change nothing in the read model. A steered message stays queued until it
+        // joins the turn at work (`startsNewTurn: false`) or its own turn is asked for.
+        E::ThreadTurnSteerRequested(_)
+        | E::ThreadTurnUnqueueRequested(_)
         | E::ThreadTurnInterruptRequested(_)
         | E::ThreadTaskStopRequested(_)
         | E::ThreadTaskBackgroundRequested(_)
@@ -726,10 +757,17 @@ fn thread_from_created(payload: &ThreadCreatedPayload) -> OrchestrationThread {
         pending_interactions: None,
         checkpoints: vec![],
         session: None,
+        queued_message_ids: vec![],
+        stranded_message_ids: vec![],
     }
 }
 
 fn project_message_sent(thread: &mut OrchestrationThread, event: &OrchestrationEvent, payload: &ThreadMessageSentPayload) {
+    // Cascade: one that joined the turn at work waits for nothing.
+    if payload.starts_new_turn == Some(false) {
+        thread.queued_message_ids.retain(|id| id != &payload.message_id);
+        thread.stranded_message_ids.retain(|id| id != &payload.message_id);
+    }
     let segment_sequence = payload.segment_sequence.unwrap_or(event.sequence);
     let is_assistant = payload.role == OrchestrationMessageRole::Assistant;
     if let Some(index) = thread.messages.iter().rposition(|m| m.id == payload.message_id) {

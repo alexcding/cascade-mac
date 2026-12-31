@@ -114,6 +114,7 @@ final class ChatBox: NSView {
     private func show() {
         let text = field.textView, info = terminal(), dictation = composer.dictation
         text.placeholder = composer.placeholder
+        text.hint = composer.hint
         if text.isEditable != composer.editable {
             text.isEditable = composer.editable
             // One that had the keyboard while the chat was read draws its caret now.
@@ -192,9 +193,21 @@ final class ChatBox: NSView {
         meter.isHidden = full == nil
         if let full { meter.show(full) }
         meter.isEnabled = isEnabled
-        // `/model` opens the panel too, once its button is on screen.
+        // `/model` opens the panel too, once its button is on screen; `/permissions` and `/status` theirs.
         let choosing = composer.choosingModel
         if choosing != model.isOpen { DispatchQueue.main.async { [weak self] in self?.openModels() } }
+        if let opening = composer.opening { DispatchQueue.main.async { [weak self] in self?.open(opening) } }
+    }
+    private func open(_ opening: ChatPageComposer.Opening) {
+        guard composer.opening == opening else { return }
+        composer.opening = nil
+        guard window != nil else { return }
+        switch opening {
+        case .permission: if !permission.isHidden, !permitting.isOpen { choosePermission() }
+        case .status(let title, let lines):
+            let anchor: NSView = !model.isHidden ? model : !meter.isHidden ? meter : start
+            showLines(title: title, lines: lines, under: anchor)
+        }
     }
     private func openModels() {
         guard window != nil, !model.isHidden || model.isOpen else { return }
@@ -263,15 +276,18 @@ final class ChatBox: NSView {
 
     private func openMeter() {
         guard let shown = terminal().map(Self.meter) ?? composer.meter else { return }
-        let lines = [NSTextField.note(shown.title, font: .systemFont(ofSize: 12, weight: .semibold))]
-            + shown.lines.map { .note($0, font: .systemFont(ofSize: 12), color: .secondaryLabelColor) }
+        showLines(title: shown.title, lines: shown.lines, under: meter)
+    }
+    private func showLines(title: String, lines: [String], under anchor: NSView) {
+        let lines = [NSTextField.note(title, font: .systemFont(ofSize: 12, weight: .semibold))]
+            + lines.map { .note($0, font: .systemFont(ofSize: 12), color: .secondaryLabelColor) }
         lines.forEach { $0.preferredMaxLayoutWidth = 256 }
         let list = NSStackView(views: lines)
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 4
         list.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        metering.toggle(list, under: meter)
+        metering.toggle(list, under: anchor)
     }
 
     /// Not while a paired phone is dictating here, or a list of the agent's stands in the box's place.

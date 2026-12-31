@@ -284,6 +284,12 @@ pub enum ProviderReviewTarget {
     UncommittedChanges,
     #[serde(rename = "baseBranch")]
     BaseBranch { branch: String },
+    /// codex-acp `/review-commit`: one commit.
+    #[serde(rename = "commit")]
+    Commit { sha: String },
+    /// codex-acp `/review <instructions>`: what the person asked to be looked at.
+    #[serde(rename = "custom")]
+    Custom { instructions: String },
 }
 
 /// Synara `ProviderApprovalDecision` (orchestration.ts:534)
@@ -773,6 +779,15 @@ pub struct OrchestrationThread {
     pub pending_interactions: Option<Vec<OrchestrationPendingInteraction>>,
     pub checkpoints: Vec<OrchestrationCheckpointSummary>,
     pub session: Option<OrchestrationSession>,
+    /// Cascade: the messages waiting in the chat's queue for the turn at work to end, the oldest first. Kept with the
+    /// thread, so one left waiting when the app quit or its session stopped is still known for one: it is sent, or
+    /// taken back, only when the person says (`thread.turn.steer`, `thread.turn.unqueue`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_message_ids: Vec<MessageId>,
+    /// Cascade: queued messages left with nothing to wait for (the app quit, or the agent was stopped, while they waited).
+    /// None starts by itself: each goes when sent (`thread.turn.steer`) or is taken back (`thread.turn.unqueue`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stranded_message_ids: Vec<MessageId>,
 }
 
 // Omitted: the same families as `OrchestrationThread`.
@@ -1336,6 +1351,28 @@ pub struct ThreadTurnInterruptCommand {
     pub created_at: IsoDateTime,
 }
 
+/// Cascade: send a queued message into the turn at work now, rather than after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnSteerCommand {
+    pub command_id: CommandId,
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    pub created_at: IsoDateTime,
+}
+
+/// Cascade: take queued messages back out of the conversation, to be written again: the one named, or all of them
+/// (a Stop, which in both CLIs puts what was queued back in the person's box).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnUnqueueCommand {
+    pub command_id: CommandId,
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<MessageId>,
+    pub created_at: IsoDateTime,
+}
+
 /// Synara `ThreadTaskStopCommand` (orchestration.ts:1722)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1517,6 +1554,10 @@ pub enum ClientThreadCommand {
     TurnStart(ClientThreadTurnStartCommand),
     #[serde(rename = "thread.turn.interrupt")]
     TurnInterrupt(ThreadTurnInterruptCommand),
+    #[serde(rename = "thread.turn.steer")]
+    TurnSteer(ThreadTurnSteerCommand),
+    #[serde(rename = "thread.turn.unqueue")]
+    TurnUnqueue(ThreadTurnUnqueueCommand),
     #[serde(rename = "thread.task.stop")]
     TaskStop(ThreadTaskStopCommand),
     #[serde(rename = "thread.task.background")]
@@ -1574,6 +1615,14 @@ pub enum OrchestrationEventType {
     ThreadTurnStartRequested,
     #[serde(rename = "thread.turn-interrupt-requested")]
     ThreadTurnInterruptRequested,
+    #[serde(rename = "thread.turn-steer-requested")]
+    ThreadTurnSteerRequested,
+    #[serde(rename = "thread.turn-unqueue-requested")]
+    ThreadTurnUnqueueRequested,
+    #[serde(rename = "thread.messages-unqueued")]
+    ThreadMessagesUnqueued,
+    #[serde(rename = "thread.messages-queue-marked")]
+    ThreadMessagesQueueMarked,
     #[serde(rename = "thread.task-stop-requested")]
     ThreadTaskStopRequested,
     #[serde(rename = "thread.task-background-requested")]
@@ -1966,6 +2015,44 @@ pub struct ThreadTurnStartRequestedPayload {
 /// Synara `ThreadTurnQueuedPayload` (orchestration.ts:2403)
 pub type ThreadTurnQueuedPayload = ThreadTurnStartRequestedPayload;
 
+/// Cascade: a queued message to go into the turn at work now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnSteerRequestedPayload {
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    pub created_at: IsoDateTime,
+}
+
+/// Cascade: queued messages to take back, the one named or all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnUnqueueRequestedPayload {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<MessageId>,
+    pub created_at: IsoDateTime,
+}
+
+/// Cascade: queued messages taken out of the conversation before any turn had them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessagesUnqueuedPayload {
+    pub thread_id: ThreadId,
+    pub message_ids: Vec<MessageId>,
+    pub created_at: IsoDateTime,
+}
+
+/// Cascade: messages marked as waiting in the chat's queue, or as left there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessagesQueueMarkedPayload {
+    pub thread_id: ThreadId,
+    pub message_ids: Vec<MessageId>,
+    pub mark: QueueMark,
+    pub created_at: IsoDateTime,
+}
+
 /// Synara `ThreadTurnInterruptRequestedPayload` (orchestration.ts:2413)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2203,6 +2290,14 @@ pub enum OrchestrationEventBody {
     ThreadTurnStartRequested(ThreadTurnStartRequestedPayload),
     #[serde(rename = "thread.turn-interrupt-requested")]
     ThreadTurnInterruptRequested(ThreadTurnInterruptRequestedPayload),
+    #[serde(rename = "thread.turn-steer-requested")]
+    ThreadTurnSteerRequested(ThreadTurnSteerRequestedPayload),
+    #[serde(rename = "thread.turn-unqueue-requested")]
+    ThreadTurnUnqueueRequested(ThreadTurnUnqueueRequestedPayload),
+    #[serde(rename = "thread.messages-unqueued")]
+    ThreadMessagesUnqueued(ThreadMessagesUnqueuedPayload),
+    #[serde(rename = "thread.messages-queue-marked")]
+    ThreadMessagesQueueMarked(ThreadMessagesQueueMarkedPayload),
     #[serde(rename = "thread.task-stop-requested")]
     ThreadTaskStopRequested(ThreadTaskStopRequestedPayload),
     #[serde(rename = "thread.task-background-requested")]
@@ -2402,6 +2497,43 @@ pub enum InternalThreadCommand {
     ConversationRollbackComplete(ThreadConversationRollbackCompleteCommand),
     #[serde(rename = "thread.turn.dispatch-queued")]
     TurnDispatchQueued(ThreadDispatchQueuedTurnCommand),
+    /// Cascade: the reactor takes these queued messages, which no turn has had, out of the conversation.
+    #[serde(rename = "thread.messages.unqueue")]
+    MessagesUnqueue(ThreadMessagesUnqueueCommand),
+    /// Cascade: the reactor says these messages wait in its queue, or were left there with nothing to wait for.
+    #[serde(rename = "thread.messages.mark-queue")]
+    MessagesMarkQueue(ThreadMessagesMarkQueueCommand),
+}
+
+/// Cascade: where messages stand in the chat's queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueMark {
+    /// Waiting for the turn at work to end.
+    Queued,
+    /// Left waiting for nothing: sent only when the person says.
+    Stranded,
+}
+
+/// Cascade: see [`InternalThreadCommand::MessagesMarkQueue`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessagesMarkQueueCommand {
+    pub command_id: CommandId,
+    pub thread_id: ThreadId,
+    pub message_ids: Vec<MessageId>,
+    pub mark: QueueMark,
+    pub created_at: IsoDateTime,
+}
+
+/// Cascade: see [`InternalThreadCommand::MessagesUnqueue`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessagesUnqueueCommand {
+    pub command_id: CommandId,
+    pub thread_id: ThreadId,
+    pub message_ids: Vec<MessageId>,
+    pub created_at: IsoDateTime,
 }
 
 /// Synara `OrchestrationCommand` (orchestration.ts:2053): what the decider takes. A client's

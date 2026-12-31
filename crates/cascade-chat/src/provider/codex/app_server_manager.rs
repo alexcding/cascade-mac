@@ -2659,6 +2659,8 @@ fn to_codex_review_target(target: &ProviderReviewTarget) -> Value {
     match target {
         ProviderReviewTarget::UncommittedChanges => json!({ "type": "uncommittedChanges" }),
         ProviderReviewTarget::BaseBranch { branch } => json!({ "type": "baseBranch", "branch": branch }),
+        ProviderReviewTarget::Commit { sha } => json!({ "type": "commit", "sha": sha, "title": null }),
+        ProviderReviewTarget::Custom { instructions } => json!({ "type": "custom", "instructions": instructions }),
     }
 }
 

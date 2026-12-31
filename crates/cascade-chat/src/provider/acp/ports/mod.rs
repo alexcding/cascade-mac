@@ -6,8 +6,10 @@ pub(crate) mod claude {
             pub mod shared;
         }
     }
+    pub mod claude_code_commands;
     pub mod sdk_to_acp;
     pub mod session_mode;
+    pub mod slash_commands;
 }
 pub(crate) mod codex {
     pub mod permissions {
@@ -15,6 +17,7 @@ pub(crate) mod codex {
         pub mod options;
     }
     pub mod agent_mode;
+    pub mod codex_commands;
     pub mod codex_event_handler;
 }
 

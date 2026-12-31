@@ -21,7 +21,9 @@ import UniformTypeIdentifiers
     }
     struct Menu: Equatable {
         struct Row: Equatable, Identifiable {
-            let id, kind, title: String
+            let id: String
+            var kind: String
+            let title: String
             var detail, trailing, notice, name: String?
             var folder: Bool?
         }
@@ -69,12 +71,21 @@ import UniformTypeIdentifiers
     /// Images still being prepared, in words.
     private(set) var preparing: String?
     private(set) var menu: Menu?
+    /// The rest of the lit command's name, drawn in grey after the caret.
+    private(set) var hint: String?
     private(set) var permission: Permission?
     private(set) var model: Model?
     private(set) var meter: Meter?
     private(set) var thumbnails: [String: NSImage] = [:]
     /// The model panel is up.
     var choosingModel = false
+    /// What a command asked the box to open, until it has.
+    enum Opening: Equatable {
+        case permission
+        /// Lines on what the chat runs with, under the model.
+        case status(title: String, lines: [String])
+    }
+    var opening: Opening?
 
     /// The field on screen, which a view makes and lets go of.
     @ObservationIgnored weak var field: ComposerTextView?
@@ -111,7 +122,7 @@ import UniformTypeIdentifiers
         editable = false
         (text, caret, placeholder, takesFiles) = ("", 0, "", false)
         (action, mode, preparing, menu, permission, model, meter) = (nil, nil, nil, nil, nil, nil, nil)
-        (extras, attachments, thumbnails, choosingModel) = ([], [], [:], false)
+        (extras, attachments, thumbnails, choosingModel, opening) = ([], [], [:], false, nil)
         last = nil
     }
 
@@ -166,6 +177,7 @@ import UniformTypeIdentifiers
     }
     func show(action: Action?) { set(\.action, action) }
     func show(menu: Menu?) { set(\.menu, menu) }
+    func show(hint: String?) { set(\.hint, hint) }
     func show(permission: Permission?) { set(\.permission, permission) }
     func show(model: Model?) { set(\.model, model) }
     func show(meter: Meter?) { set(\.meter, meter) }

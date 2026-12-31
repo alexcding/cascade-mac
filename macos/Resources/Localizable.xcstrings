@@ -940,6 +940,9 @@
         }
       }
     },
+    "[level]" : {},
+    "[message]" : {},
+    "[model]" : {},
     "#%@ is closed without being merged." : {
       "localizations" : {
         "bn" : {
@@ -2269,6 +2272,7 @@
         }
       }
     },
+    "%@ cannot do that here." : {},
     "%@ completed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2346,6 +2350,7 @@
         }
       }
     },
+    "%@ could not be read, so the message stays queued." : {},
     "%@ could not do it." : {
       "localizations" : {
         "bn" : {
@@ -2804,6 +2809,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 有一個計畫待核准"
+          }
+        }
+      }
+    },
+    "%@ has no model called “%@”." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ has no model called “%2$@”."
           }
         }
       }
@@ -3653,6 +3668,7 @@
         }
       }
     },
+    "%@ is asking something in the terminal. Answer that first." : {},
     "%@ is checked out in the main repo, which could not be moved to %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8382,6 +8398,7 @@
       "extractionState" : "manual",
       "shouldTranslate" : false
     },
+    "<name>" : {},
     "<project>/.worktrees/<branch>; ignored by Git through .git/info/exclude." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11787,6 +11804,8 @@
         }
       }
     },
+    "Access: asks first" : {},
+    "Access: full access" : {},
     "Accessibility" : {
       "localizations" : {
         "bn" : {
@@ -30369,6 +30388,7 @@
         }
       }
     },
+    "Choose how hard the model thinks" : {},
     "Choose how often Cascade checks GitHub and Jira for updates." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31133,6 +31153,7 @@
         }
       }
     },
+    "Choose the model" : {},
     "Choose the project folder in Settings to start sessions." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31364,6 +31385,7 @@
         }
       }
     },
+    "Choose what the agent may do without asking" : {},
     "Choose Workspace" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -51102,6 +51124,7 @@
         }
       }
     },
+    "Effort is one of: %@." : {},
     "Element %@ does not take text." : {
       "localizations" : {
         "bn" : {
@@ -57164,6 +57187,7 @@
         }
       }
     },
+    "Folder: %@" : {},
     "Font" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -75836,6 +75860,7 @@
         }
       }
     },
+    "Mention a file" : {},
     "Merge" : {
       "localizations" : {
         "bn" : {
@@ -78207,6 +78232,7 @@
       }
     },
     "Mobile dictation" : {},
+    "Mode: plan" : {},
     "Model" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -78280,6 +78306,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "模型"
+          }
+        }
+      }
+    },
+    "Model: %@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Model: %1$@ %2$@"
           }
         }
       }
@@ -99371,7 +99407,6 @@
       }
     },
     "Pair a Mac" : {
-      "extractionState" : "stale",
       "localizations" : {
         "bn" : {
           "stringUnit" : {
@@ -113951,6 +113986,7 @@
         }
       }
     },
+    "Rename this chat" : {},
     "Rename…" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -128457,6 +128493,7 @@
         }
       }
     },
+    "Show the folder’s changes, untracked files included" : {},
     "Show the repository's issues in Tickets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -132069,6 +132106,8 @@
         }
       }
     },
+    "Start a new chat" : {},
+    "Start a new chat with + in the pane’s tab row, so it knows what the session’s agent knows." : {},
     "Start a run now, outside the schedule." : {
       "localizations" : {
         "bn" : {
@@ -143729,6 +143768,7 @@
         }
       }
     },
+    "The model, access and context of this chat" : {},
     "The native terminal could not provide its configured colors." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -149873,6 +149913,7 @@
         }
       }
     },
+    "There are no changes in this folder." : {},
     "There is no next session." : {
       "localizations" : {
         "bn" : {
@@ -150485,6 +150526,7 @@
         }
       }
     },
+    "This chat" : {},
     "This chat was deleted." : {
       "localizations" : {
         "bn" : {
@@ -152100,6 +152142,8 @@
         }
       }
     },
+    "This model has no effort to set." : {},
+    "This model has no fast mode." : {},
     "This package could not be read." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -157550,6 +157594,7 @@
         }
       }
     },
+    "Turn fast mode on or off" : {},
     "Turn finished" : {
       "localizations" : {
         "bn" : {
@@ -168058,6 +168103,7 @@
         }
       }
     },
+    "Write the new name after /%@." : {},
     "Xcode build cache" : {
       "extractionState" : "manual",
       "localizations" : {

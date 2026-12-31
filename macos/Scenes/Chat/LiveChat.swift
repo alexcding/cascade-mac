@@ -4,7 +4,8 @@ import Observation
 /// A chat of our own with no page: the conversation and the message box a terminal session's chat has (`TerminalChat`), over the
 /// chat backend. Each time the thread moves on it is read again, from the first message shown on, and everything shown is made of what was read; nothing of
 /// it is worked out here twice. A message goes to the engine at once, mid-turn too, which sends it on when the turn ends.
-@MainActor @Observable final class LiveChat: ChatAsking {
+/// It is the ACP bridge's `ChatAgent`: its `/` commands are the bridge's, which runs them (`cascade_chat` `provider::acp::commands`).
+@MainActor @Observable final class LiveChat: ChatAgent {
     let context: ChatPageContext
     let chat: TerminalChat
     let promptDraft = AgentPromptDraft()
@@ -35,6 +36,10 @@ import Observation
     /// What was answered here and the thread still shows as asked.
     private var answered: Set<String> = []
     @ObservationIgnored private var sent: [SentMessage] = []
+    /// Queued messages asked back, with their images as files again, to go into the box once the thread no longer has them;
+    /// one whose turn started meanwhile stays sent.
+    private struct TakingBack { let said: ChatThread.Said; let files: [ChatAttachment]; let thumbnails: [String: NSImage] }
+    @ObservationIgnored private var takingBack: [TakingBack] = []
     @ObservationIgnored private let backend: any ChatPageBackend
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stale = false
@@ -48,7 +53,7 @@ import Observation
     @ObservationIgnored private var dismissed: String?
 
     /// Whose box it is, for what the box is given before the chat is there.
-    private final class Owner { weak var chat: LiveChat? }
+    @MainActor private final class Owner { weak var chat: LiveChat? }
 
     init(context: ChatPageContext, backend: any ChatPageBackend) {
         self.context = context
@@ -60,7 +65,10 @@ import Observation
         let defaults = UserDefaults.standard, key = "chat.draft." + context.threadId, owner = Owner()
         let composer = TerminalComposer(
             box: ChatPageComposer(), place: .init(agent: nil, folder: context.cwd),
-            source: .init(commands: { _, _ in await Self.commands(backend, threadID: context.threadId, folder: context.cwd) },
+            source: .init(commands: { @MainActor _, _ in
+                              guard let chat = owner.chat else { return [] }
+                              return await ChatCommands.menu(for: chat)
+                          },
                           files: { folder, query in
                               // Named, so the chat's own folder is the one read.
                               ComposerCompletion.Source.files(try? await backend.call("projects.searchEntries", params: [
@@ -74,7 +82,8 @@ import Observation
                            }, stop: { try await owner.chat?.stop() }, save: { await Self.keep($0) },
                            history: { owner.chat?.thread?.said.map(\.text) ?? [] }, failed: { owner.chat?.error = $0 },
                            draft: defaults.string(forKey: key) ?? "", keep: { defaults.set($0.isEmpty ? nil : $0, forKey: key) },
-                           other: { owner.chat?.hear($0) }))
+                           other: { owner.chat?.hear($0) },
+                           nextMode: { try await owner.chat?.nextMode() }))
         chat = TerminalChat(transcript: ChatTranscript(), composer: composer, context: context,
                             openLink: { owner.chat?.onEvent(.openLink($0)) }, openFile: { owner.chat?.onEvent(.openFile(path: $0, line: $1)) })
         owner.chat = self
@@ -87,6 +96,8 @@ import Observation
         }
         chat.onThread = { [weak self] in self?.onEvent(.openThread($0)) }
         chat.onReview = { [weak self] turn in self?.perform { try await self?.review(turn) } }
+        chat.onSteer = { [weak self] message in self?.perform { try await self?.steer(message: message) } }
+        chat.onUnqueue = { [weak self] message in self?.perform { try await self?.unqueue(message) } }
         read()
         Task { [weak self] in await self?.readAgents() }
     }
@@ -151,6 +162,7 @@ import Observation
         sent.removeAll { there.contains($0.id.uuidString.lowercased()) }
         chat.receive(snapshot, earlier: earlier, older: older)
         chat.setSending(sent)
+        takeBack(read)
         if read.error == nil { dismissed = nil } else if read.error != dismissed, !read.running { error = read.error }
         refresh()
         guard first else { return }
@@ -187,10 +199,12 @@ import Observation
 
     // MARK: Sending
 
+    /// Mid-turn it goes into the turn at work (steers), as Return does in both CLIs; the engine keeps a command waiting for that
+    /// turn to end, as it runs as a turn of its own.
     private func send(_ text: String, files: [ChatAttachment]) async throws {
         guard !retired, let selection else { throw ChatRPCError(message: String(localized: "Not connected to the backend.")) }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if files.isEmpty, try await runs(text) { return }
+        if files.isEmpty, try await ChatCommands.run(text, on: self, in: chat) { return }
         error = nil
         let message = SentMessage(text: text)
         // Shown as sent while its images are saved.
@@ -210,7 +224,7 @@ import Observation
             }
             try await dispatch("thread.turn.start", [
                 "message": ["messageId": .string(message.id.uuidString.lowercased()), "role": "user", "text": .string(words), "attachments": .array(images)],
-                "modelSelection": Self.json(selection), "dispatchMode": "queue",
+                "modelSelection": Self.json(selection), "dispatchMode": "steer",
                 "runtimeMode": .string(runtimeMode), "interactionMode": .string(interactionMode)])
         } catch {
             sent.removeAll { $0.id == message.id }
@@ -234,16 +248,108 @@ import Observation
         }.value
     }
 
-    /// A command of the app's own, which is no message.
-    private func runs(_ text: String) async throws -> Bool {
-        switch text {
-        case "/plan": try await setInteraction("plan")
-        case "/default": try await setInteraction("default")
-        case "/fork": try await fork()
-        case "/compact": _ = try await backend.call("provider.compactThread", params: ["threadId": .string(context.threadId)])
-        default: return false
+    // MARK: As a `ChatAgent`
+
+    var abilities: ChatAbilities {
+        [.modelPanel, .modelByName, .effort, .fast, .permissions, .plan, .status, .compact, .fork, .newChat, .rename, .changes]
+    }
+
+    func prompt(_ text: String, files: [ChatAttachment]) async throws { try await send(text, files: files) }
+
+    /// The ACP bridge's commands for this chat's agent.
+    func availableCommands() async -> [ChatCommand] {
+        var provider = selection.map { JSONValue.string($0.provider) } ?? .null
+        if provider == .null { provider = (try? await backend.snapshot(threadID: context.threadId))?["thread"]?["modelSelection"]?["provider"] ?? .null }
+        let answer = try? await backend.call("provider.listCommands", params: ["provider": provider, "cwd": .string(context.cwd), "threadId": .string(context.threadId)])
+        return (answer?["commands"]?.array ?? []).compactMap(ChatCommand.init)
+    }
+
+    func setEffort(_ level: String) async throws {
+        let levels = traits?.effortLevels ?? []
+        guard let found = levels.first(where: { $0.value.caseInsensitiveCompare(level) == .orderedSame || $0.label.caseInsensitiveCompare(level) == .orderedSame }) else {
+            throw ChatRPCError(message: levels.isEmpty ? String(localized: "This model has no effort to set.")
+                : String(localized: "Effort is one of: \(levels.map(\.value).joined(separator: ", ")).")) }
+        hear(["type": "effort", "value": .string(found.value)])
+    }
+
+    func setFast(_ on: Bool?) async throws {
+        guard traits?.supportsFastMode == true else { throw ChatRPCError(message: String(localized: "This model has no fast mode.")) }
+        hear(["type": "fastMode", "on": .bool(on ?? !(traits?.fastModeEnabled ?? false))])
+    }
+
+    func setPlan(_ on: Bool) async throws { try await setInteraction(on ? "plan" : "default") }
+
+    /// Shift-Tab: Plan mode on or off, as Codex's CLI has it. Claude's also has accept-edits between, a mode a chat has not.
+    func nextMode() async throws { try await setInteraction(interactionMode == "plan" ? "default" : "plan") }
+
+    func compact() async throws { _ = try await backend.call("provider.compactThread", params: ["threadId": .string(context.threadId)]) }
+
+    func rename(_ title: String) async throws { try await dispatch("thread.meta.update", ["title": .string(title)]) }
+
+    func fork() async throws { try await forkChat(as: nil) }
+
+    /// `/model sonnet`: the model of the chat's agent whose name or slug that is, or begins so.
+    func chooseModel(named words: String) async throws {
+        guard let provider = selection?.provider else { return }
+        if models[provider]?.isEmpty ?? true { modelsRead.remove(provider); await readModels(provider) }
+        let list = models[provider] ?? [], wanted = words.lowercased()
+        let found = list.first { $0.slug.lowercased() == wanted || $0.title.lowercased() == wanted }
+            ?? list.first { $0.slug.lowercased().hasPrefix(wanted) || $0.title.lowercased().hasPrefix(wanted) }
+            ?? list.first { $0.title.lowercased().contains(wanted) }
+        guard let found else {
+            throw ChatRPCError(message: String(localized: "\(agentName) has no model called “\(words)”."))
         }
-        return true
+        try await choose(provider, found.slug, effort: nil)
+    }
+
+    /// What `/status` tells: the model and its effort, the access, the mode and how full the conversation is.
+    var statusLines: [String] {
+        var lines: [String] = []
+        if let selection {
+            let name = models[selection.provider]?.first { $0.slug == selection.model }?.title ?? selection.model
+            lines.append(String(localized: "Model: \(agentName) \(name)") + (traits?.effort.map { " · \($0)" } ?? ""))
+        }
+        lines.append(runtimeMode == "full-access" ? String(localized: "Access: full access") : String(localized: "Access: asks first"))
+        if interactionMode == "plan" { lines.append(String(localized: "Mode: plan")) }
+        if let usage = thread?.usage { lines += Self.meter(usage).lines }
+        lines.append(String(localized: "Folder: \(context.cwd)"))
+        return lines
+    }
+
+    /// Another chat with the same agent and model, in the same folder, empty: `/new`, and `/clear`, which would otherwise start
+    /// a conversation the chat does not know of.
+    func startNew(saying first: String?) async throws {
+        let snapshot = try await backend.snapshot(threadID: context.threadId)
+        guard let source = snapshot["thread"], let selection else { return }
+        // A session pane's chat starts knowing what the session's agent knows, which only the pane's own new chat asks for.
+        if let worktree = source["worktreePath"]?.string, !worktree.isEmpty {
+            throw ChatRPCError(message: String(localized: "Start a new chat with + in the pane’s tab row, so it knows what the session’s agent knows."))
+        }
+        let id = UUID().uuidString.lowercased()
+        var command: [String: JSONValue] = [
+            "projectId": .string(thread?.projectID ?? context.projectId), "title": .string(ChatProject.untitled),
+            "modelSelection": Self.json(selection), "runtimeMode": .string(runtimeMode), "interactionMode": "default"]
+        for name in ["envMode", "branch", "worktreePath", "workingDirectory"] { command[name] = source[name] ?? .null }
+        if command["envMode"] == .null { command["envMode"] = "local" }
+        try await dispatch("thread.create", command, thread: id)
+        if let first, !first.isEmpty {
+            try await dispatch("thread.turn.start", [
+                "message": ["messageId": .string(UUID().uuidString.lowercased()), "role": "user", "text": .string(first), "attachments": []],
+                "modelSelection": Self.json(selection), "dispatchMode": "queue",
+                "runtimeMode": .string(runtimeMode), "interactionMode": "default"], thread: id)
+        }
+        onEvent(.openThread(id))
+    }
+
+    /// The folder's changes, untracked files with them, over the chat as a turn's are.
+    func showChanges() async throws {
+        guard review == nil else { return }
+        let answer = try await backend.call("projects.workingDiff", params: ["threadId": .string(context.threadId), "cwd": .string(context.cwd)])
+        guard !retired, review == nil, let patch = answer["diff"]?.string else { return }
+        guard !patch.isEmpty else { throw ChatRPCError(message: String(localized: "There are no changes in this folder.")) }
+        let model = NativeDocumentFeatureFactory().patch(worktree: context.cwd, baseURL: URL(fileURLWithPath: context.cwd), diff: patch)
+        model.show()
+        review = model
     }
 
     /// Synara's own words for it, as the engine has no turn to take up again.
@@ -255,15 +361,75 @@ import Observation
         }
     }
 
-    private func stop() async throws { try await dispatch("thread.turn.interrupt", ["requestedBy": "user"]) }
+    /// As its CLI stops: Codex's puts what was queued back into the box, Claude's runs the first of it next. Each message shown
+    /// queued is asked back by name, so one this chat has not read yet is not taken without coming back: it runs next.
+    private func stop() async throws {
+        if AgentDrivers.of(chatProvider: selection?.provider)?.stopGivesBackQueued == true {
+            // One whose images could not be read stays queued, and runs next, rather than coming back without them.
+            for said in thread?.queued ?? [] { try? await takeBack(said) }
+        }
+        try await dispatch("thread.turn.interrupt", ["requestedBy": "user"])
+    }
 
-    /// Another chat that knows all of this one, in the same folder.
-    private func fork() async throws {
+    /// A queued message's ×: back into the box, as Up gives one back in the CLIs.
+    func unqueue(_ message: String) async throws {
+        guard let said = ((thread?.queued ?? []) + (thread?.stranded ?? [])).first(where: { $0.id == message }) else { return }
+        try await takeBack(said)
+    }
+
+    /// Asks the engine for a queued message back, its images read first: the message goes with them.
+    private func takeBack(_ said: ChatThread.Said) async throws {
+        guard !takingBack.contains(where: { $0.said.id == said.id }) else { return }
+        var files: [ChatAttachment] = [], thumbnails: [String: NSImage] = [:]
+        for image in said.images {
+            let read = try await backend.call("attachments.read", params: ["attachmentId": .string(image.id)])
+            guard let data = read["dataBase64"]?.string.flatMap({ Data(base64Encoded: $0) }),
+                  let file = await Self.keep(.init(name: image.name, mimeType: read["mimeType"]?.string ?? image.mimeType, data: data)) else {
+                throw ChatRPCError(message: String(localized: "\(image.name) could not be read, so the message stays queued."))
+            }
+            files.append(file)
+            thumbnails[file.id.uuidString] = NSImage(data: data)
+        }
+        // Asked twice meanwhile (a second Escape, × then Stop), it comes back once.
+        guard !takingBack.contains(where: { $0.said.id == said.id }) else { return }
+        takingBack.append(.init(said: said, files: files, thumbnails: thumbnails))
+        do { try await dispatch("thread.turn.unqueue", ["messageId": .string(said.id)]) } catch {
+            takingBack.removeAll { $0.said.id == said.id }
+            throw error
+        }
+    }
+
+    /// The messages asked back that the thread has let go of, into the box in their order; those it no longer has queued but
+    /// still has went to the agent first.
+    private func takeBack(_ read: ChatThread) {
+        guard !takingBack.isEmpty else { return }
+        let there = Set(read.said.map(\.id)), waiting = Set((read.queued + read.stranded).map(\.id))
+        // Those that started meanwhile stay sent; the rest come back together once the thread has let all of them go, in
+        // the order they were sent.
+        takingBack.removeAll { there.contains($0.said.id) && !waiting.contains($0.said.id) }
+        guard !takingBack.contains(where: { there.contains($0.said.id) }) else { return }
+        let back = takingBack
+        takingBack = []
+        guard !back.isEmpty else { return }
+        chat.composer.give(back: back.map(\.said.text).filter { !$0.isEmpty }.joined(separator: "\n"), files: back.flatMap(\.files),
+                           thumbnails: back.reduce(into: [:]) { $0.merge($1.thumbnails) { $1 } })
+    }
+    /// A queued message goes into the turn at work now.
+    func steer(message: String) async throws { try await dispatch("thread.turn.steer", ["messageId": .string(message)]) }
+
+    /// The conversation has an agent of its own for good, as the engine decides it (`bound_provider`).
+    private var started: Bool { thread?.bound == true }
+
+    /// Another chat that knows all of this one, in the same folder; with `selection`, with that agent and model.
+    private func forkChat(as other: ChatThreadShell.ModelSelection?) async throws {
         let snapshot = try await backend.snapshot(threadID: context.threadId)
-        guard let source = snapshot["thread"], let selection else { return }
+        guard let source = snapshot["thread"], let selection = other ?? selection else { return }
         let id = UUID().uuidString.lowercased(), kept = ["role", "text", "attachments", "turnId", "createdAt", "updatedAt"]
+        // What waits in the queue, or was left there, no agent has had: it is not said in the new chat.
+        let unsaid = Set(["queuedMessageIds", "strandedMessageIds"].flatMap { (source[$0]?.array ?? []).compactMap(\.string) })
         let messages: [JSONValue] = (source["messages"]?.array ?? []).compactMap { message in
-            guard let from = message["id"], message["streaming"]?.bool != true, ["user", "assistant"].contains(message["role"]?.string ?? "") else { return nil }
+            guard let from = message["id"], message["streaming"]?.bool != true, ["user", "assistant"].contains(message["role"]?.string ?? ""),
+                  !unsaid.contains(from.string ?? "") else { return nil }
             var copy: [String: JSONValue] = ["messageId": from, "streaming": false, "source": "native"]
             for name in kept { if let value = message[name], value != .null { copy[name] = value } }
             return .object(copy)
@@ -275,7 +441,16 @@ import Observation
         for name in ["envMode", "branch", "worktreePath", "workingDirectory"] { command[name] = source[name] ?? .null }
         if command["envMode"] == .null { command["envMode"] = "local" }
         try await dispatch("thread.fork.create", command, thread: id)
+        // What was being written goes on there.
+        Self.moveDraft(of: context.threadId, to: id, box: chat.composer)
         onEvent(.openThread(id))
+    }
+
+    /// The draft kept for `from` (`chat.draft.<thread>`) becomes `to`'s.
+    private static func moveDraft(of from: String, to: String, box: TerminalComposer) {
+        let text = box.takeText()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        UserDefaults.standard.set(text, forKey: "chat.draft." + to)
     }
 
     private func dispatch(_ type: String, _ what: [String: JSONValue], thread: String? = nil) async throws {
@@ -362,6 +537,12 @@ import Observation
         do { try await dispatch("thread.meta.update", ["modelSelection": Self.json(next)]) } catch { picked = before; await readTraits(); throw error }
     }
     private func choose(_ provider: String, _ model: String, effort: String?) async throws {
+        // A conversation stays with its agent: another one goes on with it in a new chat, told what was said here.
+        if let current = selection?.provider, provider != current, started {
+            var options: JSONValue?
+            if let effort { options = await ChatModelCatalog.shared.setEffort(provider: provider, model: model, runtime: reported[provider] ?? [], options: [:], value: effort) }
+            return try await forkChat(as: .init(provider: provider, model: model, options: options))
+        }
         var options = provider == selection?.provider ? selection?.options : nil
         if let effort, let next = await ChatModelCatalog.shared.setEffort(provider: provider, model: model, runtime: reported[provider] ?? [], options: options ?? [:], value: effort) { options = next }
         try await setSelection(.init(provider: provider, model: model, options: options))
@@ -453,20 +634,6 @@ import Observation
         let percent = usage.percent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(0))) }
         return .init(percent: usage.percent, label: percent ?? tokens(usage.used), title: String(localized: "Context window"),
                      lines: [usage.window.map { String(localized: "\(tokens(usage.used)) of \(tokens($0)) tokens used") } ?? String(localized: "\(tokens(usage.used)) tokens used")])
-    }
-
-    private static func commands(_ backend: any ChatPageBackend, threadID: String, folder: String) async -> [ChatPageComposer.Menu.Row] {
-        let own = [ComposerCompletion.Source.command("plan", detail: String(localized: "Plan before changing anything")),
-                   ComposerCompletion.Source.command("default", detail: String(localized: "Leave plan mode")),
-                   ComposerCompletion.Source.command("compact", detail: String(localized: "Make room in the context window")),
-                   ComposerCompletion.Source.command("fork", detail: String(localized: "Go on in a new chat that knows this one"))]
-        let provider = (try? await backend.snapshot(threadID: threadID))?["thread"]?["modelSelection"]?["provider"] ?? .null
-        let listed = try? await backend.call("provider.listCommands", params: ["provider": provider, "cwd": .string(folder), "threadId": .string(threadID)])
-        let names = Set(own.compactMap(\.name))
-        return own + (listed?["commands"]?.array ?? []).compactMap { command in
-            guard let name = command["name"]?.string, !names.contains(name) else { return nil }
-            return ComposerCompletion.Source.command(name, detail: command["description"]?.string)
-        }
     }
 
     func dismissError() { dismissed = thread?.error; error = nil }

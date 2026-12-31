@@ -1,5 +1,6 @@
 //! Cascade policy lives beside the ports. Drop an override once upstream passes
 //! the corresponding parity test. Nothing here changes external agents' options.
+pub(super) mod commands;
 pub(super) mod permissions;
 pub(super) mod questions;
 mod strict_ask;
