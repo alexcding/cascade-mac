@@ -1,0 +1,116 @@
+name: Tests
+run-name: Tests for ${{ github.ref_name }}
+
+# Tests every branch as it is pushed, with or without a pull request, on GitHub's own Macs. Nothing is
+# signed or released, and it has no secrets. Do not add a pull_request trigger with a runner of ours:
+# this repository is public, so anyone's pull request could then run its code on that Mac.
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**/*.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a branch ends the run before it. Each commit on main keeps its own.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail {0}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  # Test builds are signed to run on the machine that made them, without a certificate.
+  SIGNING: CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/*/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Test the backend
+        run: cargo test --locked --manifest-path crates/cascade-backend/Cargo.toml
+
+  app:
+    name: App
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/*/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      # The terminal and the chat view take minutes to build. Their scripts keep each under a fingerprint of its
+      # source, and build again when it differs.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/Library/Caches/com.alexcding.cascade.build
+          key: views-${{ runner.os }}-${{ hashFiles('crates/opencode-terminal/**', 'crates/cascade-chat-view/**') }}
+          restore-keys: views-${{ runner.os }}-
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project macos/Cascade.xcodeproj -scheme Cascade \
+            -destination platform=macOS,arch=arm64 -derivedDataPath macos/.build/xcode $SIGNING
+      # One at a time: some of the tests depend on timing and fail beside others.
+      - name: Test the app
+        run: |
+          xcodebuild test-without-building -project macos/Cascade.xcodeproj -scheme Cascade \
+            -destination platform=macOS,arch=arm64 -derivedDataPath macos/.build/xcode \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/App.xcresult" $SIGNING
+      # These move the pointer and need a desktop. They do not decide the result until they have proved steady here.
+      - name: Test the interface
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade -testPlan CascadeUI \
+            -destination platform=macOS,arch=arm64 -derivedDataPath macos/.build/xcode \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Interface.xcresult" $SIGNING
+      - name: Say what ran
+        if: always()
+        run: |
+          for name in App Interface; do
+            result="$RUNNER_TEMP/$name.xcresult"
+            [ -d "$result" ] || continue
+            xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          counts = ", ".join("%s %s" % (data.get(key, 0), key[:-5]) for key in ("passedTests", "failedTests", "skippedTests"))
+          print("### %s: %s" % (sys.argv[1], counts))
+          for failure in data.get("testFailures", [])[:20]:
+              print("- `%s`: %s" % (failure.get("testName"), " ".join(str(failure.get("failureText")).split())[:300]))
+          ' "$name" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          # Xcode calls a run of no tests a success.
+          [ "${{ job.status }}" != success ] || xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/App.xcresult" \
+            | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("passedTests", 0) > 1000 else "Too few tests ran.")'
+      - name: Keep the results of a failure
+        if: failure()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: results
+          path: ${{ runner.temp }}/*.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
