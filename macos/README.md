@@ -312,8 +312,8 @@ your existing font and theme choices. Debug has its own saved preferences.
   sources and unsupported layouts fall back to normal Xcode resolution. Existing
   worktree package folders are never replaced. No separate app is required.
   Cascade retains verified package snapshots by project, lockfile and Xcode
-  version. The oldest snapshots are removed first above 5 GiB of logical file
-  sizes. **Clear Build Cache** removes these snapshots only. Settings shows the
+  version, and never deletes them by itself. **Clear Build Cache** removes these
+  snapshots only. Settings shows the
   last package lookup and compiler hit and miss counts from the last successful Run.
   Compilation caching is enabled by default for Cascade’s Run command.
   **Reuse compiled code across worktrees** is experimental and off by default.

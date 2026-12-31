@@ -91,7 +91,6 @@ fn finder_only(line: &str) -> bool {
 }
 
 const STORE: &str = "xcode-package-snapshots-v1";
-const LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
 // Names are scoped to the original checkout, not just a possibly identical lockfile
 // in another repository. Snapshots hold sources only, never compiled products.
@@ -110,57 +109,25 @@ fn entry(data: &Path, main: &Path, pins: &[u8], version: &str) -> Option<PathBuf
     Some(data.join(STORE).join(format!("{key:x}")))
 }
 
-fn bytes(dir: &Path) -> Result<u64> {
-    let mut total = 0u64;
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let size = if item.file_type()?.is_dir() {
-            bytes(&item.path())?
-        } else {
-            item.metadata()?.len()
-        };
-        total = total.saturating_add(size);
-    }
-    Ok(total)
-}
-
-fn prune(root: &Path, limit: u64) -> Result<()> {
+/// Clear Build Cache, asked for by the person. Cascade removes no snapshot by itself, however many
+/// there are; a damaged one is only replaced by a sound copy (`save`).
+pub(crate) fn clear(data: &Path) -> Result<()> {
+    let root = data.join(STORE);
     if !root.try_exists()? {
         return Ok(());
     }
     ensure!(root.symlink_metadata()?.is_dir());
-    let mut entries = Vec::new();
-    let mut total = 0u64;
     for item in fs::read_dir(root)? {
         let item = item?;
         let name = item.file_name();
-        if name.len() != 64
-            || !name.as_bytes().iter().all(u8::is_ascii_hexdigit)
-            || !item.file_type()?.is_dir()
+        if name.len() == 64
+            && name.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            && item.file_type()?.is_dir()
         {
-            continue;
+            fs::remove_dir_all(item.path())?;
         }
-        let path = item.path();
-        let size = fs::read_to_string(path.join("size"))
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(LIMIT + 1);
-        total = total.saturating_add(size);
-        entries.push((item.metadata()?.modified()?, path, size));
-    }
-    entries.sort();
-    for (_, path, size) in entries {
-        if limit > 0 && total <= limit {
-            break;
-        }
-        fs::remove_dir_all(path)?;
-        total = total.saturating_sub(size);
     }
     Ok(())
-}
-
-pub(crate) fn clear(data: &Path) -> Result<()> {
-    prune(&data.join(STORE), 0)
 }
 
 fn save(path: &Path, source: &Path, origin: &Path, replace: bool) -> Result<()> {
@@ -173,15 +140,12 @@ fn save(path: &Path, source: &Path, origin: &Path, replace: bool) -> Result<()> 
     let tmp = tempfile::tempdir_in(root)?;
     let copy = tmp.path().join("SourcePackages");
     clone_directory(source, &copy)?;
-    let size = bytes(&copy)?;
-    ensure!(size <= LIMIT);
-    fs::write(tmp.path().join("size"), size.to_string())?;
     fs::write(tmp.path().join("origin"), origin.as_os_str().as_bytes())?;
     if replace && path.try_exists()? {
         fs::remove_dir_all(path)?;
     }
     fs::rename(tmp.path(), path)?;
-    prune(root, LIMIT)
+    Ok(())
 }
 
 struct Snapshot {
@@ -472,19 +436,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pruning_only_removes_owned_snapshots() {
+    fn clearing_only_removes_owned_snapshots() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join(STORE);
         let keep = root.join("unrelated");
         fs::create_dir_all(&keep).unwrap();
         for name in ["a", "b"] {
-            let path = root.join(name.repeat(64));
-            fs::create_dir(&path).unwrap();
-            fs::write(path.join("size"), "6").unwrap();
+            fs::create_dir(root.join(name.repeat(64))).unwrap();
         }
         std::os::unix::fs::symlink(&keep, root.join("c".repeat(64))).unwrap();
-        prune(&root, 10).unwrap();
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
         clear(tmp.path()).unwrap();
         assert!(keep.exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
