@@ -25,8 +25,6 @@ import Observation
     }
     let clis: CLISettingsViewModel
     let webhooks: WebhookForwardingViewModel
-    let claudeChat: ChatACPSettingsViewModel
-    let codexChat: ChatACPSettingsViewModel
     let worktrees: WorktreeListViewModel
     let remote: RemoteSettingsViewModel
     let testRunners: TestRunnerSettingsViewModel
@@ -68,11 +66,10 @@ import Observation
     init(clis: CLISettingsViewModel, diagnostics: DiagnosticsViewModel, loginItem: LoginItemViewModel, fonts: FontSettingsViewModel,
          resources: ResourceUsageViewModel, fileIcons: FileIconSettingsViewModel, microphone: MicrophoneAccessViewModel,
          webhooks: WebhookForwardingViewModel = WebhookForwardingViewModel(),
-         claudeChat: ChatACPSettingsViewModel = ChatACPSettingsViewModel(.claude), codexChat: ChatACPSettingsViewModel = ChatACPSettingsViewModel(.codex),
          worktrees: WorktreeListViewModel = WorktreeListViewModel(),
          remote: RemoteSettingsViewModel = RemoteSettingsViewModel(),
          testRunners: TestRunnerSettingsViewModel = TestRunnerSettingsViewModel()) {
-        self.clis = clis; self.webhooks = webhooks; self.claudeChat = claudeChat; self.codexChat = codexChat; self.worktrees = worktrees; self.remote = remote; self.testRunners = testRunners; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
+        self.clis = clis; self.webhooks = webhooks; self.worktrees = worktrees; self.remote = remote; self.testRunners = testRunners; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
         self.fonts = fonts
         self.resources = resources; self.fileIcons = fileIcons
     }
@@ -112,14 +109,15 @@ import Observation
         if active && (section == .editor || section == .terminal) { fonts.refresh() } else { _ = fonts.cancelRead() }
         if active && section == .editor { Task { await fileIcons.refresh() } }
         if active && section.usesCLITools {
-            clis.refresh(includeHooks: section == .clis)
-            if section == .clis { webhooks.refresh(); claudeChat.refresh(); codexChat.refresh() }
+            clis.refresh(includeHooks: true)
+            if section == .clis { webhooks.refresh() }
         } else { clis.cancelReads() }
         // Sessions come and go, and a folder can be deleted from under its worktree, so read each time.
         if active && section == .worktrees { worktrees.refresh(); refresh() }
         if active && section == .shortcuts { refreshAgentCatalogs() }
         // Bonjour runs, and Macs not answering are looked for, only while Remote shows.
         remote.setActive(active && section == .remote)
+        remote.setListsDevices(active && section == .notifications)
     }
     /// A CLI's models change with its version, so they are read each time Shortcuts shows.
     private func refreshAgentCatalogs() {
@@ -145,7 +143,7 @@ import Observation
         if value && active && section == .general { loginItem.refresh(); microphone.refresh() }
         if value && active && section == .editor { Task { await fileIcons.refresh() } }
         // A tool installed from a terminal shows up on return, without pressing Refresh.
-        if value && active && section.usesCLITools { clis.refresh(includeHooks: section == .clis) }
+        if value && active && section.usesCLITools { clis.refresh(includeHooks: true) }
     }
     var canSave: Bool { !retired && loaded && dirty && !saving && service != nil && draft.validationError == nil }
     func connect(_ service: any SettingsService) {
@@ -228,14 +226,12 @@ import Observation
         connection = UUID(); cancelRead(); service = nil
     }
     private func cancelRead() { readGeneration = UUID(); task?.cancel(); task = nil; loading = false }
-    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); claudeChat.retire(); codexChat.retire(); worktrees.retire(); remote.retire(); testRunners.retire(); loginItem.retire(); microphone.retire(); fileIcons.retire(); disconnect() }
+    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); worktrees.retire(); remote.retire(); testRunners.retire(); loginItem.retire(); microphone.retire(); fileIcons.retire(); disconnect() }
     func stop() async {
         let read = task; active = false; disconnect(); diagnostics.stop()
         resources.stop()
         let cliReads = clis.disconnect()
         webhooks.disconnect()
-        claudeChat.disconnect()
-        codexChat.disconnect()
         worktrees.disconnect()
         remote.disconnect()
         microphone.setActive(false)

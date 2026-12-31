@@ -60,6 +60,7 @@ pub struct Card {
     el: El,
     ty: Type,
     children: Vec<Content>,
+    /// Border widths: left, top, right, bottom.
     edges: [f32; 4],
     stroke: Option<Color>,
     pos: Option<[Option<f32>; 4]>,
@@ -154,7 +155,9 @@ impl Card {
             strike: t.strike || parent.strike,
         };
         if let Some(c) = self.stroke {
-            self.el = self.el.border_sides(self.edges, c)
+            // Kept left, top, right, bottom; Rune takes them top, right, bottom, left, as CSS does.
+            let [l, t, r, b] = self.edges;
+            self.el = self.el.border_sides([t, r, b, l], c)
         }
         if let Some([l, t, r, b]) = self.pos {
             self.el = self.el.pin(l, t, r, b)

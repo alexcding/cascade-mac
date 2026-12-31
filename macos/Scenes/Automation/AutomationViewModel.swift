@@ -37,6 +37,9 @@ import Observation
     /// New pipelines in the order they were started; the list shows them after the saved ones.
     private(set) var newKeys: [String] = []
     private(set) var loading = false
+    /// The list has been read once. Only a first read shows the spinner: an empty list read again is still an empty list, and
+    /// showing the spinner each time someone came back to it flickered the page (empty, spinner, empty).
+    @ObservationIgnored private var loaded = false
     private(set) var saving = false
     private(set) var saved = false
     private(set) var error: String?
@@ -182,7 +185,7 @@ import Observation
         if refreshing { refreshAgain = true; return }
         refreshing = true
         let token = generation
-        loading = automations.isEmpty
+        loading = !loaded
         Task { [weak self] in
             defer {
                 if let self, self.generation == token {
@@ -198,7 +201,7 @@ import Observation
                 let (items, current) = try await (list, settings)
                 guard let self, !self.retired, self.generation == token else { return }
                 if let catalog { self.catalog = catalog }
-                self.automations = items; self.settings = current; self.loading = false; self.error = nil
+                self.automations = items; self.settings = current; self.loading = false; self.loaded = true; self.error = nil
                 self.reconcileDraft()
                 // Keep following a run while edits to the schedule are settling.
                 if self.panel == .runs || self.baseline?.isProjectRun == true || self.activeWorker != nil {

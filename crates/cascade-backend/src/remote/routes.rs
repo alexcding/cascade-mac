@@ -49,6 +49,30 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+pub struct NotifiedBody {
+    wanted: bool,
+}
+
+#[cfg(test)]
+impl NotifiedBody {
+    pub(crate) fn off() -> Self {
+        Self { wanted: false }
+    }
+}
+
+/// `POST /api/remote/clients/{id}/notifications` `{wanted}`: Settings → Notifications' switch for a paired device,
+/// the same that the device's own switch sets (`listener::notifications`); the last one said stands.
+pub async fn notify_client(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<NotifiedBody>) -> ApiResult<Value> {
+    local_only(&headers)?;
+    if !store::clients(&state.db).await?.iter().any(|client| client.id == id) {
+        return Err(ApiError::not_found("Not found"));
+    }
+    store::set_notified(&state.db, &id, body.wanted).await?;
+    state.publish(crate::Event::RemoteClients);
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// `POST /api/remote/tunnel` with a paired device's offer, as the app read it from iCloud →
 /// `{candidates}`: where this Mac may be reached, for the app to write as the answer.
 pub async fn tunnel(State(state): State<AppState>, headers: HeaderMap, Json(offer): Json<super::punch::Offer>) -> ApiResult<Value> {

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# The program Codex's chats go through over ACP (docs/ACP-CHAT.md), as one helper with a runtime of its
+# The program scheduled Codex automations run over ACP (docs/ACP-WORKERS.md), as one helper with a runtime of its
 # own, so nobody needs Node: codex-acp as its makers publish it, compiled with Bun. Both are pinned here
 # and checked before use; what was built is kept until a pin moves.
 #
 #   build-codex-acp.sh <Cascade.app> [signing identity]     puts it into the app's Contents/Helpers
 #
-# CODEX_ACP must agree with `AcpAgent::install` (crates/cascade-chat/src/provider/acp/mod.rs) and
-# `ManagedCLI.installCommand`, and macos/licenses/codex-acp-NOTICES with the packages it is built from. Before moving it,
-# run the live tests (docs/ACP-CHAT.md).
+# CODEX_ACP must agree with docs/ACP-WORKERS.md, and macos/licenses/codex-acp-NOTICES with the packages it is built from.
 set -euo pipefail
 
 CODEX_ACP="2.18.0"

@@ -61,11 +61,6 @@ pub async fn set_config(
     if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
         state.worker_stops.cancel_matching(None);
     }
-    for (setting, agent) in crate::chat::EXTERNAL_ACP {
-        if let Some(on) = object.get(setting) {
-            state.chat.set_external_acp(agent, on == true || on == "true");
-        }
-    }
     for key in object.keys() {
         if let Some(id) = key.strip_prefix("board_query_") {
             state.poller.invalidate(id).await;

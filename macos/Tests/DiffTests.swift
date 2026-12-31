@@ -19,6 +19,26 @@ actor DiffFixture: DiffService {
     }
 }
 
+/// Peeked at by the chat's quick menu: read while hidden, and only then, so the menu offers Changes only where there are some.
+@MainActor @Test func aDiffPeekedAtIsReadWhileItIsHidden() async throws {
+    let service = DiffFixture()
+    let model = DiffViewModel(worktree: "/tmp/diff-peek", baseURL: URL(string: "http://127.0.0.1:3000")!, service: service)
+    #expect(!model.hasChanges && !model.hasNoChanges)
+    model.peeking = true
+    await model.waitForRefresh()
+    #expect(model.hasChanges)
+    #expect(await service.calls == 1)
+    model.peeking = true
+    await model.waitForRefresh()
+    #expect(await service.calls == 1, "told again, it reads nothing more")
+    // Shown and hidden again while peeked at, a read cut short is made again.
+    model.show(); model.hide()
+    await model.waitForRefresh()
+    #expect(model.hasChanges && model.snapshot != nil)
+    model.disconnect()
+    #expect(!model.peeking && !model.hasChanges)
+}
+
 @MainActor @Test func diffRefreshCoalescesRetainsLastSuccessAndRejectsHiddenReplies() async throws {
     let service = DiffFixture()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: service)

@@ -68,7 +68,23 @@ pub(crate) fn changed(state: &AppState, before: &Map<String, Value>, now: &Map<S
     });
 }
 
+/// Settings → Notifications' kinds, as the app keeps them in the config: on unless turned off.
+pub(crate) const DONE: &str = "notify_agent_done";
+pub(crate) const ASKS: &str = "notify_agent_asks";
+
+async fn wanted(state: &AppState, news: &News) -> bool {
+    let key = if *news == News::Asks { ASKS } else { DONE };
+    state.db.config_value(key).await.ok().flatten().as_deref() != Some("false")
+}
+
 async fn tell(state: &AppState, news: Vec<(String, News)>) -> anyhow::Result<()> {
+    let mut kept = Vec::with_capacity(news.len());
+    for (task, said) in news {
+        if wanted(state, &said).await {
+            kept.push((task, said));
+        }
+    }
+    let news = kept;
     if news.is_empty() || state.remote.running.lock().await.is_none() {
         return Ok(());
     }

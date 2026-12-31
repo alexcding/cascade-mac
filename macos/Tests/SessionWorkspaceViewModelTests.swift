@@ -777,6 +777,8 @@ import WebKit
         service.state.editorLabel = "Open in Xcode"
         service.state.terminal = TerminalSession()
         service.state.connected = true; service.state.canPresent = true
+        // Changes are offered only once the worktree is read to have some.
+        service.state.diff = DiffViewModel(worktree: "/tmp/glass", baseURL: URL(string: "http://127.0.0.1:3000")!, service: DiffFixture())
         let file = TestPaths.macos.appendingPathComponent("web/chat/test/fixtures/claude-turn-with-approval.json")
         service.thread = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["done"]?["thread"])
         model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
@@ -801,8 +803,9 @@ import WebKit
             }
         }
         var menu: SessionQuickMenu? { views(SessionQuickMenu.self, in: page).first }
-        try await settle { menu.map { !$0.isHidden && $0.frame.height > 0 } ?? false }
+        try await settle { menu.map { !$0.isHidden && views(HoverTile.self, in: $0).count == 4 } ?? false }
         let shown = try XCTUnwrap(menu)
+        XCTAssertTrue(service.state.diff?.peeking == true, "read behind the strip while it is up")
         XCTAssertTrue(!shown.isHidden && shown.frame.maxX == page.bounds.width - SessionQuickMenu.trailing && shown.frame.minY == SessionQuickMenu.top, "\(shown.frame)")
         var rows: [HoverTile] { views(HoverTile.self, in: shown) }
         XCTAssertTrue(rows.map { $0.accessibilityIdentifier() } == ["session-quick-editor", "session-quick-run", "session-quick-changes", "session-quick-pull-request"])

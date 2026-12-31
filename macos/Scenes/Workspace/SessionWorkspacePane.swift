@@ -24,8 +24,9 @@ import AppKit
     private var suggestions: AddressSuggestionList?
     private var tabs: PaneTabRow?
     private let zone = NSView()
-    private let rule = PaintedView(.separatorColor)
-    private let topRule = PaintedView(.separatorColor)
+    /// The pane's lines are the colour of its line against the screen (`PaneColumnController`'s edge).
+    private let rule = PaintedView(Theme.palette.border.nsColor)
+    private let topRule = PaintedView(Theme.palette.border.nsColor)
     private var observing: [Observing] = []
 
     init(context: WorkspaceContext, model: SessionWorkspaceViewModel, onScreen: Bool = false) {

@@ -244,6 +244,8 @@ private final class PaneColumnController: NSViewController {
     /// A paired Mac's session has no workspace here: its pane stands over the deck, there while
     /// the column shuts too, so the last session's is not seen in its place.
     private var remote: (id: ObjectIdentifier, page: NSViewController)?
+    /// A device pixel of the pane's own at its leading edge, against the split view's divider, which is one device pixel in the
+    /// screen's last: together a point. AppKit's alone was too faint; a point of ours beside it made a point and a half.
     private let edge = PaintedView(Theme.palette.border.nsColor)
     private var observing: Observing?
 
@@ -257,8 +259,6 @@ private final class PaneColumnController: NSViewController {
         view = PaintedView(.windowBackgroundColor)
         addChild(deck)
         deck.view.fill(view)
-        edge.frame = NSRect(x: 0, y: 0, width: Theme.Size.hairline, height: view.bounds.height)
-        edge.autoresizingMask = [.height]
         view.addSubview(edge)
         observing = Observing { [weak self] in self?.update() }
     }
@@ -276,6 +276,11 @@ private final class PaneColumnController: NSViewController {
         page.view.fill(view)
         view.addSubview(edge)
         remote = (ObjectIdentifier(session), page)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        edge.frame = NSRect(x: 0, y: 0, width: 1 / (view.window?.backingScaleFactor ?? 2), height: view.bounds.height)
     }
 
     isolated deinit { observing?.end() }

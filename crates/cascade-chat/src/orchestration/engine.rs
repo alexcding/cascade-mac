@@ -49,7 +49,7 @@ use crate::{
         attachment_projection::{
             attachment_relative_path, resolve_attachment_path_by_id, resolve_attachment_relative_path, StoredAttachment,
         },
-        acp::{AcpAgent, ExternalAcp},
+        acp::AcpAgent,
         driver::ChatDriver,
         process::Spawner,
     },
@@ -72,12 +72,6 @@ pub const STREAMING_SAVE_INTERVAL: Duration = Duration::from_millis(250);
 /// How many threads the engine keeps in memory beyond those with work in flight; the least
 /// recently used idle one is let go past it, and read again from `chat.db` when next needed.
 pub const MAX_IDLE_THREADS_IN_MEMORY: usize = 32;
-/// As Alma's (`acpsession/manager.go`): an external ACP agent, which is two or three processes, is ended once
-/// it has done nothing this long, and sooner when more than this many wait. The next message resumes it.
-pub const AGENT_IDLE: Duration = Duration::from_secs(10 * 60);
-pub const IDLE_AGENTS_KEPT: usize = 4;
-pub const AGENT_IDLE_PAST_KEPT: Duration = Duration::from_secs(2 * 60);
-const IDLE_AGENTS_CHECK: Duration = Duration::from_secs(60);
 
 /// What the engine needs from its host.
 pub struct ChatEngineConfig {
@@ -87,8 +81,6 @@ pub struct ChatEngineConfig {
     pub spawner: Arc<dyn Spawner>,
     /// The providers; `None` is Claude and Codex, reading attachments from `data_dir/attachments`.
     pub adapters: Option<Vec<Arc<dyn ProviderAdapter>>>,
-    /// Which providers launch an external ACP helper; read as each starts.
-    pub external_acp: ExternalAcp,
     /// Hears every [`ChatEngineEvent`], on the engine's task: it must not block.
     pub publish: Arc<dyn Fn(ChatEngineEvent) + Send + Sync>,
     /// How checkpoints run git; `None` is the `git` on `PATH`.
@@ -107,7 +99,6 @@ impl ChatEngineConfig {
             data_dir: data_dir.into(),
             spawner: Arc::new(crate::provider::process::ProcessSpawner),
             adapters: None,
-            external_acp: Default::default(),
             publish,
             git: None,
             text_generation: None,
@@ -178,7 +169,6 @@ enum Request {
     ShellSnapshot { reply: oneshot::Sender<Result<OrchestrationShellSnapshot>> },
     Conversations { reply: oneshot::Sender<Result<HashSet<String>>> },
     RunningTurn { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<TurnId>>> },
-    ExternalAcp { thread_id: ThreadId, reply: oneshot::Sender<Option<bool>> },
     LiveTurnPatch {
         thread_id: ThreadId,
         turn_id: TurnId,
@@ -215,7 +205,7 @@ impl ChatEngine {
         let store = ChatStore::open(&config.data_dir.join("chat.db"))?;
         let adapters: Vec<Arc<dyn ProviderAdapter>> = config.adapters.unwrap_or_else(|| {
             [AcpAgent::Claude, AcpAgent::Codex].into_iter()
-                .map(|agent| Arc::new(ChatDriver::new(agent, &attachments_dir, config.external_acp.of(agent).clone())) as Arc<dyn ProviderAdapter>)
+                .map(|agent| Arc::new(ChatDriver::new(agent, &attachments_dir)) as Arc<dyn ProviderAdapter>)
                 .collect()
         });
         let live_diff: HashSet<String> = adapters
@@ -431,11 +421,6 @@ impl ChatEngine {
         self.ask(|reply| Request::RunningTurn { thread_id, reply }).await?
     }
 
-    /// Whether the thread uses an external ACP helper, or `None` with no session running.
-    pub async fn external_acp(&self, thread_id: ThreadId) -> Result<Option<bool>> {
-        self.ask(|reply| Request::ExternalAcp { thread_id, reply }).await
-    }
-
     /// Appends `activity` to the thread for `turn_id`, as Synara's gateway does with
     /// `thread.activity.append` once `assertCallerTurnActive` holds: refused unless that turn is
     /// still the thread's running one, checked on the engine's task with the append, so a turn
@@ -461,8 +446,6 @@ impl ChatEngine {
 
 /// What a provider call or a git operation running beside the engine reports back.
 pub(super) enum Internal {
-    /// The agent of session `generation`, last heard at `heard`, is at nothing.
-    AgentIdle { thread_id: ThreadId, generation: String, heard: Instant },
     TurnSent {
         thread_id: ThreadId,
         generation: String,
@@ -620,8 +603,6 @@ pub(super) struct LiveSession {
     /// has told it. Its cursor is not recorded meanwhile, so a session that ends first is followed
     /// by one that starts anew and is told, not by one that resumes the empty conversation.
     pub lacks_history: Option<HistoryLoss>,
-    /// When something was last asked of it or heard from it.
-    pub heard: Instant,
 }
 
 /// Synara `ProviderContextLifecycleReason`, those Cascade can tell.
@@ -683,8 +664,6 @@ impl Actor {
         mut internal: mpsc::UnboundedReceiver<Internal>,
         mut runtime: mpsc::Receiver<ProviderRuntimeEvent>,
     ) {
-        let mut check = tokio::time::interval(IDLE_AGENTS_CHECK);
-        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let shutdown_reply = loop {
             let deadline = self.entries.values().filter_map(|e| e.flush_at).min();
             let flush = async move {
@@ -702,7 +681,6 @@ impl Actor {
                 Some(message) = internal.recv() => self.on_internal(message).await,
                 Some(event) = runtime.recv() => self.on_runtime(event).await,
                 _ = flush => self.flush_due().await,
-                _ = check.tick() => self.ask_idle_agents(),
             }
             self.evict_idle();
         };
@@ -769,9 +747,6 @@ impl Actor {
             }
             Request::Conversations { reply } => {
                 let _ = reply.send(self.store.provider_conversation_ids().await);
-            }
-            Request::ExternalAcp { thread_id, reply } => {
-                let _ = reply.send(self.live_session(&thread_id).map(|live| live.handle.uses_external_acp()));
             }
             Request::RunningTurn { thread_id, reply } => {
                 let running = |thread: &OrchestrationThread| {
@@ -1212,43 +1187,6 @@ impl Actor {
         }
     }
 
-    /// Asks external ACP agents that have been at rest too long whether they are at nothing.
-    fn ask_idle_agents(&self) {
-        let now = Instant::now();
-        let resting = self.sessions.iter().filter(|(id, live)| live.handle.uses_external_acp() && live.handle.is_alive() && self.at_rest(id));
-        let mut resting: Vec<_> = resting.map(|(id, live)| (live.heard, id, live)).collect();
-        resting.sort_by_key(|(heard, ..)| *heard);
-        let past_kept = resting.len().saturating_sub(IDLE_AGENTS_KEPT);
-        for (at, (heard, id, live)) in resting.into_iter().enumerate() {
-            let quiet = now.duration_since(heard);
-            if quiet < AGENT_IDLE && (at >= past_kept || quiet < AGENT_IDLE_PAST_KEPT) {
-                continue;
-            }
-            let (handle, internal) = (live.handle.clone(), self.internal.clone());
-            let (thread_id, generation) = (id.clone(), live.generation.clone());
-            tokio::spawn(async move {
-                if handle.is_idle().await.unwrap_or(false) {
-                    let _ = internal.send(Internal::AgentIdle { thread_id, generation, heard });
-                }
-            });
-        }
-    }
-
-    /// Whether nothing is asked of a thread's session, or about to be.
-    pub(super) fn at_rest(&self, thread_id: &ThreadId) -> bool {
-        self.entries.get(thread_id).is_some_and(|entry| {
-            let working = entry.thread.as_ref().and_then(|thread| thread.session.as_ref()).is_none_or(|session| {
-                session.active_turn_id.is_some() || matches!(session.status, OrchestrationSessionStatus::Starting | OrchestrationSessionStatus::Running)
-            });
-            !working
-                && entry.queue.is_empty()
-                && entry.reservation.is_none()
-                && entry.deferred_turn_starts.is_empty()
-                && !entry.edit_in_flight
-                && Arc::strong_count(&entry.lease) == 1
-        })
-    }
-
     async fn stop_all_sessions(&mut self) {
         let stops: Vec<_> = self
             .sessions
@@ -1273,9 +1211,6 @@ impl Actor {
             {
                 return;
             }
-        }
-        if let Some(live) = self.sessions.get_mut(&thread_id) {
-            live.heard = Instant::now();
         }
         if let Err(error) = self.load(&thread_id).await {
             tracing::warn!(thread = %thread_id, "chat: could not load a thread for a provider event: {error:#}");
@@ -1375,7 +1310,6 @@ impl Actor {
     async fn on_internal(&mut self, message: Internal) {
         let thread_id = match &message {
             Internal::TurnSent { thread_id, .. }
-            | Internal::AgentIdle { thread_id, .. }
             | Internal::Interrupted { thread_id, .. }
             | Internal::Responded { thread_id, .. }
             | Internal::StopFailed { thread_id, .. }

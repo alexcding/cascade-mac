@@ -2466,10 +2466,6 @@ impl ClaudeSessionContext {
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(self.set_runtime_mode(mode).await);
             }
-            // Asked only of an agent driven over ACP.
-            SessionCommand::IsIdle { reply } => {
-                let _ = reply.send(Ok(false));
-            }
             SessionCommand::Stop { reply } => {
                 self.stop_session_internal(true, None).await;
                 let _ = reply.send(Ok(()));

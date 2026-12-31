@@ -11,8 +11,10 @@ final class PageTitle: NSView {
     static let leadingInset: CGFloat = 16
     /// The longest a title is drawn, before it is cut.
     static let maxWidth: CGFloat = 400
-    /// Every screen's title, a session's too: 15 points, as `NSWindow` sets its visible title, but medium where that is semibold.
-    static let font = NSFont.systemFont(ofSize: 15, weight: .medium)
+    /// Every screen's title, a session's too: 15 points in the label colour, unblended, as `NSWindow` draws its visible title
+    /// in a unified toolbar (measured on macOS 27), but regular where that is semibold. Blended with the toolbar's material it
+    /// came out grey.
+    static let font = NSFont.systemFont(ofSize: 15, weight: .regular)
 
     struct Icon {
         var image: NSImage?
@@ -29,7 +31,7 @@ final class PageTitle: NSView {
     /// What it takes shown whole.
     var wholeWidth: CGFloat { Self.leadingInset + min(ceil(label.intrinsicContentSize.width), Self.maxWidth) + (icon == nil ? 0 : 26) + before.wholeWidth }
 
-    private let label = NSTextField(labelWithString: "")
+    private let label = TitleLabel(labelWithString: "")
     private let picture = IconButton()
     private let before = TitleProject()
 
@@ -118,4 +120,9 @@ final class TitleProject: NSStackView {
     }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : press == nil ? super.hitTest(point) : self }
     override func mouseDown(with event: NSEvent) { if let press { press() } else { super.mouseDown(with: event) } }
+}
+
+/// A title's words, which the toolbar's material does not blend, as the system's own title is not.
+final class TitleLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
 }

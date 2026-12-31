@@ -197,7 +197,7 @@ final class AddressField: NSTextField {
     var ended: () -> Void = {}
     init() {
         super.init(frame: .zero)
-        font = .systemFont(ofSize: 15)
+        font = .systemFont(ofSize: 13)
         isBordered = false
         drawsBackground = false
         focusRingType = .none

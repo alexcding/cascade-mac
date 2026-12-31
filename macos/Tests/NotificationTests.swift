@@ -174,3 +174,17 @@ private func activity(_ stamp: String, type: String = "pr_merged", url: String =
     let failed = try event("hooks_update_failed", ["cli": "claude", "error": "invalid JSON"])
     #expect(failed.title == "Could not update the Claude Code hooks" && failed.body == "invalid JSON")
 }
+
+@MainActor @Test func reviewRequestsTurnedOffAreHeardButNotTold() async {
+    let recorder = RecordingNotifications(), store = NotificationStore()
+    store.configure(recorder)
+    store.receiveReviews([], sound: "system")
+    store.receiveReviews([review()], sound: "system", enabled: false)
+    await store.waitForDelivery()
+    #expect(recorder.notices.isEmpty && recorder.sounds.isEmpty)
+    // Turned on again: only a request made since is told.
+    store.receiveReviews([review(), review(2)], sound: "system")
+    await store.waitForDelivery()
+    #expect(recorder.notices.map(\.number) == [2])
+    store.retire()
+}

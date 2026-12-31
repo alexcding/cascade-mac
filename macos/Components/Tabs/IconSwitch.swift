@@ -15,8 +15,10 @@ final class IconSwitch: NSView {
     }
     private let tabs: SystemTabs?
     private let pill: PillBar?
+    private let name: String
 
     init(label: String, identifier: String) {
+        name = identifier
         tabs = SystemTabs(label: label, identifier: identifier)
         pill = tabs == nil ? PillBar(label: label, identifier: identifier, glass: true) : nil
         super.init(frame: .zero)
@@ -34,6 +36,14 @@ final class IconSwitch: NSView {
         needsLayout = true
     }
     override var intrinsicContentSize: NSSize { tabs?.whole ?? pill?.intrinsicContentSize ?? .zero }
+    /// Where segment `id` is drawn, in the window's coordinates: the chat's quick menu hangs under the toolbar's Chat.
+    func frameInWindow(of id: String) -> NSRect? {
+        if let tabs { return tabs.frame(of: id).map { tabs.convert($0, to: nil) } }
+        func named(_ view: NSView) -> NSView? {
+            view.accessibilityIdentifier() == "\(name)-\(id)" ? view : view.subviews.lazy.compactMap(named).first
+        }
+        return pill.flatMap(named).map { $0.convert($0.bounds, to: nil) }
+    }
     override func layout() {
         super.layout()
         tabs?.fit(bounds)
@@ -89,6 +99,13 @@ private final class SystemTabs: NSSegmentedControl {
         }
         self.selection = selection
         mark()
+    }
+    /// Where a segment is, the segments standing together in the middle of the control.
+    func frame(of id: String) -> NSRect? {
+        guard let index = segments.firstIndex(where: { $0.id == id }), index < segmentCount else { return nil }
+        let widths = (0..<segmentCount).map { width(forSegment: $0) }
+        let x = (bounds.width - widths.reduce(0, +)) / 2 + widths[..<index].reduce(0, +)
+        return NSRect(x: x, y: 0, width: widths[index], height: bounds.height)
     }
     /// Short of room, the segments share what there is.
     func fit(_ bounds: NSRect) {

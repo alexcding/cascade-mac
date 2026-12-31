@@ -3,8 +3,8 @@ import AppKit
 /// Settings → Integrations: the tools Cascade runs, what they report back, and how often GitHub and Jira are asked.
 @MainActor enum CLISettings {
     static func sections(_ model: SettingsViewModel) -> [FormSection] {
-        [setup(model.clis), tools(model.clis), webhooks(model.webhooks, clis: model.clis), hooks(model.clis), statusLine(model.clis),
-         codexPermissions(), chats(model.claudeChat, clis: model.clis), chats(model.codexChat, clis: model.clis), polling(model), jira(model)]
+        // The agents' hooks, Codex's permissions and the chats' ACP switches are under Agents (`AgentAccountSettings`).
+        [setup(model.clis), tools(model.clis), webhooks(model.webhooks, clis: model.clis), statusLine(model.clis), polling(model), jira(model)]
     }
 
     /// Reopens the first-run welcome. A card of its own at the top of the page: it covers the tools
@@ -127,7 +127,7 @@ import AppKit
         .caption(String(localized: "Show context usage for Claude Code sessions started outside Cascade. Sessions started here already report it. Your existing status line is preserved."))
     }
 
-    private static func hooks(_ model: CLISettingsViewModel) -> FormSection {
+    static func hooks(_ model: CLISettingsViewModel) -> FormSection {
         let problem = NSTextField.problem(), message = NSTextField.row(color: Theme.palette.textSecondary.nsColor)
         let section = FormSection(String(localized: "Workflow hooks"), rows: [
             NSTextField.caption(String(localized: "Hooks report when an agent starts and finishes a turn. Installing or removing hooks preserves your other configuration."))])
@@ -151,41 +151,11 @@ import AppKit
 
     /// Codex's approvals in the sessions the app launches: `--yolo` (on by default) asks nothing and runs
     /// unsandboxed, so no permission prompt stops a session. Off, Codex asks as its own config says.
-    private static func codexPermissions() -> FormSection {
+    static func codexPermissions() -> FormSection {
         let title = String(localized: "Never ask for permission (--yolo)")
         return FormSection(String(localized: "Codex permissions"), rows: [
             FormRow(title, [PreferenceSwitch.make(CodexDriver.yoloKey, standard: true, label: title, identifier: "settings-codex-yolo")]),
             NSTextField.caption(String(localized: "Codex terminal sessions started here run commands without asking and without its sandbox, whatever your config.toml sets. Turn off to have Codex ask as config.toml says. Applies to sessions started or resumed after the change; chats still ask."))])
-    }
-
-    /// External compatibility override. Standalone chats use the native Rust adapter by default.
-    private static func chats(_ model: ChatACPSettingsViewModel, clis: CLISettingsViewModel) -> FormSection {
-        let words: (section: String, title: String, caption: String, missing: String) = switch model.agent {
-        case .claude:
-            (String(localized: "Claude chats"), String(localized: "Use external ACP for Claude chats"),
-             String(localized: "Chats use built-in ACP by default. Enable claude-agent-acp for the next session."),
-             String(localized: "Install claude-agent-acp or turn off external ACP."))
-        case .codex:
-            (String(localized: "Codex chats"), String(localized: "Use external ACP for Codex chats"),
-             String(localized: "Chats use built-in ACP by default. Enable codex-acp for the next session. Ask mode always uses built-in ACP."),
-             String(localized: "Install codex-acp or turn off external ACP."))
-        }
-        let use = SwitchButton(label: words.title, identifier: model.agent == .claude ? "settings-claude-acp" : "settings-codex-acp", turned: { _ in })
-        use.turned = { [weak model, weak use] value in
-            Task { await model?.setUsesExternalACP(value); if let model { use?.isOn = model.usesExternalACP ?? false } }
-        }
-        let missing = NSTextField.caption(words.missing, color: Theme.palette.warn.nsColor), problem = NSTextField.caption(color: Theme.palette.warn.nsColor, selectable: true)
-        let section = FormSection(words.section, rows: [FormRow(words.title, about: words.caption, [use])])
-        section.add(tool(model.program, clis, in: section))
-        section.add(missing)
-        section.add(problem)
-        section.follow { [weak section] in
-            use.isOn = model.usesExternalACP ?? false
-            use.isEnabled = model.usesExternalACP != nil && !model.saving
-            section?.hide(missing, !(model.usesExternalACP == true && clis.availability[model.program.rawValue]?.present == false))
-            section?.say(problem, model.error)
-        }
-        return section
     }
 
     // MARK: - Polling and Jira

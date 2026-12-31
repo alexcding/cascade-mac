@@ -8,6 +8,8 @@ import Observation
     @ObservationIgnored var actionBinding = UUID()
     public let notifications: NotificationStore
     private(set) var activityNotify: Bool
+    /// Settings → Notifications: what is told, and the Dock's badge.
+    private(set) var notifyKinds: NotificationKinds
     private(set) var reviewSound: String
     private(set) var prs: [TrayPR] = []
     private(set) var trayError: String?
@@ -126,6 +128,7 @@ import Observation
         usageAgent = saved.usageAgent
         defaultAgent = saved.defaultAgent
         activityNotify = saved.activityNotify
+        notifyKinds = NotificationKinds(preferences)
         reviewSound = saved.reviewSound
         gitClient = saved.gitClient
         fileIconTheme = saved.fileIconTheme
@@ -233,7 +236,7 @@ import Observation
         if self.prs != prs { self.prs = prs }
         let pending = prs.filter(\.pendingReview)
         if pendingReviews != pending { pendingReviews = pending }
-        notifications.receiveReviews(prs, sound: reviewSound)
+        notifications.receiveReviews(prs, sound: reviewSound, enabled: notifyKinds.reviews)
         trayError = nil
         trayUpdated = Date()
     }
@@ -354,6 +357,12 @@ import Observation
         activityNotify = enabled
         let value = enabled ? "on" : "off"
         preferences.set(value, forKey: "native.activityNotify")
+        settingsError = nil
+    }
+
+    func setNotify(_ kind: NotificationKinds.Kind, _ on: Bool) {
+        notifyKinds[kind] = on
+        preferences.set(on, forKey: kind.key)
         settingsError = nil
     }
 

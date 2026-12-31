@@ -116,6 +116,18 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     return model
 }
 
+/// An empty list is shown as empty each time the page is come back to, never behind the spinner again: that flickered the page.
+@MainActor @Test func comingBackToAnEmptyListShowsNoSpinner() async throws {
+    let service = AutomationFixture(automations: [], catalog: fixtureCatalog())
+    let model = await connectedAutomation(service)
+    #expect(model.automations.isEmpty && !model.loading)
+    model.setVisible(false)
+    model.setVisible(true)
+    #expect(!model.loading, "read again behind what is shown")
+    model.refresh()
+    #expect(!model.loading)
+}
+
 @MainActor @Test func automationConnectLoadsListCatalogAndSettingsAndOpensNothing() async throws {
     let service = AutomationFixture(automations: [fixtureAutomation(id: "a1", name: "First"),
                                                   fixtureAutomation(id: "a2", name: "Second")],

@@ -382,7 +382,8 @@ private final class TabCell: NSView {
     var contentWidth: CGFloat = 0 { didSet { if contentWidth != oldValue { needsLayout = true } } }
     var leaving = false
     /// Set once, as it is made.
-    var flat = false { didSet { title.font = .systemFont(ofSize: flat ? 15 : 13) } }
+    /// The pane's row draws its tabs' titles as its Changes / History switch and its address are, at 13 points.
+    var flat = false
 
     private let plate = PaintedView()
     private let face = TabFace()

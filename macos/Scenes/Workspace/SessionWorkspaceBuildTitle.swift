@@ -173,7 +173,7 @@ final class SessionWorkspaceBuildTitle: NSView {
         }
         var items: [NSMenuItem] = []
         if let title = model.editorLabel {
-            items.append(named(MenuCommand(title, symbol: "hammer", image: InstalledAppIcon.menuImage(forEditor: model.editorID), enabled: model.canOpenExternal) { [model] in model.openEditor() }, "build-open-editor"))
+            items.append(named(MenuCommand(title, symbol: "hammer", image: EditorIcon.image(model.editorID, side: 16), enabled: model.canOpenExternal) { [model] in model.openEditor() }, "build-open-editor"))
         }
         items.append(running
             ? named(MenuCommand(String(localized: "Stop"), symbol: "stop.fill") { [model] in Task { await model.stopBuild() } }, "build-stop")

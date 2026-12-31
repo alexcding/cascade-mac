@@ -122,11 +122,11 @@ private struct SettingsFontFixture: CodeFontCatalog {
     await model.stop()
 }
 
-@MainActor @Test func browsingDataClearsOnlyFromTheBrowserSection() async throws {
+@MainActor @Test func browsingDataClearsOnlyFromTheGeneralSection() async throws {
     let runtime = SettingsRuntimeFixture(), model = settingsFixtureModel()
     let coordinator = SettingsCoordinator(model: model, runtime: runtime)
     model.setActive(true)
-    model.section = .browser
+    model.section = .general
     model.clearBrowsingData(.history)
     for _ in 0..<300 where runtime.cleared != [.history] || model.clearingBrowsingData != nil {
         try await Task.sleep(for: .milliseconds(10))
@@ -134,7 +134,7 @@ private struct SettingsFontFixture: CodeFontCatalog {
     #expect(runtime.cleared == [.history] && model.clearingBrowsingData == nil)
     #expect(model.browsingDataNotice == BrowsingDataScope.history.clearedNotice)
     // Anywhere else the clear is cancelled before it reaches the runtime.
-    model.section = .general
+    model.section = .terminal
     model.clearBrowsingData(.websiteData)
     #expect(model.clearingBrowsingData == nil)
     try await Task.sleep(for: .milliseconds(50))

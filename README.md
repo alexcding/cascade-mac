@@ -50,7 +50,7 @@ and connect GitHub, Jira, or an agent later.
 Removing a task also removes its worktree. Back up any changes you want to keep first.
 
 > [!WARNING]
-> **Before using Codex**, check **Settings → Integrations → Codex permissions**.
+> **Before using Codex**, check **Settings → Agents → Codex permissions**.
 > Cascade starts and resumes Codex terminal sessions with `--yolo` by default,
 > skipping approval prompts and disabling the Codex sandbox. Turn off **Never ask
 > for permission** to use your Codex settings. Standalone Codex chats still ask for approval.
@@ -195,8 +195,8 @@ Interactive tasks need no agent SDK. Project Automation uses
 [Agent Client Protocol (ACP) adapters](docs/ACP-WORKERS.md#set-up-an-adapter).
 Standalone chats also support ACP.
 
-Open **Settings → Integrations** to check sign-ins, rerun setup, or install
-agent hooks for status updates and in-chat prompts.
+Open **Settings → Integrations** to check sign-ins or rerun setup, and
+**Settings → Agents** to install agent hooks for status updates and in-chat prompts.
 
 | Tool | Setup |
 | --- | --- |

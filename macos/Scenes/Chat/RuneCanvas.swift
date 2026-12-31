@@ -133,6 +133,9 @@ private extension NSScreen {
         layer.host = self
         // Keep the previous frame at its native scale if a drawable is late.
         layer.contentsGravity = .topLeft
+        // Its colours are sRGB, as the web pages they are taken from (GitHub's, ChatGPT's). A Metal layer has no colour space
+        // of its own, and Rune keeps that, so a wide-gamut display took them as its own and showed them too vivid.
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         return layer
     }
     override var isFlipped: Bool { true }

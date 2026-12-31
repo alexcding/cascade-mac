@@ -145,8 +145,84 @@ extension ActivityEvent {
     }
 }
 
+/// Settings → Notifications: each kind on unless turned off. The agents' two are told to the backend too, which pushes to paired
+/// devices by them (`remote/news.rs`).
+struct NotificationKinds: Equatable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case agentDone, agentAsks, reviews, dockBadge
+        var key: String { "native.notify.\(rawValue)" }
+        /// The backend's config key, for the kinds it pushes by.
+        var configKey: String? {
+            switch self {
+            case .agentDone: "notify_agent_done"
+            case .agentAsks: "notify_agent_asks"
+            case .reviews, .dockBadge: nil
+            }
+        }
+    }
+    var agentDone = true, agentAsks = true, reviews = true, dockBadge = true
+
+    init() {}
+    init(_ preferences: UserDefaults) {
+        for kind in Kind.allCases { self[kind] = preferences.object(forKey: kind.key) as? Bool ?? true }
+    }
+    subscript(kind: Kind) -> Bool {
+        get {
+            switch kind {
+            case .agentDone: agentDone
+            case .agentAsks: agentAsks
+            case .reviews: reviews
+            case .dockBadge: dockBadge
+            }
+        }
+        set {
+            switch kind {
+            case .agentDone: agentDone = newValue
+            case .agentAsks: agentAsks = newValue
+            case .reviews: reviews = newValue
+            case .dockBadge: dockBadge = newValue
+            }
+        }
+    }
+    /// What the backend is told.
+    var config: [String: String] {
+        Dictionary(uniqueKeysWithValues: Kind.allCases.compactMap { kind in kind.configKey.map { ($0, self[kind] ? "true" : "false") } })
+    }
+}
+
+/// What a session's agent has for someone: it asks, or a turn of it ended unseen. Told once each, as `remote/news.rs` tells a
+/// paired device; a session not seen before is new to the app, not news.
+struct AgentNewsTracker {
+    enum News: Equatable, Sendable {
+        case asks
+        case finished(String)
+    }
+    private var last: [String: News?] = [:]
+
+    static func news(_ state: RemoteSessionStatus) -> News? {
+        if state.needsInput { return .asks }
+        guard state.done == true, !state.busy, let id = state.completionID, !id.isEmpty else { return nil }
+        return .finished(id)
+    }
+
+    /// The sessions with news in `states` that they did not have last time.
+    mutating func consume(_ states: [String: RemoteSessionStatus]) -> [(id: String, news: News)] {
+        let now = states.mapValues(Self.news)
+        defer { last = now }
+        return now.compactMap { id, news in
+            guard let news, let was = last[id], was != news else { return nil }
+            return (id, news)
+        }.sorted { $0.id < $1.id }
+    }
+
+    /// The sessions waiting on someone: asking, or ended unseen. The Dock's badge counts them.
+    static func waiting(_ states: [String: RemoteSessionStatus]) -> Int {
+        states.values.count { news($0) != nil }
+    }
+}
+
 struct NativeNotice: Identifiable, Equatable, Sendable {
-    enum Kind: String, Sendable { case review, activity }
+    enum Kind: String, Sendable { case review, activity, agent }
     var id = UUID().uuidString
     let kind: Kind
     let title: String
@@ -156,6 +232,8 @@ struct NativeNotice: Identifiable, Equatable, Sendable {
     var number: Int?
     /// The activity event's type (`pr_merged`, `sync_failed`, …) — picks the toast's glyph.
     var eventType: String? = nil
+    /// An agent's notice: the session it is of, which a click shows.
+    var task: String? = nil
 }
 
 enum NotificationPermission: String, Sendable {

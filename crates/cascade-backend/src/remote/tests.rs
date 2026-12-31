@@ -1956,8 +1956,35 @@ async fn a_device_that_is_not_looking_has_the_app_tell_it() {
     settle().await;
     assert_eq!(told(), [json!({ "type": "remote-news", "task": "s1", "asks": false, "places": [id] })]);
 
-    assert_eq!(call(&status, "POST", "/api/notifications", Some(&token), Some(json!({ "wanted": false }))).await.0, 200);
+    // Settings → Notifications' kinds: a finished turn turned off, a question still told.
+    let config = json!({ super::news::DONE: "false" });
+    state.db.set_config(config.as_object().unwrap()).await.unwrap();
     report(json!({ "s1": { "done": true, "completionId": "t2" } })).await;
+    settle().await;
+    assert!(told().is_empty(), "finished turns are off");
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    settle().await;
+    assert_eq!(told().len(), 1, "questions are still on");
+    let config = json!({ super::news::DONE: "true" });
+    state.db.set_config(config.as_object().unwrap()).await.unwrap();
+
+    // The Mac's switch for the device is the device's own: either turns it off.
+    let clients = super::store::clients(&state.db).await.unwrap();
+    assert!(clients.iter().any(|client| client.id == id && client.notified));
+    let headers = axum::http::HeaderMap::new();
+    let off = super::routes::NotifiedBody::off();
+    let _ = super::routes::notify_client(axum::extract::State(state.clone()), headers.clone(), axum::extract::Path(id.clone()), axum::Json(off)).await.unwrap();
+    assert!(super::store::clients(&state.db).await.unwrap().iter().all(|client| !client.notified));
+    report(json!({ "s1": { "done": true, "completionId": "t3" } })).await;
+    settle().await;
+    assert!(told().is_empty(), "turned off at the Mac");
+    let missing = super::routes::notify_client(axum::extract::State(state.clone()), headers, axum::extract::Path("nobody".into()), axum::Json(super::routes::NotifiedBody::off())).await;
+    assert!(missing.is_err(), "only a paired device");
+
+    assert_eq!(call(&status, "POST", "/api/notifications", Some(&token), Some(json!({ "wanted": true }))).await.0, 200);
+    assert!(super::store::clients(&state.db).await.unwrap().iter().any(|client| client.id == id && client.notified), "and back on from the device");
+    assert_eq!(call(&status, "POST", "/api/notifications", Some(&token), Some(json!({ "wanted": false }))).await.0, 200);
+    report(json!({ "s1": { "done": true, "completionId": "t4" } })).await;
     settle().await;
     assert!(told().is_empty());
 }

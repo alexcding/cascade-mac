@@ -595,7 +595,7 @@ async fn native_ask_compacts_the_existing_thread_without_prompting_the_model() {
     let spawner = ScriptedSpawner::new();
     let thread_id = ThreadId::new("compact-ask");
     let (sink, mut events) = mpsc::channel(64);
-    let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir(), Default::default());
+    let driver = ChatDriver::new(AcpAgent::Codex, std::env::temp_dir());
     let handle = driver.start_session(start_input(&thread_id, "/tmp/probe", RuntimeMode::ApprovalRequired), sink, Arc::new(spawner.clone()));
     let (mut cli, _exit) = ScriptedCli::new(timeout(WAIT, spawner.next()).await.unwrap());
     let request = cli.expect_request("initialize").await;

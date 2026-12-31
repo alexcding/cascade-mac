@@ -15,7 +15,6 @@
 use std::{path::PathBuf, time::Duration};
 
 use serde_json::{json, Value};
-use tokio::time::Instant;
 
 use crate::{
     checkpointing::store::{
@@ -30,7 +29,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::{acp::adapter::{COMPACT, GONE}, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
+    provider::{adapter::ProviderSessionHandle, codex::COMPACT, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -123,8 +122,6 @@ struct EnsureOptions {
     model_selection: Option<ModelSelection>,
     provider_options: Option<ProviderStartOptions>,
     runtime_mode: Option<RuntimeMode>,
-    /// No message comes with it.
-    at_rest: bool,
 }
 
 /// Why a session could not be had. `reconfigure` is Synara's `session/reconfigure` validation
@@ -378,19 +375,6 @@ impl Actor {
         });
     }
 
-    /// Ends an agent that is at nothing, unless something came since it was asked. Its conversation stays
-    /// the chat's, and the chat shows nothing of it: what the session still says is a gone one's.
-    fn end_idle_agent(&mut self, ctx: &mut Ctx, generation: &str, heard: Instant) {
-        let same = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.generation == generation && live.heard == heard);
-        if !same || !self.at_rest(&ctx.thread_id) {
-            return;
-        }
-        let Some(live) = self.sessions.remove(&ctx.thread_id) else { return };
-        tracing::info!(thread = %ctx.thread_id, "chat: an agent at rest was ended; the next message resumes its conversation");
-        self.generations.insert(ctx.thread_id.clone(), uuid::Uuid::new_v4().to_string());
-        self.stop_in_background(&ctx.thread_id, live.handle, false, None);
-    }
-
     /// Synara `clearSessionResumeCursor` (PS:4560): stop the CLI and forget its conversation, so
     /// the next turn starts a fresh one. Also how a rollback reaches a provider here: Claude's
     /// rollback is this in Synara, and the session handle has no native Codex rollback.
@@ -469,8 +453,7 @@ impl Actor {
             let provider_changed = live.provider != desired_provider;
             let workspace_changed = live.cwd != cwd;
             let options_changed = live.provider_options != provider_options;
-            let external_acp = live.handle.uses_external_acp();
-            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection, external_acp);
+            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection);
             if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed) {
                 // Both providers switch models in session: the next turn carries the model.
                 let live = self.sessions.get_mut(&thread_id).expect("checked live");
@@ -551,14 +534,11 @@ impl Actor {
                 model_selection: desired_selection.clone(),
                 provider_options,
                 lacks_history,
-                heard: Instant::now(),
             },
         );
-        // Synara `bindSessionToThread`: a session that is connecting shows as starting. One over ACP connects with
-        // its first message.
+        // Synara `bindSessionToThread`: a session that is connecting shows as starting.
         let current = thread.session.as_ref().map(|s| s.status);
-        let connects = !(options.at_rest && handle.uses_external_acp());
-        if connects && current != Some(OrchestrationSessionStatus::Starting) {
+        if current != Some(OrchestrationSessionStatus::Starting) {
             let now = now_iso();
             if let Some(session) = self.session_with(&thread_id, |session| {
                 session.status = OrchestrationSessionStatus::Starting;
@@ -672,12 +652,10 @@ impl Actor {
                 !matches!(s.status, OrchestrationSessionStatus::Stopped | OrchestrationSessionStatus::Starting)
                     && s.active_turn_id.is_none()
             });
-        let Some(before) = self.live_session(&ctx.thread_id).filter(|_| idle).map(|live| live.generation.clone()) else { return };
-        match self.ensure_session(ctx, EnsureOptions { at_rest: true, ..options }) {
-            Ok(ensured) if ensured.generation != before && ensured.handle.uses_external_acp() => {
-                // Nothing runs yet, and the next message starts one with the settings of then.
-                self.sessions.remove(&ctx.thread_id);
-            }
+        if !idle || self.live_session(&ctx.thread_id).is_none() {
+            return;
+        }
+        match self.ensure_session(ctx, options) {
             Ok(_) => {}
             Err(error) => tracing::warn!(thread = %ctx.thread_id, "chat: could not reconcile the session: {}", error.detail),
         }
@@ -834,18 +812,12 @@ impl Actor {
             return;
         }
         let options = EnsureOptions {
-            at_rest: false,
             model_selection: payload.model_selection.clone(),
             provider_options: payload.provider_options.clone(),
             runtime_mode: Some(payload.runtime_mode),
         };
         let session = match self.ensure_session(ctx, options) {
-            Ok(session) => {
-                if let Some(live) = self.sessions.get_mut(&ctx.thread_id) {
-                    live.heard = Instant::now();
-                }
-                session
-            }
+            Ok(session) => session,
             Err(error) => {
                 self.turn_start_failed(ctx, &payload, &error.detail, error.reconfigure);
                 return;
@@ -1057,7 +1029,7 @@ impl Actor {
                     self.drain_queued_turns(ctx);
                 }
             }
-            Err(detail) if !retried && (detail.contains(GONE) || is_stale_claude_resume_error(&detail)) => {
+            Err(detail) if !retried && is_stale_claude_resume_error(&detail) => {
                 // Synara's stale-resume retry (PCR:3591): forget the conversation and send again.
                 self.reset_provider_conversation(ctx);
                 let message = self
@@ -2174,7 +2146,6 @@ impl Actor {
             Internal::TurnSent { generation, payload, native_steer, retried, recap, result, .. } => {
                 self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, result)
             }
-            Internal::AgentIdle { generation, heard, .. } => self.end_idle_agent(ctx, &generation, heard),
             Internal::Interrupted { turn_id, generation, latest_turn, outcome, .. } => {
                 self.on_interrupted(ctx, turn_id, generation, latest_turn, outcome)
             }
@@ -2274,7 +2245,7 @@ async fn take_back_ranges(
 
 /// Synara `claudeSelectionRequiresRestart` (shared/model.ts:931): a Claude session is spawned
 /// with its maximum effort and its auto-compact window, so a change to either restarts it.
-fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection, external_acp: bool) -> bool {
+fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection) -> bool {
     let ModelSelection::ClaudeAgent(next) = next else { return false };
     let ModelSelection::ClaudeAgent(previous) = previous else { return true };
     let profile = |selection: &ClaudeModelSelection| {
@@ -2282,8 +2253,6 @@ fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSele
         (
             options.and_then(|o| o.effort) == Some(crate::contracts::model::ClaudeCodeEffort::Max),
             options.and_then(|o| o.auto_compact_window.clone().or_else(|| o.context_window.clone())),
-            // ACP has no option for it: it is said as the session starts.
-            options.and_then(|o| o.thinking).filter(|_| external_acp),
         )
     };
     profile(previous) != profile(next)

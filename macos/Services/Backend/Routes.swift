@@ -149,6 +149,10 @@ public enum Routes {
     public static func remoteClient(_ value: String) -> String {
         "/api/remote/clients/\(encodeComponent(value))"
     }
+    public static let REMOTE_CLIENT_NOTIFICATIONS = "/api/remote/clients/:id/notifications"
+    public static func remoteClientNotifications(_ value: String) -> String {
+        "/api/remote/clients/\(encodeComponent(value))/notifications"
+    }
     public static let REMOTE_PAIRING = "/api/remote/pairing"
     public static let REMOTE_PEERS = "/api/remote/peers"
     public static let REMOTE_PEERS_PAIR = "/api/remote/peers/pair"

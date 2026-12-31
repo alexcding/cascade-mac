@@ -43,6 +43,10 @@ import Observation
     private(set) var error: String?
     private(set) var retired = false
     private(set) var active = false
+    /// Settings → Notifications shows the paired devices' switches: they are read, and read again as they change, with no Bonjour.
+    private(set) var listsDevices = false
+    /// The devices whose switch is being saved.
+    private(set) var notifying: Set<String> = []
 
     @ObservationIgnored private var service: (any RemoteServing)?
     @ObservationIgnored private var generation = UUID()
@@ -79,7 +83,7 @@ import Observation
         saving = false; pairing = false; inviting = false; error = nil; pairError = nil
         clearPairing()
         if service == nil { status = nil; clients = []; peers = []; setInvitations([]); return }
-        if active { refresh() }
+        if active || listsDevices { refresh() }
     }
 
     /// The section is shown, or stopped being: Bonjour and the tries follow it.
@@ -225,6 +229,24 @@ import Observation
         clearPairing()
     }
 
+    func setListsDevices(_ value: Bool) {
+        guard !retired, listsDevices != value else { return }
+        listsDevices = value
+        if value, !active { refresh() }
+    }
+
+    /// Whether a paired device is told when an agent finishes or asks. Its own switch says the same, and the last one said stands.
+    func setNotified(_ client: RemoteClient, _ wanted: Bool) async {
+        guard !retired, let service, !notifying.contains(client.id) else { return }
+        notifying.insert(client.id)
+        defer { notifying.remove(client.id) }
+        do {
+            try await service.notify(client: client.id, wanted: wanted)
+            if let index = clients.firstIndex(where: { $0.id == client.id }) { clients[index].notified = wanted }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
     func revoke(_ client: RemoteClient) async {
         guard !retired, let service else { return }
         do { try await service.revoke(client: client.id) } catch { self.error = error.localizedDescription }
@@ -272,7 +294,9 @@ import Observation
     func receive(_ event: ServerEvent) {
         guard !retired, service != nil else { return }
         switch event.type {
-        case "remote-clients", "remote-peers", "remote-host", "remote-invitations":
+        case "remote-clients":
+            if active || listsDevices { refresh() }
+        case "remote-peers", "remote-host", "remote-invitations":
             if active { refresh() }
         case "remote-pairing":
             readWindow()

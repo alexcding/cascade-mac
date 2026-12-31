@@ -70,6 +70,8 @@ pub(crate) struct Client {
     /// The invitation it, or the client it replaced, was let in by: what its place in iCloud is named for.
     /// Its own id for one never invited.
     pub place: String,
+    /// It is told when an agent finishes or asks (`news`), as the device or this Mac's Settings last said.
+    pub notified: bool,
 }
 
 /// A new paired client, and the token it is given; only the token's hash is stored.
@@ -115,11 +117,19 @@ pub(crate) async fn clients(db: &Database) -> rusqlite::Result<Vec<Client>> {
         .call(|conn| {
             let mut statement =
                 conn.prepare(
-                    "SELECT id, label, created_at, last_seen_at, COALESCE(invitation, id) FROM remote_clients
+                    "SELECT id, label, created_at, last_seen_at, COALESCE(invitation, id),
+                            EXISTS(SELECT 1 FROM remote_notified notified WHERE notified.client = id) FROM remote_clients
                      LEFT JOIN remote_guests ON client = id ORDER BY created_at",
                 )?;
             let rows = statement.query_map([], |row| {
-                Ok(Client { id: row.get(0)?, label: row.get(1)?, created_at: row.get(2)?, last_seen_at: row.get(3)?, place: row.get(4)? })
+                Ok(Client {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    created_at: row.get(2)?,
+                    last_seen_at: row.get(3)?,
+                    place: row.get(4)?,
+                    notified: row.get(5)?,
+                })
             })?;
             rows.collect()
         })

@@ -53,6 +53,16 @@ struct APIDiffService: DiffService {
     private(set) var snapshot: DiffSnapshot?
     /// Read, and there is nothing in it. A commit's patch is never this: it says so itself.
     var hasNoChanges: Bool { error == nil && snapshot.map { $0.revision != nil && $0.diff.isEmpty && $0.untracked.isEmpty } == true }
+    /// Read, and there is something in it.
+    var hasChanges: Bool { error == nil && snapshot.map { !$0.diff.isEmpty || !$0.untracked.isEmpty } == true }
+    /// Something else on screen tells of these changes (the chat's quick menu): the worktree is watched and read while the
+    /// diff itself is hidden too, and only then. A look, as everything that reads is.
+    @ObservationIgnored var peeking = false {
+        didSet {
+            guard peeking != oldValue, !active else { return }
+            if peeking { startWatching(); refresh(quietly: true) } else { watcher?.stop(); watcher = nil }
+        }
+    }
     private(set) var loading = false
     private var loadError: String?
     var error: String? { loadError ?? actions?.error }
@@ -107,7 +117,7 @@ struct APIDiffService: DiffService {
     func requestActions() { onAction(.showActions) }
     func connect(baseURL: URL, service: any DiffService) {
         task?.cancel(); task = nil; generation = UUID(); loading = false; refreshAgain = false; self.service = service
-        if active { refresh() }
+        if active { refresh() } else if peeking { refresh(quietly: true) }
     }
     func show() {
         active = true
@@ -125,7 +135,7 @@ struct APIDiffService: DiffService {
         watcher = watch { [weak self] in self?.filesChanged() }
     }
     private func filesChanged() {
-        guard active else { return }
+        guard active || peeking else { return }
         if task == nil { refresh(quietly: true) } else { refreshAgain = true }
     }
     /// `quietly`: a refresh the worktree asked for, not the user. One that fails — git mid-checkout or
@@ -139,7 +149,7 @@ struct APIDiffService: DiffService {
             defer {
                 if self.generation == generation {
                     loading = false; task = nil
-                    if refreshAgain, active { refreshAgain = false; refresh(quietly: true) }
+                    if refreshAgain, active || peeking { refreshAgain = false; refresh(quietly: true) }
                 }
             }
             do {
@@ -206,12 +216,15 @@ struct APIDiffService: DiffService {
     /// Off screen: stop asking for changes, but keep the page and its last render, so showing it
     /// again — this pane or its session — is immediate. `show` then looks for newer changes.
     func hide() {
+        let reading = task != nil
         active = false; onAction(.hide); actions?.cancelDiscard(); task?.cancel(); task = nil
         generation = UUID(); loading = false; refreshAgain = false
-        watcher?.stop(); watcher = nil
+        // Still told of elsewhere: watched on, and a read this cut short is made again.
+        if peeking { if reading { refresh(quietly: true) } } else { watcher?.stop(); watcher = nil }
     }
     /// The model is going away, and its page with it.
     func disconnect() {
+        peeking = false
         presentation.active = false; reviewing = false; hide(); service = nil; showsActions = false
         page?.close(); page = nil; pendingReveal = nil
         snapshot = nil; changedFiles = []; loadError = nil

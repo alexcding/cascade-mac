@@ -444,7 +444,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         viewport = viewport.live_offset(&s.bounce);
     } else {
         let ink = s.ink();
-        viewport = viewport.scroll_bar_styled(
+        viewport = viewport.scroll_bar_styled(overlay(
             ScrollBarStyle::native(ink.dim, ink.muted)
                 .track_inset(BAR_INSET)
                 .min_thumb(MIN_THUMB)
@@ -452,7 +452,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
                 .width(7.)
                 .hover_width(11.)
                 .inside(),
-        );
+        ));
     }
     let mut page = col()
         .w_full()
@@ -528,6 +528,17 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         }
     }
     page
+}
+
+/// An overlay scroller as the Mac's: shown while the view scrolls and while the pointer holds or is over its thumb, kept up
+/// three quarters of a second after, then faded (Rune's kit timings, which copy `NSScroller`'s). `native` alone shows it the
+/// whole time the pointer is over the view.
+pub(crate) fn overlay(style: rune_kit::ScrollBarStyle) -> rune_kit::ScrollBarStyle {
+    use rune::{Anim, Curve, Spring};
+    style
+        .scroll_only()
+        .hold(std::time::Duration::from_millis(750))
+        .fade(Anim::new(Curve::Spring(Spring::new(0.14, 0.))), Anim::new(Curve::Spring(Spring::new(0.28, 0.))))
 }
 
 #[cfg(test)]

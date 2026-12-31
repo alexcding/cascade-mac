@@ -115,21 +115,22 @@ struct APISettingsService: SettingsService {
     func agentCatalog(cli: String) async -> AgentCatalog? { await api.agentCatalog(cli: cli) }
 }
 
-/// General holds the app appearance, startup and behaviour preferences; Browser is the embedded
-/// browser's data; Terminal is
+/// General holds the app appearance, startup and behaviour preferences and the embedded browser's data; Notifications is what is
+/// told, here and to paired devices, and the Dock's badge; Agents is the agents' terminal logins, their workflow hooks, Codex's
+/// permissions; Terminal is
 /// everything the terminal surface is configured from, including its own font; Text Editor is the
 /// code font, the code themes and the editor's preview; Worktrees is where a session's worktree
 /// is made and what it gets on the way; CLIs carries every tool connection
-/// including Jira; Agent Accounts manages terminal logins; System is the read-only diagnostics; Activity is the event log, which has its
+/// including Jira; System is the read-only diagnostics; Activity is the event log, which has its
 /// own coordinator and is not a form.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general = "General", browser = "Browser", worktrees = "Worktrees", terminal = "Terminal", editor = "Text Editor", clis = "Integrations",
-         accounts = "Agent Accounts", voice = "Voice", shortcuts = "Shortcuts", remote = "Remote", testRunners = "Test Runners", system = "System", activity = "Activity"
+    case general = "General", accounts = "Agents", notifications = "Notifications", worktrees = "Worktrees", terminal = "Terminal", editor = "Text Editor",
+         clis = "Integrations", voice = "Voice", shortcuts = "Shortcuts", remote = "Remote", testRunners = "Test Runners", system = "System", activity = "Activity"
     var id: String { rawValue }
     var usesCLITools: Bool { self == .clis || self == .accounts }
 }
 
-/// What "Clear…" under Browser removes. History is the app's own visit list; website
+/// What "Clear…" under General → Browsing data removes. History is the app's own visit list; website
 /// data is everything WebKit stores for the embedded browser (cookies, caches, local storage).
 enum BrowsingDataScope: String, CaseIterable, Identifiable, Sendable {
     case history, websiteData
