@@ -70,10 +70,27 @@ struct TestRunnerDiscovery: Sendable {
         _ = try await run(["pair", alias], input: invitation)
     }
 
-    private func run(_ arguments: [String], input: String? = nil) async throws -> String {
+    /// Brings that Mac's copy of this repository up to date, so the session's first test sends only its changes.
+    func mirror(alias: String, folder: URL) async throws {
+        guard Self.validAlias(alias), executable.lastPathComponent == "mbt" else { throw CocoaError(.fileReadCorruptFile) }
+        _ = try await run(["mirror", "--host", alias], in: folder)
+    }
+
+    /// Whether a worktree has an Xcode project to test, near its top.
+    static func holdsXcodeProject(_ folder: URL) -> Bool {
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        while let item = files?.nextObject() as? URL {
+            if ["xcodeproj", "xcworkspace"].contains(item.pathExtension) { return true }
+            if files?.level ?? 0 >= 3 { files?.skipDescendants() }
+        }
+        return false
+    }
+
+    private func run(_ arguments: [String], input: String? = nil, in folder: URL? = nil) async throws -> String {
         let process = Process(), output = Pipe(), stdin = Pipe()
         process.executableURL = executable
         process.arguments = arguments
+        if let folder { process.currentDirectoryURL = folder }
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = stdin

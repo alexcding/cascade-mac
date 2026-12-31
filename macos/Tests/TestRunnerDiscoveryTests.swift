@@ -40,6 +40,25 @@ struct TestRunnerDiscoveryTests {
         #expect(hosts == [.init(alias: "lab", address: "lab.local:4000", nearby: true)])
     }
 
+    @Test func aNewSessionsProjectIsCopiedFromItsFolder() async throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = directory.appendingPathComponent("tree")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        #expect(!TestRunnerDiscovery.holdsXcodeProject(folder))
+        try files.createDirectory(at: folder.appendingPathComponent("mac/App.xcodeproj"), withIntermediateDirectories: true)
+        #expect(TestRunnerDiscovery.holdsXcodeProject(folder))
+        let tool = TestRunnerDiscovery(executable: directory.appendingPathComponent("mbt"))
+        try "#!/bin/sh\necho \"$*\" > ran\n".write(to: tool.executable, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.executable.path)
+        try await tool.mirror(alias: "mini", folder: folder)
+        #expect(try String(contentsOf: folder.appendingPathComponent("ran"), encoding: .utf8) == "mirror --host mini\n")
+        await #expect(throws: (any Error).self) { try await tool.mirror(alias: "bad;name", folder: folder) }
+        // The earlier TestRelay build has no such command.
+        await #expect(throws: (any Error).self) { try await TestRunnerDiscovery(executable: directory.appendingPathComponent("testrelay")).mirror(alias: "mini", folder: folder) }
+    }
+
     /// A tool that never answers, its output held open by a helper of its own.
     @MainActor @Test func aToolThatHangsIsEndedAndSaidSo() async throws {
         let files = FileManager.default

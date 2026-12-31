@@ -12,7 +12,7 @@ import AppKit
     /// Which view is up. A page and a file are one view each for every tab of their kind: another identity would move
     /// the web views to another host, or lose the tree's place.
     private enum Content: Hashable {
-        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), device, shell(String, ObjectIdentifier?), prompt(String), chat(String), output(ObjectIdentifier?), blank
+        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), device, shell(String, ObjectIdentifier?), prompt(String), chat(String), output(ObjectIdentifier?), tests, blank
         /// Its view costs more to make than to keep.
         var stays: Bool {
             switch self { case .review, .file, .page, .files: true; default: false }
@@ -61,6 +61,7 @@ import AppKit
                 let shell = model.shell(for: tab)
                 return shell == nil && !model.startsShell(tab) ? .prompt(tab.id) : .shell(tab.id, shell.map(ObjectIdentifier.init))
             case .chat: return .chat(tab.id)
+            case .tests: return .tests
             case .output: return .output(model.buildOutput.map(ObjectIdentifier.init))
             }
         case nil: return .blank
@@ -118,6 +119,7 @@ import AppKit
             partView = PaneNote.terminal(model.terminalPrompt) { [model] in model.startShell(tab) }
         case (.chat, .tool(let tab)): part = PaneChatController(tab: tab, workspace: model)
         case (.output(_?), _): part = model.buildOutput.map(TerminalPaneController.init)
+        case (.tests, _): partView = RemoteTestsView(model: model)
         case (.output(nil), _): partView = PaneNote(title: String(localized: "Starting…"), hint: "")
         default:
             partView = PaneNote(title: String(localized: "Nothing open in this panel"), hint: "")

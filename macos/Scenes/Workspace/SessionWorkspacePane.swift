@@ -59,6 +59,7 @@ import AppKit
             Observing(reading: { [context] in PaneTabRow.shows(context) }) { [weak self] in self?.showTabs($0) },
             Observing(reading: { [model] in model.simulator == nil }) { [model] ended in if ended { model.leaveEnded(.simulator) } },
             Observing(reading: { [model] in model.buildTerminal == nil }) { [model] ended in if ended { model.leaveEnded(.output) } },
+            Observing(reading: { [model] in !model.testsRemotely }) { [model] ended in if ended { model.leaveEnded(.tests) } },
         ]
     }
 

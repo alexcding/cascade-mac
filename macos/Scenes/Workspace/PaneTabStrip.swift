@@ -79,7 +79,7 @@ final class PaneTabRow: NSView {
         case .terminal, .chat, .files:
             let open = context.kind.map(context.tabs(of:)) ?? []
             return open.count > 1 || open.contains { !context.isBlank($0) }
-        case .web, .diff, .simulator, .output, nil: return false
+        case .web, .diff, .simulator, .output, .tests, nil: return false
         }
     }
 
@@ -160,7 +160,7 @@ final class PaneTabRow: NSView {
                 mark?.isTemplate = true
                 return .init(id: tool.id, title: model.paneChatTitle(tool), icon: mark ?? symbol(WorkspaceTool.chat.symbol),
                              tint: mark == nil ? Theme.palette.textTertiary.nsColor : cli.map { AgentDrivers.driver(for: $0).sidebarTint }, closable: closable)
-            case .files, .simulator, .changes, .output:
+            case .files, .simulator, .changes, .output, .tests:
                 let kind = PaneKind(tab)
                 return .init(id: tool.id, title: kind.title, icon: symbol(kind.symbol), closable: closable)
             }

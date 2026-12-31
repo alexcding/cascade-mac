@@ -430,7 +430,7 @@ extension WorkspaceServing {
         case .terminal: startShell(tab)
         case .chat: preparePaneChat(tab)
         case .simulator: simulator?.choose()
-        case .changes, .output: break
+        case .changes, .output, .tests: break
         }
     }
     /// The number's next tab asks anew.
@@ -457,7 +457,7 @@ extension WorkspaceServing {
                      offer(.terminal) { [weak self] in self?.openShell(replacingBlank: true) }]
         if canShowChanges, !context.tools.contains(.changes) { tools.append(offer(.diff) { [weak self] in self?.toggleChanges() }) }
         tools.append(offer(.chat) { [weak self] in self?.openNewChat(replacingBlank: true) })
-        for kind in [PaneKind.simulator, .output] where paneKinds.contains(kind) && context.tabs(of: kind).isEmpty {
+        for kind in [PaneKind.simulator, .output, .tests] where paneKinds.contains(kind) && context.tabs(of: kind).isEmpty {
             tools.append(offer(kind) { [weak self] in self?.showKind(kind) })
         }
         return tools
@@ -476,6 +476,7 @@ extension WorkspaceServing {
                 case .diff, .files, .terminal, .chat: listsWorktree || open.contains(kind)
                 case .simulator: open.contains(kind) || simulator.map { state.project?.ide == "xcode" || $0.attachedDeviceUdid != nil } == true
                 case .output: buildTerminal != nil
+                case .tests: testsRemotely
                 }
             }
         }
@@ -489,7 +490,7 @@ extension WorkspaceServing {
         case .diff: toggleChanges()
         case .web: newBlankPage()
         case .chat: context.openChat()
-        case .files, .terminal, .simulator, .output: kind.tool.map { context.openTool($0) }
+        case .files, .terminal, .simulator, .output, .tests: kind.tool.map { context.openTool($0) }
         }
     }
     /// Another tab of the kind, from the "+" beside its tabs.
@@ -504,7 +505,7 @@ extension WorkspaceServing {
         case .files: context.openTool(.files, another: true)
         case .terminal: openShell()
         case .chat: openNewChat()
-        case .diff, .simulator, .output: showKind(kind)
+        case .diff, .simulator, .output, .tests: showKind(kind)
         }
     }
     /// A pane brought in with no tab shows the changes, the strip's first, or where there are none a web page of the pane's own.
@@ -580,11 +581,12 @@ extension WorkspaceServing {
     /// Whether there is a worktree for the Files picker to list. The scratch Terminal has none, but
     /// can still open files, from the terminal's links.
     var listsWorktree: Bool { session?.worktree.isEmpty == false }
-    /// What the Simulator or Output shows went (the backend changed, the session closed): its tab has nothing
+    /// What the Simulator, Output or Tests shows went (the backend changed, the session closed, tests run here again): its tab has nothing
     /// left to show, so the pane goes back to the page or file shown before it rather than sitting
     /// blank with no tabs.
     func leaveEnded(_ tool: WorkspaceTool) {
-        guard let context, tool == .simulator ? simulator == nil : buildTerminal == nil, context.tools.contains(where: { $0.tool == tool }) else { return }
+        let ended = switch tool { case .simulator: simulator == nil; case .tests: !testsRemotely; default: buildTerminal == nil }
+        guard let context, ended, context.tools.contains(where: { $0.tool == tool }) else { return }
         if context.activeTool == tool, let last = context.lastShownID.flatMap(context.tab) { context.select(last) }
         context.close(.tool(WorkspaceToolTab(tool)))
     }
@@ -756,6 +758,19 @@ extension WorkspaceServing {
     func dismissAgentCommandError(_ error: String) {
         guard context != nil, agentCommandError == error else { return }
         agentCommandError = nil
+    }
+    /// Run Tests goes to another Mac, so the pane has a Tests tab for how they are going.
+    var testsRemotely: Bool {
+        listsWorktree && state.project?.ide == "xcode" && !TestRunnerPreferences.shared.selection.isEmpty
+    }
+    @ObservationIgnored let remoteTests = RemoteTestRuns()
+    /// Runs the tests where Settings → Test Runners says, and shows them: another Mac's in Tests, this one's in Output.
+    func runTests() {
+        guard canRun, let build else { return }
+        let runner = TestRunnerPreferences.shared.selection
+        Task {
+            if await build.runTests(runner: runner), self.build === build { showKind(testsRemotely ? .tests : .output) }
+        }
     }
     func stopBuild() async { await build?.stop() }
     func toggleContext() { setContextPresented(!showsPage) }

@@ -21,7 +21,7 @@ enum WorkspacePane: String, Codable, CaseIterable {
 /// Simulator, the worktree's files to pick one from, a shell in the worktree, and a chat working in it. At most one tab of each, but for Files, Terminal and Chat,
 /// which have as many as are opened, as web pages do.
 enum WorkspaceTool: String, Codable, CaseIterable {
-    case changes, simulator, files, terminal, chat, output
+    case changes, simulator, files, terminal, chat, output, tests
     fileprivate static let prefix = "tool:"
     /// Its tab's id; of Files' tabs, the first one's.
     var id: String { Self.prefix + rawValue }
@@ -34,7 +34,7 @@ enum WorkspaceTool: String, Codable, CaseIterable {
     var unlimited: Bool { self == .files || self == .terminal || self == .chat }
     /// The pane its tab shows.
     var pane: WorkspacePane {
-        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat, .output: .term }
+        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat, .output, .tests: .term }
     }
     /// The name of the folder a session's shell opens in; the tool's own with none.
     static func shellFolder(in worktree: String?) -> String {
@@ -49,20 +49,21 @@ enum WorkspaceTool: String, Codable, CaseIterable {
         case .terminal: String(localized: "Terminal")
         case .chat: String(localized: "Chat")
         case .output: String(localized: "Output")
+        case .tests: String(localized: "Tests")
         }
     }
     /// Shown only for as long as this launch has what it shows, so its tab is never saved.
-    var passing: Bool { self == .simulator || self == .output }
+    var passing: Bool { self == .simulator || self == .output || self == .tests }
     var symbol: String {
         switch self { case .changes: "plus.forwardslash.minus"; case .simulator: "iphone"; case .files: "doc";
-        case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right"; case .output: "text.alignleft" }
+        case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right"; case .output: "text.alignleft"; case .tests: "checkmark.diamond" }
     }
 }
 
 /// The kinds of thing the pane shows, each an icon in its strip, in this order. A kind may have several tabs of its own,
 /// which the row under the bars lists (`PaneTabRow`).
 enum PaneKind: String, CaseIterable {
-    case diff, files, terminal, web, chat, simulator, output
+    case diff, files, terminal, web, chat, simulator, output, tests
     init(_ tab: WorkspaceTab) {
         switch tab {
         case .page: self = .web
@@ -70,14 +71,14 @@ enum PaneKind: String, CaseIterable {
         case .tool(let tab):
             self = switch tab.tool {
             case .changes: .diff; case .simulator: .simulator; case .files: .files
-            case .terminal: .terminal; case .chat: .chat; case .output: .output }
+            case .terminal: .terminal; case .chat: .chat; case .output: .output; case .tests: .tests }
         }
     }
     /// The tool it opens; a web page is none.
     var tool: WorkspaceTool? {
         switch self {
         case .diff: .changes; case .files: .files; case .terminal: .terminal; case .web: nil
-        case .chat: .chat; case .simulator: .simulator; case .output: .output }
+        case .chat: .chat; case .simulator: .simulator; case .output: .output; case .tests: .tests }
     }
     var title: String { self == .files ? String(localized: "Files") : tool?.title ?? String(localized: "Web Page") }
     var symbol: String { self == .files ? "folder" : tool?.symbol ?? "globe" }
@@ -890,7 +891,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             let all = saved.pages.filter { safeWebURL($0.url) != nil }.map(BrowserViewport.named)
                 + (saved.documents ?? []).map { BrowserViewport.named(file: $0.id, $0.title) }
                 + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { tab in
-                    switch tab.tool { case .terminal: shellRuns(id, tab); case .output, .simulator: false; case .chat: saved.chats?[tab.rawValue] != nil; default: true }
+                    switch tab.tool { case .terminal: shellRuns(id, tab); case .output, .simulator, .tests: false; case .chat: saved.chats?[tab.rawValue] != nil; default: true }
                 }.map(BrowserViewport.named)
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             tabs = WorkspaceContext.order(saved.tabOrder, ids: all.map(\.id)).compactMap { byID[$0] }

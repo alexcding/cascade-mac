@@ -202,6 +202,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   failed warm-up never blocks a session.
 - **A new branch's name is made where the session is** (`local::branch_name`, called by `sessions::create`): words typed on this
   Mac, a paired one or an iPhone go as they are, and the Mac that makes the worktree puts hyphens for what git refuses. No client does it.
+- **A new session readies the test runner.** With a paired Mac chosen in Settings → Test Runners, `AppViewModel.createdSession` has Mac Build Tools
+  bring that Mac's copy of the repository up to date (`mbt mirror`), behind the session and only for an Xcode project; a failure is not told, as the first test sends what is missing.
 - **Worktree creation never touches the network.** It adds from what the checkout has and
   only fetches when adopting a branch that is not local yet — a fetch on the create path
   cannot succeed and once froze New Session for a minute. The one opt-in exception is
@@ -933,8 +935,8 @@ user collapses from the divider is told back to the workspace.
   through the workspace, which the column follows. Maximized, the screen's column is folded and its
   toolbar items go with it.
   The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the
-  system's own Liquid Glass tabs (`IconSwitch`: `NSSegmentedControl` in its `.tabs` role, which in a toolbar and an inspector column the system draws all in glass with a flat grey choice; before macOS 27 a `PillBar` whose chosen side is glass, with the icon in the glass's content: a toolbar draws glass over all else in an item): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
-  listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built. An icon goes
+  system's own Liquid Glass tabs (`IconSwitch`: `NSSegmentedControl` in its `.tabs` role, which in a toolbar and an inspector column the system draws all in glass with a flat grey choice; before macOS 27 a `PillBar` whose chosen side is glass, with the icon in the glass's content: a toolbar draws glass over all else in an item): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, Tests, in that order. Only what there is is
+  listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built, Tests while Run Tests goes to another Mac (`RemoteTestsView`, read from Mac Build Tools' run records while it is on screen). An icon goes
   back to its kind's tab shown last, or opens the first. Under the icons is one row and never two, one component for every kind (`TabRow`):
   the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
   (`AddressRow`); Files, Terminal and Chat have the row once something is open in one. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
@@ -994,6 +996,9 @@ person clicks shows its session.
   bring the app to the front, so they are a plan of their own, `CascadeUI`, run when nobody is
   working at the Mac. A unit test that needs its window drawn shows it with `showAside`, on
   another monitor where there is one.
+- **CI** (`.github/workflows/tests.yml`) runs the backend's tests, the app's and the UI plan on every pushed branch, on GitHub's own Macs. The UI plan does
+  not decide the result yet. Never give this public repository a runner of ours for pull requests. For a run before a push, send it to the test runner (`mbt test --host`),
+  the UI plan always: `--plan CascadeUI`.
 - Rust: `cargo test --manifest-path crates/cascade-backend/Cargo.toml`. `route_contract`
   keeps `Routes.swift` honest; `cli.rs`'s tests cover process-group teardown.
 - After bootstrap, run the OpenCode service smoke test with
