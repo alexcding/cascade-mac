@@ -304,14 +304,6 @@ your existing font and theme choices. Debug has its own saved preferences.
 - **General** controls appearance, the default agent, notifications, the external
   Git client, and launch-at-login preferences.
 - **Browser** manages browsing data.
-- **Test Runners** lets you discover, pair and forget Macs running
-  [Mac Build Tools (TestRelay)](https://github.com/alexcding/mac-test-relay/releases/latest).
-  Install it in Applications on both Macs and enable Remote Access on the runner.
-  Click **Find Runners**, pair with a private invitation, then select a default.
-  In an Xcode session, open the build title menu and choose **Run Tests**.
-  **This Mac** uses Xcode directly. Selecting another Mac sends it a worktree
-  snapshot for each test run. Remote iOS tests require an iOS simulator template
-  on the Tart runner. The Output tab shows the test log.
 - **Worktrees** controls location, fetching the base branch, copying ignored
   files, and cleanup of unused worktrees in Cascade’s folder. **Xcode build cache**
   reuses resolved Swift packages from the main checkout by default. When a linked

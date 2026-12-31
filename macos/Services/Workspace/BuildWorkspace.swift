@@ -323,7 +323,7 @@ protocol BuildServing: Sendable {
     }
 
     /// Ask for this checkout's project path. Cached scheme lists may belong to a sibling worktree.
-    func runTests(runner: String) async -> Bool {
+    func runTests() async -> Bool {
         let id = UUID()
         guard !running, presentationID == nil, beginPresentation(id) else { return false }
         starting = true
@@ -342,15 +342,12 @@ protocol BuildServing: Sendable {
             guard let found else {
                 throw BackendError.operation(String(localized: "Choose an available scheme and run destination for testing."))
             }
-            // Tests here build in the worktree as Run does: once a warm-up has let go of its packages,
+            // Tests build in the worktree as Run does: once a warm-up has let go of its packages,
             // which this answer waits for, and with Run's compiler settings, so neither rebuilds the other's work.
-            var settings: BuildSettings?
-            if runner.isEmpty {
-                settings = try await service.settings(project: project, session: session, scheme: found.scheme, simulator: found.device.udid)
-                guard isCurrent(id), !Task.isCancelled, wanted == scheme, selected == simulator else { return false }
-            }
+            let settings = try await service.settings(project: project, session: session, scheme: found.scheme, simulator: found.device.udid)
+            guard isCurrent(id), !Task.isCancelled, wanted == scheme, selected == simulator else { return false }
             let command = try XcodeTestCommand.make(root: session.worktree, target: found.target, scheme: found.scheme,
-                                                    device: found.device, runner: runner, settings: settings)
+                                                    device: found.device, settings: settings)
             return try await submit(command, presentation: id, simulator: nil, testing: true)
         } catch { if isCurrent(id) && !Task.isCancelled { self.error = error.localizedDescription } }
         return false

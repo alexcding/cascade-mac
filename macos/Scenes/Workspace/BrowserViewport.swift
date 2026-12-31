@@ -155,8 +155,8 @@ import WebKit
         context.tabs.filter { tab in
             if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
             guard let model = context.workspaceViewModel else { return false }
-            // A build's log and its remote tests are this Mac's to read.
-            if case .tool(let tool) = tab, tool.tool == .output || tool.tool == .tests { return false }
+            // A build's log is this Mac's to read.
+            if case .tool(let tool) = tab, tool.tool == .output { return false }
             if case .tool(let tool) = tab, tool.tool == .terminal { return !context.isBlank(tab) }
             if case .tool(let tool) = tab, tool.tool == .chat { return context.chatThread(for: tool) != nil }
             if case .tool(let tool) = tab, tool.tool == .simulator { return !context.isBlank(tab) }

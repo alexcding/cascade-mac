@@ -2041,20 +2041,6 @@ public final class AppViewModel {
         terminals["task:\(session.id)"] = makeTerminal(session, fresh: true)
         select(.session(session.id))
         refresh()
-        readyTestRunner(for: session)
-    }
-
-    /// With a paired Mac chosen for tests, its copy of a new session's Xcode project is brought up to date
-    /// behind the session. A failure is not told: the first test sends whatever is missing.
-    private func readyTestRunner(for session: WorkspaceSession) {
-        let runner = TestRunnerPreferences.shared.selection
-        guard !runner.isEmpty, !session.worktree.isEmpty else { return }
-        Task.detached(priority: .utility) {
-            let folder = URL(fileURLWithPath: session.worktree)
-            guard TestRunnerDiscovery.holdsXcodeProject(folder), var tool = TestRunnerDiscovery.installed() else { return }
-            tool.patience = 300
-            try? await tool.mirror(alias: runner, folder: folder)
-        }
     }
 
     func restartSession(_ record: WorkspaceSession) {

@@ -27,7 +27,6 @@ import Observation
     let webhooks: WebhookForwardingViewModel
     let worktrees: WorktreeListViewModel
     let remote: RemoteSettingsViewModel
-    let testRunners: TestRunnerSettingsViewModel
     let diagnostics: DiagnosticsViewModel
     let loginItem: LoginItemViewModel
     let microphone: MicrophoneAccessViewModel
@@ -67,9 +66,8 @@ import Observation
          resources: ResourceUsageViewModel, fileIcons: FileIconSettingsViewModel, microphone: MicrophoneAccessViewModel,
          webhooks: WebhookForwardingViewModel = WebhookForwardingViewModel(),
          worktrees: WorktreeListViewModel = WorktreeListViewModel(),
-         remote: RemoteSettingsViewModel = RemoteSettingsViewModel(),
-         testRunners: TestRunnerSettingsViewModel = TestRunnerSettingsViewModel()) {
-        self.clis = clis; self.webhooks = webhooks; self.worktrees = worktrees; self.remote = remote; self.testRunners = testRunners; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
+         remote: RemoteSettingsViewModel = RemoteSettingsViewModel()) {
+        self.clis = clis; self.webhooks = webhooks; self.worktrees = worktrees; self.remote = remote; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
         self.fonts = fonts
         self.resources = resources; self.fileIcons = fileIcons
     }
@@ -226,7 +224,7 @@ import Observation
         connection = UUID(); cancelRead(); service = nil
     }
     private func cancelRead() { readGeneration = UUID(); task?.cancel(); task = nil; loading = false }
-    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); worktrees.retire(); remote.retire(); testRunners.retire(); loginItem.retire(); microphone.retire(); fileIcons.retire(); disconnect() }
+    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); worktrees.retire(); remote.retire(); loginItem.retire(); microphone.retire(); fileIcons.retire(); disconnect() }
     func stop() async {
         let read = task; active = false; disconnect(); diagnostics.stop()
         resources.stop()

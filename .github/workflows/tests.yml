@@ -1,20 +1,20 @@
 name: Tests
 run-name: Tests for ${{ github.ref_name }}
 
-# Tests every branch as it is pushed, with or without a pull request, on GitHub's own Macs. Nothing is
+# Tests main as it changes, and any branch when someone asks (Run workflow), on GitHub's own Macs. Nothing is
 # signed or released, and it has no secrets. Do not add a pull_request trigger with a runner of ours:
 # this repository is public, so anyone's pull request could then run its code on that Mac.
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a branch ends the run before it. Each commit on main keeps its own.
+# Asking again for a branch ends the run before it. Each commit on main keeps its own.
 concurrency:
   group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true

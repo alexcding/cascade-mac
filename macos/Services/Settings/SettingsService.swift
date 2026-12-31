@@ -125,7 +125,7 @@ struct APISettingsService: SettingsService {
 /// own coordinator and is not a form.
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "General", accounts = "Agents", notifications = "Notifications", worktrees = "Worktrees", terminal = "Terminal", editor = "Text Editor",
-         clis = "Integrations", voice = "Voice", shortcuts = "Shortcuts", remote = "Remote", testRunners = "Test Runners", system = "System", activity = "Activity"
+         clis = "Integrations", voice = "Voice", shortcuts = "Shortcuts", remote = "Remote", system = "System", activity = "Activity"
     var id: String { rawValue }
     var usesCLITools: Bool { self == .clis || self == .accounts }
 }

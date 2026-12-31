@@ -13,7 +13,6 @@ import AppKit
         case .voice: VoiceSettings.sections(voice)
         case .shortcuts: ShortcutsSettings.sections(model)
         case .remote: RemoteSettings.sections(model.remote)
-        case .testRunners: TestRunnerSettings.sections(model.testRunners)
         case .clis: CLISettings.sections(model)
         case .accounts: AgentAccountSettings.sections(model)
         case .system: [ResourceUsageSettings.section(model.resources), DiagnosticsSettings.section(model.diagnostics)]

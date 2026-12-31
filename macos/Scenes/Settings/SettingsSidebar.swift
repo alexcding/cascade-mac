@@ -83,7 +83,6 @@ extension SettingsSection {
         case .voice: "waveform"
         case .shortcuts: "keyboard"
         case .remote: "desktopcomputer"
-        case .testRunners: "checkmark.diamond"
         case .clis: "puzzlepiece.extension"
         case .accounts: "person.2"
         case .system: "cpu"

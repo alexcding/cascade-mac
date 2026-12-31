@@ -179,9 +179,12 @@ final class SessionWorkspaceBuildTitle: NSView {
             ? named(MenuCommand(String(localized: "Stop"), symbol: "stop.fill") { [model] in Task { await model.stopBuild() } }, "build-stop")
             : named(MenuCommand(String(localized: "Run \(model.runScheme)"), symbol: "play.fill", enabled: !starting && model.canRun) { [model] in model.run() }, "build-run"))
         if !running {
-            let runner = TestRunnerPreferences.shared.selection
-            let title = runner.isEmpty ? String(localized: "Run Tests on This Mac") : String(localized: "Run Tests on \(runner)")
-            items.append(named(MenuCommand(title, symbol: "checkmark.diamond", enabled: !starting && model.canRun && build != nil) { [model] in model.runTests() }, "build-test"))
+            items.append(named(MenuCommand(String(localized: "Run Tests"), symbol: "checkmark.diamond", enabled: !starting && model.canRun && build != nil) { [model, showLog] in
+                guard model.canRun, let build = model.build else { return }
+                Task {
+                    if await build.runTests(), model.build === build { showLog() }
+                }
+            }, "build-test"))
         }
         // A build never takes a pane by itself, so this is a way to its log, the Output tab, where a failure is read: there once a build
         // has made one. Not while one is starting: the viewer and the build would both find no shell and each create one.
