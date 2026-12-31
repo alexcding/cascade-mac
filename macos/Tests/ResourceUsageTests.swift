@@ -139,10 +139,17 @@ actor HeldResourceService: ResourceUsageService {
     await current.fail()
     for _ in 0..<100 { if model.error != nil { break }; try await Task.sleep(for: .milliseconds(5)) }
     #expect(model.error == "Fixture sample failed" && model.rows.first?.process.name == "Current")
+    // Hide with the next poll definitely in flight. If the test wakes
+    // after the 25 ms interval, that request is already waiting and would
+    // otherwise consume the response intended for the resumed poll.
+    for _ in 0..<100 { if await current.calls == 4 { break }; try await Task.sleep(for: .milliseconds(5)) }
     model.setVisible(false)
     let calls = await current.calls
+    #expect(calls == 4)
+    await current.complete(.init(processes: [resourceCounter(cpu: 900, time: 2_500, name: "Late")]))
     try await Task.sleep(for: .milliseconds(60))
     #expect(await current.calls == calls)
+    #expect(model.rows.first?.process.name == "Current")
     model.setForeground(false); model.setVisible(true)
     try await Task.sleep(for: .milliseconds(40))
     #expect(await current.calls == calls)
@@ -151,6 +158,7 @@ actor HeldResourceService: ResourceUsageService {
     #expect(await current.calls == calls + 1)
     await current.complete(.init(processes: [resourceCounter(cpu: 1_000, time: 3_000, name: "Resumed")]))
     for _ in 0..<100 { if model.rows.first?.process.name == "Resumed" { break }; try await Task.sleep(for: .milliseconds(5)) }
+    #expect(model.rows.first?.process.name == "Resumed")
     #expect(model.rows.first?.cpuPercent == nil && model.error == nil)
     model.stop()
     await old.close(); await current.close()

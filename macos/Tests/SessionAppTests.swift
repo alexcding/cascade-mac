@@ -511,8 +511,7 @@ private actor SessionBackend: BackendTransport {
     defer { app.tearDown() }
     try await app.start()
     try await app.open("a")
-    // Recovery first exhausts 500 foreground checks, then waits for the exited agent.
-    // Leave room for daemon round trips as well as those deliberate waits.
+    // Recovery first waits for a foreground agent, then checks that it exited.
     try await sessionEventually(timeout: .seconds(30)) { app.launches().count == 2 }
     #expect(app.launches()[0] == "claude --resume conversation-a")
     let words = app.launches()[1].split(separator: " ").map(String.init)

@@ -50,9 +50,10 @@ enum XcodeCacheReport {
     // Xcode prints both diagnostic notes and one standalone line per cacheable task.
     // The terminal may use /bin/sh. Keep zsh syntax inside the quoted script and
     // pass the original command as arguments so shell quoting is applied only once.
+    // Into a pipe the tool would hold its log back a block at a time, and a build look stuck.
     static func reporting(_ command: String, quotedPath: String) -> String {
         let count = #"/^Cache hit$/ {h++} /^Cache miss$/ {m++} $0=="** BUILD SUCCEEDED **" {print h+0,m+0 > ENVIRON["REPORT"]}"#
-        let script = #""$@" | /usr/bin/tee >(REPORT="$0" LC_ALL=C /usr/bin/awk '\#(count)'); exit ${pipestatus[1]}"#
+        let script = #"NSUnbufferedIO=YES "$@" | /usr/bin/tee >(REPORT="$0" LC_ALL=C /usr/bin/awk '\#(count)'); exit ${pipestatus[1]}"#
         return "/bin/zsh -fc \(SessionAgent.quote(script)) \(quotedPath) \(command)"
     }
 
@@ -90,6 +91,19 @@ extension BuildSettings {
             }
         }.joined() + "'"
     }
+    /// The compiler settings Run and Run Tests share. They are part of what Xcode compares, so a
+    /// command without them compiles everything again.
+    var cachingFlags: String {
+        guard cacheCompilation != false else { return "" }
+        var flags = " COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES COMPILATION_CACHE_ENABLE_CACHING=YES"
+        if configuration == "Debug", let maps = compilerMappings, !maps.isEmpty {
+            flags += " SWIFT_ENABLE_PREFIX_MAPPING=YES CLANG_ENABLE_PREFIX_MAPPING=YES"
+            flags += " SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=NO CLANG_ENABLE_PROJECT_PREFIX_MAPPING=NO"
+            flags += " " + Self.word("SWIFT_OTHER_PREFIX_MAPPINGS=" + maps)
+            flags += " " + Self.word("CLANG_OTHER_PREFIX_MAPPINGS=" + maps)
+        }
+        return flags
+    }
     /// The shell line that builds the scheme and launches it on the destination, by the
     /// destination's platform: the executable itself on this Mac, `devicectl` on a
     /// device, `simctl` on a simulator. Each launch passes what the scheme's Run passes.
@@ -110,13 +124,7 @@ extension BuildSettings {
         // that is how `BuildWorkspaceViewModel` tells building from running.
         // Not -quiet: a cold build is minutes long, and a silent log reads as a hang. Without
         // each script phase's environment dump, though, which is hundreds of lines apiece.
-        var caching = cacheCompilation != false ? " COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES COMPILATION_CACHE_ENABLE_CACHING=YES" : ""
-        if !caching.isEmpty, configuration == "Debug", let maps = compilerMappings, !maps.isEmpty {
-            caching += " SWIFT_ENABLE_PREFIX_MAPPING=YES CLANG_ENABLE_PREFIX_MAPPING=YES"
-            caching += " SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=NO CLANG_ENABLE_PROJECT_PREFIX_MAPPING=NO"
-            caching += " " + Self.word("SWIFT_OTHER_PREFIX_MAPPINGS=" + maps)
-            caching += " " + Self.word("CLANG_OTHER_PREFIX_MAPPINGS=" + maps)
-        }
+        let caching = cachingFlags
         let command = "/usr/bin/xcodebuild\(document) -scheme \(q(scheme)) -configuration \(q(configuration)) -destination \(q("id=" + simulator)) -hideShellScriptEnvironment\(caching) build"
         let build = caching.isEmpty ? command : XcodeCacheReport.reporting(command, quotedPath: Self.word(XcodeCacheReport.file.path))
         let platform = platform ?? "iphonesimulator"

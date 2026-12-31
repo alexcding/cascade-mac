@@ -73,7 +73,7 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     private static func fixture() throws -> JSONValue {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../web/chat/test/fixtures/claude-turn-with-approval.json")
+        let file = TestPaths.macos.appendingPathComponent("web/chat/test/fixtures/claude-turn-with-approval.json")
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: ProcessInfo.processInfo.environment["CASCADE_CHAT_SNAPSHOT"].map { URL(fileURLWithPath: $0) } ?? file))
         return try XCTUnwrap(read["done"]?["thread"] ?? read["thread"] ?? read["snapshot"]?["thread"])
     }
@@ -370,18 +370,32 @@ final class ChatTranscriptTests: XCTestCase {
             let image = try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue())
             let scale = CGFloat(image.width) / window.frame.width
             let part = CGRect(x: 100, y: 60, width: window.frame.width - 200, height: window.frame.height - transcript.foot - 100)
-            return try XCTUnwrap(NSBitmapImageRep(cgImage: try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))).tiffRepresentation)
+            // Compare pixels directly. Encoding a TIFF on the main actor
+            // for each frame can starve the very animation being measured.
+            let crop = try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))
+            let bitmap = NSBitmapImageRep(cgImage: crop)
+            let pixels = try XCTUnwrap(bitmap.bitmapData)
+            let row = (bitmap.pixelsWide * bitmap.bitsPerPixel + 7) / 8
+            return withExtendedLifetime(bitmap) {
+                // Padding after a row is not part of the rendered image.
+                var bytes = Data(capacity: row * bitmap.pixelsHigh)
+                for y in 0..<bitmap.pixelsHigh {
+                    bytes.append(pixels.advanced(by: y * bitmap.bytesPerRow), count: row)
+                }
+                return bytes
+            }
         }
         // How many places the page is seen at while it goes to what came.
         let places = { () async throws -> Int in
-            var seen: [Data] = []
+            var previous: Data?
+            var seen = 0
             let end = ContinuousClock.now + .milliseconds(900)
             while ContinuousClock.now < end {
                 try await Self.events(for: .milliseconds(10))
                 let now = try words()
-                if seen.last != now { seen.append(now) }
+                if previous != now { seen += 1; previous = now }
             }
-            return seen.count
+            return seen
         }
         let reply = { (lines: Int) in try Self.long(reply: "Short." + (0..<lines).map { "\n\nMore, line \($0)." }.joined()) }
         try await Self.events(for: .milliseconds(2500))
@@ -423,7 +437,10 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(layer.drawableSize, CGSize(width: 1, height: 1), "folded, it is out of sight")
         split.splitViewItems[0].isCollapsed = false
         try await Self.events(for: .milliseconds(800))
-        XCTAssertGreaterThan(layer.drawableSize.width, 500)
+        // The split view can reopen at its minimum width on a 1× display.
+        // The drawable must cover the entire reopened view, in pixels.
+        XCTAssertGreaterThanOrEqual(view.bounds.width, split.splitViewItems[0].minimumThickness)
+        XCTAssertEqual(layer.drawableSize, view.convertToBacking(view.bounds).size)
         XCTAssertFalse(chat.chat.atEnd, "it is where it was left")
     }
 

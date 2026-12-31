@@ -151,7 +151,12 @@ private final class EventLog: @unchecked Sendable {
     // Dictation taken back between its last letter and its Return: no Return, and the prompt is free at once.
     let prompt = PromptDictation(session: session, target: intended)
     let sending = Task { try await prompt.settle("said to it", send: true) }
-    #expect(try await log.receives("said to it"))
+    // The prompt records the reserved last letter before waiting to send
+    // Return. A round trip through the echo process and a polling timer
+    // can take longer than that wait in a VM. Check the echo below.
+    let deadline = ContinuousClock.now + .seconds(2)
+    while prompt.typed != "said to it" && ContinuousClock.now < deadline { await Task.yield() }
+    try #require(prompt.typed == "said to it")
     try await prompt.settle("")
     await #expect(throws: CancellationError.self) { try await sending.value }
     #expect(try await log.receives("said to it" + String(repeating: "\u{7f}", count: 10)))

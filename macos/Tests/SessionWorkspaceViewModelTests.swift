@@ -777,7 +777,7 @@ import WebKit
         service.state.editorLabel = "Open in Xcode"
         service.state.terminal = TerminalSession()
         service.state.connected = true; service.state.canPresent = true
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../web/chat/test/fixtures/claude-turn-with-approval.json")
+        let file = TestPaths.macos.appendingPathComponent("web/chat/test/fixtures/claude-turn-with-approval.json")
         service.thread = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["done"]?["thread"])
         model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
         defer { UserDefaults.standard.removeObject(forKey: "workspace.chatMode.glass"); withExtendedLifetime(context) {} }

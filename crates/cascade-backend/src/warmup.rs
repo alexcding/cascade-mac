@@ -53,8 +53,8 @@ const MAX_ATTEMPTS: u8 = 2;
 pub(crate) struct Plan {
     /// Shown while it runs. A sentence fragment, not a command line.
     pub label: &'static str,
-    /// Optional local accelerator. Failure must never prevent the IDE's normal resolve.
-    pub prepare: Option<std::pin::Pin<Box<dyn std::future::Future<Output = (usize, &'static str)> + Send>>>,
+    /// Optional local accelerator; None when it found nothing left to do. Failure must never prevent the IDE's normal resolve.
+    pub prepare: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<crate::xcode::Reused>> + Send>>>,
     pub program: &'static str,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -163,7 +163,7 @@ impl Warmup {
         *self.last_package_result.lock().unwrap()
     }
 
-    pub(crate) fn record_packages(&self, (count, result): (usize, &'static str)) {
+    pub(crate) fn record_packages(&self, (count, result): crate::xcode::Reused) {
         *self.last_package_result.lock().unwrap() = result;
         self.reused_packages.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
     }
@@ -293,7 +293,9 @@ impl Warmup {
     /// graph as ready would skip the work the next build depends on.
     async fn perform(&self, mut plan: Plan) -> Entry {
         if let Some(prepare) = plan.prepare.take() {
-            self.record_packages(prepare.await);
+            if let Some(reused) = prepare.await {
+                self.record_packages(reused);
+            }
         }
         let mut repeats = MAX_ATTEMPTS - 1;
         loop {
@@ -403,7 +405,7 @@ mod tests {
         let mut plan = counting_plan(tmp.path(), "xcodebuild");
         plan.prepare = Some(Box::pin(async {
             let _ = cli::run("git", ["status"], Duration::from_secs(1)).await;
-            (0, "miss")
+            Some((0, "miss"))
         }));
         let runner = Arc::new(cli::ScriptedRunner::new().on("xcodebuild", |_| Some(Ok(vec![]))));
         let warmup = Warmup::default();

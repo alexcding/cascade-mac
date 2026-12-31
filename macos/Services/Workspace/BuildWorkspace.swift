@@ -316,46 +316,86 @@ protocol BuildServing: Sendable {
             if !direct { try await saveDestination(scheme: scheme, simulator: simulator) }
             try Task.checkCancellation()
             guard isCurrent(id) else { return false }
-            let terminal = try terminalFactory()
-            self.terminal = terminal
-            try await terminal.waitUntilReady()
-            guard isCurrent(id) else { return false }
-            let atShell = try await terminal.atShell()
-            try Task.checkCancellation()
-            guard isCurrent(id) else { return false }
-            if atShell { try await terminal.submit(command) }
-            guard isCurrent(id) else { return false }
-            // The same default `command` launches by: a destination with no platform is a simulator.
-            // Only for a command this Run sent: an adopted build runs to whatever destination it
-            // was started for, which need not be the one picked now.
-            if atShell, (settings.platform ?? "iphonesimulator").hasSuffix("simulator") {
-                onSimulatorRun?(simulator)
-            }
-            // A detached build already running is adopted without injecting a
-            // second command. Only this build PTY is polled or interrupted.
-            running = true; launched = false
-            let generation = UUID(); monitorGeneration = generation
-            monitor = Task { [weak self, weak terminal] in
-                while !Task.isCancelled && self?.monitorGeneration == generation {
-                    do {
-                        try await Task.sleep(for: .milliseconds(1200))
-                        guard self?.monitorGeneration == generation, let terminal else { break }
-                        let foreground = try await terminal.foregroundProcess()
-                        if foreground.atShell { break }
-                        // Until the launch is exec'd the leader is the subshell running the chain.
-                        if self?.monitorGeneration == generation, !foreground.process.isEmpty {
-                            self?.launched = !(foreground.subshell ?? Self.shells.contains(foreground.process))
-                        }
-                    } catch {
-                        if !Task.isCancelled && self?.monitorGeneration == generation { self?.error = error.localizedDescription }
-                        break
-                    }
-                }
-                if self?.monitorGeneration == generation { self?.running = false; self?.launched = false }
-            }
-            return true
+            let launchesSimulator = (settings.platform ?? "iphonesimulator").hasSuffix("simulator")
+            return try await submit(command, presentation: id, simulator: launchesSimulator ? simulator : nil, testing: false)
         } catch { if isCurrent(id) && !Task.isCancelled { self.error = error.localizedDescription } }
         return false
+    }
+
+    /// Ask for this checkout's project path. Cached scheme lists may belong to a sibling worktree.
+    func runTests(runner: String) async -> Bool {
+        let id = UUID()
+        guard !running, presentationID == nil, beginPresentation(id) else { return false }
+        starting = true
+        defer { starting = false; endPresentation(id) }
+        do {
+            let wanted = scheme, selected = simulator
+            var found: (target: String, scheme: String, device: BuildSimulator)?
+            // The kept list may predate a device plugged in since: one fresh look, as Run takes.
+            for refresh in [false, true] where found == nil {
+                let (list, devices) = try await service.destinations(project: project, session: session, scheme: wanted, refresh: refresh)
+                guard isCurrent(id), !Task.isCancelled, wanted == scheme, selected == simulator else { return false }
+                let name = wanted.isEmpty ? list.resolve(wanted, project: project) : wanted
+                let device = devices.first { selected.isEmpty ? $0.kind != .device : $0.udid == selected }
+                if let device, list.schemes.contains(name) { found = (list.target, name, device) }
+            }
+            guard let found else {
+                throw BackendError.operation(String(localized: "Choose an available scheme and run destination for testing."))
+            }
+            // Tests here build in the worktree as Run does: once a warm-up has let go of its packages,
+            // which this answer waits for, and with Run's compiler settings, so neither rebuilds the other's work.
+            var settings: BuildSettings?
+            if runner.isEmpty {
+                settings = try await service.settings(project: project, session: session, scheme: found.scheme, simulator: found.device.udid)
+                guard isCurrent(id), !Task.isCancelled, wanted == scheme, selected == simulator else { return false }
+            }
+            let command = try XcodeTestCommand.make(root: session.worktree, target: found.target, scheme: found.scheme,
+                                                    device: found.device, runner: runner, settings: settings)
+            return try await submit(command, presentation: id, simulator: nil, testing: true)
+        } catch { if isCurrent(id) && !Task.isCancelled { self.error = error.localizedDescription } }
+        return false
+    }
+
+    private func submit(_ command: String, presentation id: UUID, simulator: String?, testing: Bool) async throws -> Bool {
+        let terminal = try terminalFactory()
+        self.terminal = terminal
+        try await terminal.waitUntilReady()
+        guard isCurrent(id) else { return false }
+        let atShell = try await terminal.atShell()
+        try Task.checkCancellation()
+        guard isCurrent(id) else { return false }
+        if !atShell && testing { throw BackendError.operation(String(localized: "The build terminal is busy.")) }
+        if atShell { try await terminal.submit(command) }
+        guard isCurrent(id) else { return false }
+        // Only for a command this Run sent: an adopted build runs to whatever destination it
+        // was started for, which need not be the one picked now.
+        if atShell, let simulator {
+            onSimulatorRun?(simulator)
+        }
+        // A detached build already running is adopted without injecting a
+        // second command. Only this build PTY is polled or interrupted.
+        running = true; launched = false
+        let generation = UUID(); monitorGeneration = generation
+        monitor = Task { [weak self, weak terminal] in
+            while !Task.isCancelled && self?.monitorGeneration == generation {
+                do {
+                    try await Task.sleep(for: .milliseconds(1200))
+                    guard self?.monitorGeneration == generation, let terminal else { break }
+                    let foreground = try await terminal.foregroundProcess()
+                    if foreground.atShell { break }
+                    // Until the launch is exec'd the leader is the subshell running the chain. Tests
+                    // launch nothing: the tool that runs them leads the group to the end.
+                    if !testing, self?.monitorGeneration == generation, !foreground.process.isEmpty {
+                        self?.launched = !(foreground.subshell ?? Self.shells.contains(foreground.process))
+                    }
+                } catch {
+                    if !Task.isCancelled && self?.monitorGeneration == generation { self?.error = error.localizedDescription }
+                    break
+                }
+            }
+            if self?.monitorGeneration == generation { self?.running = false; self?.launched = false }
+        }
+        return true
     }
     /// Run, all of it: the saved destination as it is, a pick not saved yet (still being saved, or its
     /// save failed) saved as it starts, and with nothing saved the lists' first. A Run that does not

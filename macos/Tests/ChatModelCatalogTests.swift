@@ -6,8 +6,7 @@ import Testing
 /// CLI reported, by Synara's own code. The expectations are the page's own answers for this input.
 @Test func theCatalogueListsModelsAsThePageDoes() async throws {
     // The script built beside the page in the source tree, which the test bundle does not carry.
-    let catalog = ChatModelCatalog(script: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
+    let catalog = ChatModelCatalog(script: TestPaths.macos.appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
     let reported: [ChatModelOption] = [
         ("Opus 5.5", "claude-opus-5-5"), ("Fable 5.1", "claude-fable-5-1"), ("Sonnet 5.5", "claude-sonnet-5-5"),
         ("Haiku 4.5", "claude-haiku-4-5-20251001"), ("Sonnet 5", "claude-sonnet-5"), ("Opus 5", "claude-opus-5"),
@@ -34,8 +33,7 @@ import Testing
 /// Claude's default is the alias `opus`: the listed model the CLI reports under it, so an account
 /// the newest Opus has not reached starts on the one it has, never on the first of the list.
 @Test func claudesDefaultIsTheOpusTheCLIReports() async throws {
-    let catalog = ChatModelCatalog(script: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
+    let catalog = ChatModelCatalog(script: TestPaths.macos.appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
     func chosen(_ alias: String, _ slug: String) async throws -> [String] {
         var opus = ChatModelOption(slug: slug, name: "Opus")
         opus.descriptor = ["slug": .string(slug), "name": "Opus", "alias": .string(alias)]
@@ -55,8 +53,7 @@ import Testing
 
 /// Opus 5.6 and Sonnet 5.6 run at medium unless told otherwise, with no fast mode; Fable 5.2 has one.
 @Test func theNewestClaudeModelsHaveTheirOwnTraits() async throws {
-    let catalog = ChatModelCatalog(script: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
+    let catalog = ChatModelCatalog(script: TestPaths.macos.appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
     for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
         let traits = try #require(await catalog.traits(provider: "claudeAgent", model: model, runtime: [], options: [:]))
         #expect(traits.defaultEffort == "medium" && traits.effort == "medium" && !traits.supportsFastMode, "\(model)")
@@ -75,8 +72,7 @@ import Testing
 /// The traits the footer draws, and what its controls commit, are the page's own: here for the
 /// CLI's Opus 5.5 descriptor, with the catalogue's capabilities behind it.
 @Test func theCatalogueResolvesTraitsAndOptionChangesAsThePageDoes() async throws {
-    let catalog = ChatModelCatalog(script: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
+    let catalog = ChatModelCatalog(script: TestPaths.macos.appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
     var opus = ChatModelOption(slug: "claude-opus-5-5", name: "Opus 5.5")
     opus.descriptor = ["slug": "claude-opus-5-5", "name": "Opus 5.5",
                        "supportedReasoningEfforts": [["label": "Low", "value": "low"], ["label": "Medium", "value": "medium"], ["label": "High", "value": "high"],
@@ -111,8 +107,7 @@ import Testing
 
 /// Every listed model's ladder in one answer, for the form to know which can be tuned.
 @Test func theCatalogueAnswersEveryListedModelsLadder() async throws {
-    let catalog = ChatModelCatalog(script: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
+    let catalog = ChatModelCatalog(script: TestPaths.macos.appendingPathComponent("Resources/ChatPage/ChatModelCatalog.js"))
     var opus = ChatModelOption(slug: "claude-opus-5-5", name: "Opus 5.5")
     opus.descriptor = ["slug": "claude-opus-5-5", "name": "Opus 5.5",
                        "supportedReasoningEfforts": [["label": "Low", "value": "low"], ["label": "High", "value": "high"]]]

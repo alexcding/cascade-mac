@@ -1836,8 +1836,7 @@ private enum VoiceRecordingFixture {
             var strings: [String: Entry]
         }
         // From the source: these tests run outside the app, which holds the compiled strings.
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Resources/Localizable.xcstrings")
+        let source = TestPaths.macos.appendingPathComponent("Resources/Localizable.xcstrings")
         let strings = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: source)).strings
         let languages = Set(strings.values.flatMap { ($0.localizations ?? [:]).keys }).subtracting(["en"])
         #expect(languages.count == 12)

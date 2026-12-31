@@ -1,6 +1,8 @@
 import Foundation
 
 enum TestPaths {
+    static let macos = checkout.appendingPathComponent("macos")
+
     /// Locate fixtures independently of the test file's folder depth.
     static let checkout: URL = {
         var candidate = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

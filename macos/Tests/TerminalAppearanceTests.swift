@@ -11,8 +11,16 @@ import Testing
     try #require(stream.drain())
     let small = try #require(view.grid)
     if small.cellWidthPixels == 16 {
+        // The system monospaced face is always available. A minimal Mac
+        // may lack the separately selectable family, so Rune then keeps
+        // the default face and its original metrics.
+        let installed = NSFontManager.shared.availableFontFamilies.contains("SF Mono")
         state.style = TerminalStyle(font: CodeFont(family: "SF Mono", size: 13))
-        #expect(view.grid?.cellHeightPixels == 31)
+        if installed {
+            #expect(view.grid?.cellHeightPixels == 31)
+        } else {
+            #expect(view.grid == small)
+        }
     }
     view.appearance = NSAppearance(named: .darkAqua)
     state.style = TerminalStyle(font: CodeFont(size: 18), darkTheme: "Xcode Dark")

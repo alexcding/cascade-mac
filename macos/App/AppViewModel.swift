@@ -1634,9 +1634,13 @@ public final class AppViewModel {
         defer { reportSessionStates(); terminal.promptMirror.renew() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
+        // Include daemon round trips and timer coalescing in the wait. In a VM,
+        // 500 sleeps alone can outlast the peer's 20-second start check and
+        // leave an exited agent's shell live because its launch is still pending.
+        let deadline = ContinuousClock.now + .seconds(started ? 10 : 2)
         var held = 0
         var candidate: Int32?
-        for _ in 0..<(started ? 500 : 100) {
+        repeat {
             let foreground = try await terminal.foregroundProcess()
             if foreground.atShell { held = 0; candidate = nil }
             else {
@@ -1645,7 +1649,7 @@ public final class AppViewModel {
                 if !started || held == 25 { terminal.launchedAgentForeground = foreground; break }
             }
             try await Task.sleep(for: .milliseconds(20))
-        }
+        } while ContinuousClock.now < deadline
     }
 
     private func wireLinks(_ terminal: TerminalSession, contextID: String) {

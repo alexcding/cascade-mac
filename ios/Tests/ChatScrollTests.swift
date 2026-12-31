@@ -158,6 +158,12 @@ struct ChatScrollTests {
         let stage = try await stage()
         defer { strike(stage) }
         stage.page.take(thread: "long", snapshot: Self.thread("long", turns: 120), revision: "1", sending: [])
+        // A cold simulator may still be loading the renderer. Keep every
+        // frame, including the first, and observe three seconds of drawing.
+        for _ in 0..<200 where stage.film.frames.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(!stage.film.frames.isEmpty)
         try await Task.sleep(for: .seconds(3))
         let frames = stage.film.cut()
         let first = try #require(frames.first), last = try #require(frames.last)

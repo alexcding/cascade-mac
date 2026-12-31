@@ -10,6 +10,10 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -17,29 +21,28 @@ pub(super) fn prepare(
     target: &Path,
     roots: &[PathBuf],
     data: &Path,
-) -> Option<Pin<Box<dyn Future<Output = (usize, &'static str)> + Send>>> {
+) -> Option<Pin<Box<dyn Future<Output = Option<super::Reused>> + Send>>> {
     let derived = roots.first()?.clone();
-    if derived
-        .join(derived_data_name(target)?)
-        .join("SourcePackages")
-        .exists()
-        || workspace_moves_derived_data(target)
-    {
+    let destination = derived.join(derived_data_name(target)?).join("SourcePackages");
+    if destination.exists() || workspace_moves_derived_data(target) {
         return None;
     }
     let project = target.to_owned();
     let data = data.to_owned();
     main_document(target)?;
     Some(Box::pin(async move {
+        // Made before the worktree's turn came: a query or a warm-up ahead of it may have
+        // filled the folder since, and what that one did is the result to keep.
+        if destination.exists() {
+            return None;
+        }
         // Use the same Xcode installation and version stamp as the build settings
         // query. Starting another xcodebuild for each cold worktree costs a launch.
         let mut version = super::xcode_identity();
         if version.ends_with('|') {
             version.clear();
         }
-        seed(project, derived, data, version)
-            .await
-            .unwrap_or_else(|error| {
+        Some(seed(project, derived, data, version).await.unwrap_or_else(|error| {
                 tracing::debug!("Xcode package cache miss: {error}");
                 let reason = match error.to_string().as_str() {
                     "edited package" => "edited",
@@ -48,7 +51,7 @@ pub(super) fn prepare(
                     _ => "invalid",
                 };
                 (0, reason)
-            })
+            }))
     }))
 }
 
@@ -75,6 +78,16 @@ pub(super) fn main_document(project: &Path) -> Option<PathBuf> {
     }
     let main = git.parent()?.join(project.strip_prefix(tree).ok()?);
     (main.canonicalize().ok()? == main && main != project).then_some(main)
+}
+
+/// What Finder leaves in a folder someone looked at.
+const FINDER: &str = ".DS_Store";
+
+/// A `git status` line for an untracked or ignored file of Finder's, which edits no package.
+fn finder_only(line: &str) -> bool {
+    line.strip_prefix("? ")
+        .or_else(|| line.strip_prefix("! "))
+        .is_some_and(|path| Path::new(path.trim_matches('"')).file_name() == Some(FINDER.as_ref()))
 }
 
 const STORE: &str = "xcode-package-snapshots-v1";
@@ -150,11 +163,11 @@ pub(crate) fn clear(data: &Path) -> Result<()> {
     prune(&data.join(STORE), 0)
 }
 
-fn save(path: &Path, source: &Path, origin: &Path) -> Result<()> {
+fn save(path: &Path, source: &Path, origin: &Path, replace: bool) -> Result<()> {
     let root = path.parent().context("cache root")?;
     fs::create_dir_all(root)?;
     ensure!(root.symlink_metadata()?.is_dir());
-    if path.try_exists()? {
+    if path.try_exists()? && !replace {
         return Ok(());
     }
     let tmp = tempfile::tempdir_in(root)?;
@@ -164,6 +177,9 @@ fn save(path: &Path, source: &Path, origin: &Path) -> Result<()> {
     ensure!(size <= LIMIT);
     fs::write(tmp.path().join("size"), size.to_string())?;
     fs::write(tmp.path().join("origin"), origin.as_os_str().as_bytes())?;
+    if replace && path.try_exists()? {
+        fs::remove_dir_all(path)?;
+    }
     fs::rename(tmp.path(), path)?;
     prune(root, LIMIT)
 }
@@ -171,6 +187,8 @@ fn save(path: &Path, source: &Path, origin: &Path) -> Result<()> {
 struct Snapshot {
     archive: Option<PathBuf>,
     restored: bool,
+    /// The saved snapshot did not hold up: this copy of the main checkout's takes its place.
+    replaces: bool,
     _temp: tempfile::TempDir,
     stage: PathBuf,
     destination: PathBuf,
@@ -198,7 +216,18 @@ fn clone_directory(_: &Path, _: &Path) -> Result<()> {
     anyhow::bail!("requires APFS")
 }
 
-fn stage(project: PathBuf, derived: PathBuf, data: PathBuf, version: String) -> Result<Snapshot> {
+/// `live` passes over the saved snapshot for the main checkout's own packages. `used` is set
+/// once a saved snapshot is what is being read.
+fn stage(
+    project: &Path,
+    derived: &Path,
+    data: &Path,
+    version: &str,
+    live: bool,
+    used: &AtomicBool,
+) -> Result<Snapshot> {
+    // The data folder can be reached through a link; every path below is compared whole.
+    let data = data.canonicalize()?;
     let project = project.canonicalize()?;
     let main = main_document(&project).context("not a linked checkout")?;
     ensure!(!workspace_moves_derived_data(&main));
@@ -208,14 +237,15 @@ fn stage(project: PathBuf, derived: PathBuf, data: PathBuf, version: String) -> 
     ];
     let pins = fs::read(&locks[0])?;
     ensure!(pins == fs::read(&locks[1])?, "different pins");
-    let archive = entry(&data, &main, &pins, &version);
+    let archive = entry(&data, &main, &pins, version);
     let derived = derived.canonicalize()?;
     let packages = |doc: &Path| -> Result<PathBuf> {
         Ok(derived
             .join(derived_data_name(doc).context("workspace name")?)
             .join("SourcePackages"))
     };
-    let stored = archive.as_ref().filter(|p| p.is_dir());
+    let stored = archive.as_ref().filter(|p| !live && p.is_dir());
+    used.store(stored.is_some(), Ordering::Relaxed);
     let (source, origin) = if let Some(path) = stored {
         ensure!(
             path.symlink_metadata()?.is_dir()
@@ -261,9 +291,11 @@ fn stage(project: PathBuf, derived: PathBuf, data: PathBuf, version: String) -> 
         ensure!(checkout.canonicalize()? == checkout && git.symlink_metadata()?.is_dir());
         checkouts.push((checkout, revision.to_owned()));
     }
-    ensure!(
-        !checkouts.is_empty() && fs::read_dir(stage.join("checkouts"))?.count() == checkouts.len()
-    );
+    let mut found = 0;
+    for item in fs::read_dir(stage.join("checkouts"))? {
+        found += usize::from(item?.file_name() != FINDER);
+    }
+    ensure!(!checkouts.is_empty() && found == checkouts.len());
     // Binary frameworks in SwiftPM's state are absolute paths.
     if let Some(items) = manifest["object"]["artifacts"].as_array_mut() {
         for item in items {
@@ -279,6 +311,7 @@ fn stage(project: PathBuf, derived: PathBuf, data: PathBuf, version: String) -> 
     }
     let snapshot = Snapshot {
         restored: stored.is_some(),
+        replaces: live,
         archive,
         _temp: temp,
         stage,
@@ -348,7 +381,7 @@ impl Snapshot {
                 .lines()
                 .any(|line| line.strip_prefix("# branch.oid ") == Some(revision.as_str())));
             ensure!(
-                output.lines().all(|line| line.starts_with("# ")),
+                output.lines().all(|line| line.starts_with("# ") || finder_only(line)),
                 "edited package"
             );
         }
@@ -362,7 +395,7 @@ impl Snapshot {
         // worktree can edit it and must never become another session's source.
         if !self.restored {
             if let Some(path) = &self.archive {
-                if let Err(error) = save(path, &self.stage, &self.destination) {
+                if let Err(error) = save(path, &self.stage, &self.destination, self.replaces) {
                     tracing::debug!("Could not retain package snapshot: {error}");
                 }
             }
@@ -392,9 +425,36 @@ async fn seed(
     derived: PathBuf,
     data: PathBuf,
     version: String,
-) -> Result<(usize, &'static str)> {
-    let snapshot =
-        tokio::task::spawn_blocking(move || stage(project, derived, data, version)).await??;
+) -> Result<super::Reused> {
+    let used = Arc::new(AtomicBool::new(false));
+    let attempt = |live| {
+        let (project, derived, data) = (project.clone(), derived.clone(), data.clone());
+        seed_from(project, derived, data, version.clone(), live, Arc::clone(&used))
+    };
+    let first = attempt(false).await;
+    if first.is_ok() || !used.load(Ordering::Relaxed) {
+        return first;
+    }
+    // A damaged snapshot must not stand in the way for good. It is replaced only once the main
+    // checkout's packages have proved sound.
+    match attempt(true).await {
+        Ok(reused) => Ok(reused),
+        Err(_) => first,
+    }
+}
+
+async fn seed_from(
+    project: PathBuf,
+    derived: PathBuf,
+    data: PathBuf,
+    version: String,
+    live: bool,
+    used: Arc<AtomicBool>,
+) -> Result<super::Reused> {
+    let snapshot = tokio::task::spawn_blocking(move || {
+        stage(&project, &derived, &data, &version, live, &used)
+    })
+    .await??;
     let verified = tokio::time::timeout(Duration::from_secs(15), snapshot.verify()).await;
     tokio::task::spawn_blocking(move || {
         verified??;
@@ -531,6 +591,9 @@ mod tests {
         assert!(attempt().await.is_err());
         assert!(!target.exists() && !root.join(STORE).exists());
         fs::remove_file(generated).unwrap();
+        // Finder looked into the packages: nothing in them changed.
+        fs::write(source.join("checkouts/.DS_Store"), "finder").unwrap();
+        fs::write(checkout.join(".DS_Store"), "finder").unwrap();
         assert_eq!(attempt().await.unwrap(), (1, "main"));
         fs::write(target.join("checkouts/Lib/file"), "my edit").unwrap();
         assert!(attempt().await.is_err());
@@ -542,6 +605,22 @@ mod tests {
             fs::read_to_string(target.join("checkouts/Lib/file")).unwrap(),
             "my edit"
         );
+        // A damaged snapshot gives way to the main checkout's packages and is replaced by them,
+        // here with the data folder reached through a link.
+        let saved = fs::read_dir(root.join(STORE)).unwrap().next().unwrap().unwrap().path();
+        fs::write(saved.join("SourcePackages/workspace-state.json"), "damaged").unwrap();
+        fs::remove_dir_all(&target).unwrap();
+        let link = root.join("data link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let through = || seed(doc.clone(), derived.clone(), link.clone(), "27C47".into());
+        assert_eq!(through().await.unwrap(), (1, "main"));
+        fs::remove_dir_all(&target).unwrap();
+        assert_eq!(through().await.unwrap(), (1, "snapshot"));
+        // Work queued behind the one that filled the folder reports nothing of its own.
+        let elsewhere = root.join("Other Data");
+        let late = prepare(&doc, std::slice::from_ref(&elsewhere), &root).unwrap();
+        fs::create_dir_all(elsewhere.join(derived_data_name(&doc).unwrap()).join("SourcePackages")).unwrap();
+        assert!(late.await.is_none());
         fs::remove_dir_all(source).unwrap();
         fs::remove_dir_all(&target).unwrap();
         assert!(

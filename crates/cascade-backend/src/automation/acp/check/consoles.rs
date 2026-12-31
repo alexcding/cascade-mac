@@ -15,7 +15,7 @@ pub(super) fn counts(log: &str) -> Result<(u64, u64)> {
     });
     static PYTEST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?m)^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*) in \d+\.\d+s(?: \([\d:]+\))?(?: =+)?\r?$",
+            r"(?m)^(?:=+ )?(\d+ (?:subtests )?[a-z]+(?:, \d+ (?:subtests )?[a-z]+)*) in \d+\.\d+s(?: \([\d:]+\))?(?: =+)?\r?$",
         )
         .unwrap()
     });
@@ -44,11 +44,9 @@ pub(super) fn counts(log: &str) -> Result<(u64, u64)> {
                 let (key, count) = field.split_once('=').context("Invalid unittest results.")?;
                 ensure!(seen.insert(key), "Duplicate unittest count.");
                 match key {
-                    "skipped" | "expected failures" => {
-                        ran = ran
-                            .checked_sub(number(count)?)
-                            .context("Invalid unittest skip count.")?;
-                    }
+                    // A skipped subtest or class counts here but not in "Ran N", so there can
+                    // be more of these than tests. Never less than none completed.
+                    "skipped" | "expected failures" => ran = ran.saturating_sub(number(count)?),
                     "errors" | "failures" | "unexpected successes" => failed += number(count)?,
                     _ => anyhow::bail!("Unknown unittest count."),
                 }
@@ -63,13 +61,15 @@ pub(super) fn counts(log: &str) -> Result<(u64, u64)> {
     }
 
     'summary: for report in PYTEST.captures_iter(log) {
-        let (mut passed, mut failed) = (0, 0);
+        let (mut passed, mut failed, mut subtests) = (0, 0, 0);
         let mut seen = HashSet::new();
         for field in report[1].split(", ") {
             let (count, kind) = field.split_once(' ').context("Invalid pytest results.")?;
             match kind {
                 "passed" => passed = number(count)?,
                 "failed" | "error" | "errors" => failed += number(count)?,
+                "subtests failed" => subtests = number(count)?,
+                "subtests passed" | "subtests skipped" => {}
                 "warning" | "warnings" | "skipped" | "xfailed" | "xpassed" | "deselected"
                 | "rerun" | "reruns" => {}
                 _ => continue 'summary,
@@ -77,7 +77,8 @@ pub(super) fn counts(log: &str) -> Result<(u64, u64)> {
             ensure!(seen.insert(kind), "Duplicate pytest count.");
         }
         total += passed + failed;
-        failures += failed;
+        // A failed subtest fails its test, which is counted already where pytest says so.
+        failures += if failed == 0 { subtests } else { failed };
     }
 
     for report in NODE.captures_iter(log) {
@@ -129,6 +130,9 @@ mod tests {
         }
         assert!(parse(&failed, 0).is_err());
         assert!(parse(&ok, 1).is_err());
+        // Skipped subtests outnumber the tests of one report; the other report still counts.
+        let subtests = format!("Ran 1 test in 0.001s\n\nOK (skipped=3)\n\n{ok}");
+        assert_eq!(parse(&subtests, 0).unwrap().1, "1 test, 0 failures");
     }
 
     #[test]
@@ -143,6 +147,13 @@ mod tests {
             parse("1 failed, 2 passed, 1 error in 0.19s", 1).unwrap().1,
             "4 tests, 2 failures"
         );
+        assert_eq!(
+            parse("== 1 passed, 3 subtests passed in 0.12s ==", 0).unwrap().1,
+            "1 test, 0 failures"
+        );
+        let failed = "1 failed, 2 passed, 1 subtests passed, 2 subtests failed in 0.19s";
+        assert_eq!(parse(failed, 1).unwrap().1, "3 tests, 1 failure");
+        assert!(parse("1 passed, 1 subtests failed in 0.19s", 0).is_err());
         for log in [
             "1 passing in 0.08s",
             "0 passed in 0.02s",

@@ -171,7 +171,9 @@ import UniformTypeIdentifiers
         heard = words
         let count = actions.count
         sound()
-        try await wait { self.actions.count > count }
+        // The capture can be listening before the start acknowledgement.
+        // Wait for these samples, not an earlier setup or cancellation frame.
+        try await wait { self.actions.dropFirst(count).contains(.audio) }
         // The reply is taken up on the main actor's next turns.
         for _ in 0..<10 { await Task.yield() }
     }

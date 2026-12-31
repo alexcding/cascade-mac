@@ -207,7 +207,7 @@ import XCTest
     }
 
     private func fixture() throws -> JSONValue {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../web/chat/test/fixtures/claude-turn-with-approval.json")
+        let file = TestPaths.macos.appendingPathComponent("web/chat/test/fixtures/claude-turn-with-approval.json")
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: ProcessInfo.processInfo.environment["CASCADE_CHAT_SNAPSHOT"].map { URL(fileURLWithPath: $0) } ?? file))
         return try XCTUnwrap(read["done"]?["thread"] ?? read["snapshot"]?["thread"])
     }

@@ -98,6 +98,9 @@ fn xcode_request(query: &XcodeQuery) -> Result<(PathBuf, PathBuf), ApiError> {
 
 pub(crate) mod package_cache;
 
+/// How many packages a worktree was given, and where from or why none.
+pub(crate) type Reused = (usize, &'static str);
+
 pub(crate) async fn reuse_packages(app: &AppState) -> bool {
     app.db.config_value("worktree_reuse_packages").await.is_ok_and(|v| v.as_deref() != Some("false"))
 }
@@ -756,7 +759,9 @@ where
     // A scheme query can reach the gate before the background warm-up.
     if resolved_versions(question.target).is_some() && reuse_packages(app).await {
         if let Some(prepare) = package_cache::prepare(question.target, &xcode_locations().await.roots, &app.db.data_dir) {
-            app.warmup.record_packages(prepare.await);
+            if let Some(reused) = prepare.await {
+                app.warmup.record_packages(reused);
+            }
         }
     }
     let value = fetch().await?;
@@ -1183,7 +1188,7 @@ pub async fn build_settings(
         .as_deref()
         .filter(|v| !v.is_empty())
         .unwrap_or("Debug");
-    // Only Run asks for build settings, and it starts the build as soon as they arrive. That
+    // Run and Run Tests ask for build settings, and each starts the build as soon as they arrive. That
     // build resolves the package graph itself, outside the gate, so it must not start while a
     // warm-up is still cloning into the same checkouts.
     let deadline = tokio::time::Instant::now() + ANSWER_WAIT;
@@ -1196,7 +1201,7 @@ pub async fn build_settings(
         target: &target,
         // Named for all the answer holds, so one kept before it held the scheme's launch is
         // never taken for one that does.
-        key: format!("settings+launch+compiler-v1\n{}\n{scheme}\n{configuration}\n{sim}", target.display()),
+        key: format!("settings+launch+compiler-v2\n{}\n{scheme}\n{configuration}\n{sim}", target.display()),
         devices: false,
         // The app path is under derived data, or a build location, which the user can move in
         // Xcode's settings. Unread settings could hide such a move, so nothing kept is used.
@@ -1234,14 +1239,15 @@ pub async fn build_settings(
                     .as_str()
                     .is_some_and(|v| v.ends_with(".app"))
             })
-            .or_else(|| entries.first())
-            .ok_or_else(|| ApiError::internal(format!("Scheme {scheme} builds no app")))?;
-        let settings = &entry["buildSettings"];
+            .or_else(|| entries.first());
+        // A scheme that builds no app can still be tested, so the answer says so with an empty
+        // path, which Run refuses.
+        let settings = entry.map_or(&Value::Null, |entry| &entry["buildSettings"]);
         let product = settings["FULL_PRODUCT_NAME"].as_str().unwrap_or("");
         let directory = settings["BUILT_PRODUCTS_DIR"].as_str().unwrap_or("");
-        if product.is_empty() || directory.is_empty() {
-            return Err(ApiError::internal(format!("Scheme {scheme} builds no app")));
-        }
+        let built = |path: &str| {
+            if product.is_empty() || directory.is_empty() { PathBuf::new() } else { Path::new(directory).join(path) }
+        };
         let launch = launch_of(&root, &target, scheme, settings);
         let inputs = [
             "BUILD_DIR", "XCODE_VERSION_ACTUAL", "XCODE_PRODUCT_BUILD_VERSION", "SDK_NAME",
@@ -1250,9 +1256,9 @@ pub async fn build_settings(
             .collect::<serde_json::Map<_, _>>();
         Ok(json!({
             "compilerInputs": inputs,
-            "appPath": Path::new(directory).join(product),
-            "executablePath": Path::new(directory).join(settings["EXECUTABLE_PATH"].as_str().unwrap_or("")),
-            "platform": settings["PLATFORM_NAME"], "bundleId": settings["PRODUCT_BUNDLE_IDENTIFIER"],
+            "appPath": built(product),
+            "executablePath": built(settings["EXECUTABLE_PATH"].as_str().unwrap_or("")),
+            "platform": settings["PLATFORM_NAME"], "bundleId": settings["PRODUCT_BUNDLE_IDENTIFIER"].as_str().unwrap_or(""),
             "productName": product, "target": target, "configuration": configuration,
             "launchArguments": launch.arguments, "launchEnvironment": launch.environment
         }))

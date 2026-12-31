@@ -513,15 +513,13 @@ extension PageAssets {
     /// does not carry. Set once and left: tests run together, and one clearing it when done would
     /// stop another's page from loading.
     static func useBuiltPage() {
-        directoryOverride = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Resources/ChatPage")
+        directoryOverride = TestPaths.macos.appendingPathComponent("Resources/ChatPage")
     }
 }
 
 /// The app's two copies of the images a message carries are the engine's own limit, Synara's.
 @Test func aMessageCarriesAsManyImagesAsTheEngineTakes() throws {
-    let contract = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("web/chat/vendor/synara/packages/contracts/src/orchestration.ts")
+    let contract = TestPaths.macos.appendingPathComponent("web/chat/vendor/synara/packages/contracts/src/orchestration.ts")
     let source = try String(contentsOf: contract, encoding: .utf8)
     let limit = try #require(source.firstMatch(of: /PROVIDER_SEND_TURN_MAX_ATTACHMENTS = (\d+);/).flatMap { Int($0.1) })
     #expect(ChatPagePick.maxImages == limit)

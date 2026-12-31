@@ -404,3 +404,53 @@ private final class TwoSimulatorService: BuildServing, @unchecked Sendable {
     }
     #expect(XcodeCacheReport.summary("0 0") != XcodeCacheReport.summary(nil))
 }
+
+@MainActor struct WorkspaceTestRunTests {
+    /// The chosen simulator is in the fresh list alone.
+    private final class LateSimulatorService: BuildServing, @unchecked Sendable {
+        var asked: [String] = []
+        func destinations(project: Project, session: WorkspaceSession, scheme: String, refresh: Bool) async throws -> (BuildSchemes, [BuildSimulator]) {
+            asked.append(refresh ? "fresh" : "kept")
+            return (BuildSchemes(target: "/tmp/Fixture.xcodeproj", schemes: ["Fixture"]),
+                    refresh ? [BuildSimulator(udid: "late", name: "iPhone", runtime: "iOS 27.0")] : [])
+        }
+        func settings(project: Project, session: WorkspaceSession, scheme: String, simulator: String) async throws -> BuildSettings {
+            asked.append("settings " + simulator)
+            return BuildSettings(appPath: "", bundleId: "", target: "", configuration: "Debug")
+        }
+        func saveDestination(session: WorkspaceSession, seedingProject: Bool, projectScheme: Bool, scheme: String, simulator: String) async throws {}
+    }
+
+    @Test func testsLookAgainForADestinationTheKeptListLacks() async {
+        var project = Project(id: "late", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
+        project.runScheme = "Fixture"; project.runSim = "late"
+        let session = WorkspaceSession(id: "task", projectId: "late", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
+        let service = LateSimulatorService(), terminal = BuildTerminalRecorder()
+        let model = BuildWorkspaceViewModel(service: service, project: project, session: session, terminalFactory: { terminal })
+        #expect(await model.runTests(runner: ""))
+        #expect(service.asked == ["kept", "fresh", "settings late"], "the settings, which wait for a warm-up, come before the tests start")
+        #expect(terminal.commands.first?.contains("'id=late'") == true)
+        model.disconnect()
+    }
+
+    @Test func testUsesBuildTerminalAndDoesNotLaunchAnApp() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BuildHTTPFixtureMac.self]
+        let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
+        let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
+        let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
+        let terminal = BuildTerminalRecorder()
+        let model = BuildWorkspaceViewModel(service: XcodeBuildService(api: api), project: project, session: session, terminalFactory: { terminal })
+        let started = await model.runTests(runner: "")
+        #expect(started && model.running)
+        #expect(terminal.commands.first?.contains("xcodebuild -project 'Fixture.xcodeproj' -scheme 'Fixture' -destination 'platform=macOS' -hideShellScriptEnvironment COMPILATION_CACHE") == true)
+        // The tool leads the terminal's group at once: that is the tests, not an app launched.
+        terminal.process = "xcodebuild"; terminal.subshell = false
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(model.running && !model.launched)
+        let duplicate = await model.runTests(runner: "")
+        #expect(!duplicate && terminal.commands.count == 1)
+        await model.stop()
+        #expect(terminal.interrupts == 1)
+    }
+}
