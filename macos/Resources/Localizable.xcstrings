@@ -940,6 +940,9 @@
         }
       }
     },
+    "[level]" : {},
+    "[message]" : {},
+    "[model]" : {},
     "#%@ is closed without being merged." : {
       "localizations" : {
         "bn" : {
@@ -2269,6 +2272,7 @@
         }
       }
     },
+    "%@ cannot do that here." : {},
     "%@ completed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2346,6 +2350,7 @@
         }
       }
     },
+    "%@ could not be read, so the message stays queued." : {},
     "%@ could not do it." : {
       "localizations" : {
         "bn" : {
@@ -2804,6 +2809,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 有一個計畫待核准"
+          }
+        }
+      }
+    },
+    "%@ has no model called “%@”." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ has no model called “%2$@”."
           }
         }
       }
@@ -3653,6 +3668,7 @@
         }
       }
     },
+    "%@ is asking something in the terminal. Answer that first." : {},
     "%@ is checked out in the main repo, which could not be moved to %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8382,6 +8398,7 @@
       "extractionState" : "manual",
       "shouldTranslate" : false
     },
+    "<name>" : {},
     "<project>/.worktrees/<branch>; ignored by Git through .git/info/exclude." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11787,6 +11804,8 @@
         }
       }
     },
+    "Access: asks first" : {},
+    "Access: full access" : {},
     "Accessibility" : {
       "localizations" : {
         "bn" : {
@@ -25607,79 +25626,79 @@
       "extractionState" : "manual",
       "shouldTranslate" : false
     },
-    "Cascade keeps up to 5 GiB. Clearing leaves Xcode’s compiler cache and existing worktrees intact." : {
+    "Cascade keeps these until you clear them. Clearing leaves Xcode’s compiler cache and existing worktrees intact." : {
       "extractionState" : "manual",
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade সর্বোচ্চ 5 GiB রাখে। মুছলেও Xcode-এর কম্পাইলার ক্যাশ ও বিদ্যমান ওয়ার্কট্রি অক্ষত থাকে।"
+            "value" : "আপনি না মোছা পর্যন্ত Cascade এগুলো রাখে। মুছলেও Xcode-এর কম্পাইলার ক্যাশ ও বিদ্যমান ওয়ার্কট্রি অক্ষত থাকে।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade conserva hasta 5 GiB. Al vaciarla no se tocan la caché del compilador de Xcode ni los árboles de trabajo existentes."
+            "value" : "Cascade las conserva hasta que las borres. Al vaciarla no se tocan la caché del compilador de Xcode ni los árboles de trabajo existentes."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade conserve jusqu’à 5 Gio. Le vidage ne touche ni au cache du compilateur de Xcode ni aux arbres de travail existants."
+            "value" : "Cascade les conserve jusqu’à ce que vous les effaciez. Le vidage ne touche ni au cache du compilateur de Xcode ni aux arbres de travail existants."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade ज़्यादा से ज़्यादा 5 GiB रखता है। साफ़ करने पर Xcode का कंपाइलर कैश और मौजूदा वर्कट्री वैसे ही रहते हैं।"
+            "value" : "जब तक आप इन्हें साफ़ नहीं करते, Cascade इन्हें रखता है। साफ़ करने पर Xcode का कंपाइलर कैश और मौजूदा वर्कट्री वैसे ही रहते हैं।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade conserva fino a 5 GiB. Lo svuotamento non tocca la cache del compilatore di Xcode né gli alberi di lavoro esistenti."
+            "value" : "Cascade le conserva finché non le cancelli. Lo svuotamento non tocca la cache del compilatore di Xcode né gli alberi di lavoro esistenti."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascadeは最大5 GiBを保持します。消去しても、Xcodeのコンパイラキャッシュと既存のワークツリーはそのままです。"
+            "value" : "Cascadeは消去するまでこれらを保持します。消去しても、Xcodeのコンパイラキャッシュと既存のワークツリーはそのままです。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade는 최대 5GiB를 보관합니다. 지워도 Xcode의 컴파일러 캐시와 기존 워크트리는 그대로 유지됩니다."
+            "value" : "Cascade는 직접 지울 때까지 이 항목을 보관합니다. 지워도 Xcode의 컴파일러 캐시와 기존 워크트리는 그대로 유지됩니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Cascade mantém até 5 GiB. A limpeza não afeta o cache do compilador do Xcode nem as árvores de trabalho existentes."
+            "value" : "O Cascade os mantém até você limpá-los. A limpeza não afeta o cache do compilador do Xcode nem as árvores de trabalho existentes."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade хранит до 5 ГиБ. Очистка не затрагивает кэш компилятора Xcode и существующие рабочие деревья."
+            "value" : "Cascade хранит их, пока вы их не очистите. Очистка не затрагивает кэш компилятора Xcode и существующие рабочие деревья."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade behåller upp till 5 GiB. Rensning påverkar inte Xcodes kompilatorcache eller befintliga arbetsträd."
+            "value" : "Cascade behåller dem tills du rensar dem. Rensning påverkar inte Xcodes kompilatorcache eller befintliga arbetsträd."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade 最多保留 5 GiB。清除不会影响 Xcode 的编译器缓存和现有工作树。"
+            "value" : "Cascade 会一直保留这些内容，直到你清除。清除不会影响 Xcode 的编译器缓存和现有工作树。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade 最多保留 5 GiB。清除不會影響 Xcode 的編譯器快取和現有工作樹。"
+            "value" : "Cascade 會一直保留這些內容，直到你清除。清除不會影響 Xcode 的編譯器快取和現有工作樹。"
           }
         }
       }
@@ -30369,6 +30388,7 @@
         }
       }
     },
+    "Choose how hard the model thinks" : {},
     "Choose how often Cascade checks GitHub and Jira for updates." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31133,6 +31153,7 @@
         }
       }
     },
+    "Choose the model" : {},
     "Choose the project folder in Settings to start sessions." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31364,6 +31385,7 @@
         }
       }
     },
+    "Choose what the agent may do without asking" : {},
     "Choose Workspace" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -51102,6 +51124,7 @@
         }
       }
     },
+    "Effort is one of: %@." : {},
     "Element %@ does not take text." : {
       "localizations" : {
         "bn" : {
@@ -57164,6 +57187,7 @@
         }
       }
     },
+    "Folder: %@" : {},
     "Font" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -75836,6 +75860,7 @@
         }
       }
     },
+    "Mention a file" : {},
     "Merge" : {
       "localizations" : {
         "bn" : {
@@ -78207,6 +78232,7 @@
       }
     },
     "Mobile dictation" : {},
+    "Mode: plan" : {},
     "Model" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -78280,6 +78306,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "模型"
+          }
+        }
+      }
+    },
+    "Model: %@ %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Model: %1$@ %2$@"
           }
         }
       }
@@ -99371,7 +99407,6 @@
       }
     },
     "Pair a Mac" : {
-      "extractionState" : "stale",
       "localizations" : {
         "bn" : {
           "stringUnit" : {
@@ -113951,6 +113986,7 @@
         }
       }
     },
+    "Rename this chat" : {},
     "Rename…" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -128457,6 +128493,7 @@
         }
       }
     },
+    "Show the folder’s changes, untracked files included" : {},
     "Show the repository's issues in Tickets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -132069,6 +132106,8 @@
         }
       }
     },
+    "Start a new chat" : {},
+    "Start a new chat with + in the pane’s tab row, so it knows what the session’s agent knows." : {},
     "Start a run now, outside the schedule." : {
       "localizations" : {
         "bn" : {
@@ -143729,6 +143768,7 @@
         }
       }
     },
+    "The model, access and context of this chat" : {},
     "The native terminal could not provide its configured colors." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -149873,6 +149913,7 @@
         }
       }
     },
+    "There are no changes in this folder." : {},
     "There is no next session." : {
       "localizations" : {
         "bn" : {
@@ -150485,6 +150526,7 @@
         }
       }
     },
+    "This chat" : {},
     "This chat was deleted." : {
       "localizations" : {
         "bn" : {
@@ -152100,6 +152142,8 @@
         }
       }
     },
+    "This model has no effort to set." : {},
+    "This model has no fast mode." : {},
     "This package could not be read." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -157550,6 +157594,7 @@
         }
       }
     },
+    "Turn fast mode on or off" : {},
     "Turn finished" : {
       "localizations" : {
         "bn" : {
@@ -168058,6 +168103,7 @@
         }
       }
     },
+    "Write the new name after /%@." : {},
     "Xcode build cache" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -18,6 +18,10 @@ import Observation
     @ObservationIgnored var onReview: (String) -> Void = { _ in }
     /// A subagent's own chat; where none can be shown its row opens in place.
     @ObservationIgnored var onThread: ((String) -> Void)?
+    /// Steer pressed on a queued message: its ID. Only a chat whose engine queues shows one.
+    @ObservationIgnored var onSteer: (String) -> Void = { _ in }
+    /// A queued message's ×: taken back into the box.
+    @ObservationIgnored var onUnqueue: (String) -> Void = { _ in }
     /// The reader is near the first message there is here: those before it are wanted.
     @ObservationIgnored var onNearTop: () -> Void = {}
     /// What is in a step comes once it is opened; without it the thread has all there is.
@@ -56,6 +60,12 @@ import Observation
                 if key.hasPrefix("review:") { onReview(String(key.dropFirst(7))) } else if let onThread, key.hasPrefix("subagent:") { onThread(key) } else { toggle(key) }
             case "atEnd": atEnd = note["atEnd"]?.bool ?? true
             case "nearTop": onNearTop()
+            case "steer":
+                guard let message = note["message"]?.string else { return }
+                onSteer(message)
+            case "unqueue":
+                guard let message = note["message"]?.string else { return }
+                onUnqueue(message)
             case "image":
                 guard let source = note["source"]?.string else { return }
                 preview(source)

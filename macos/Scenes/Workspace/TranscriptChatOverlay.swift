@@ -61,6 +61,8 @@ final class TranscriptChatOverlay: PaintedView {
 
     private func follow() {
         let chat = chat, workspace = workspace, state = state
+        // The box's model panel switches the CLI's model in its terminal: a bare `/model` opens it there.
+        chat.hasModelPanel = workspace != nil
         chat.appear()
         observing = [
             Observing(reading: { chat.native }) { [weak self] in self?.show($0) },

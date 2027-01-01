@@ -4,7 +4,8 @@ import Observation
 /// The `/` and `@` menu of a message box with no chat behind it: New Task's, and the new-chat
 /// forms'. A chat's own comes from its page (`ChatPageComposer.menu`); both are drawn by
 /// `ComposerSuggestions`. `/` offers the agent's commands, where one opens the message; `@` the folder's
-/// files. A pick only writes text.
+/// files. A pick only writes text. `/` is offered anywhere a word starts; the chat's own commands, which run only where they open
+/// the message, are offered only there. The rest of the lit command's name is drawn after the caret (`hint`), which Tab takes.
 @MainActor @Observable final class ComposerCompletion {
     typealias Menu = ChatPageComposer.Menu
 
@@ -26,6 +27,8 @@ import Observation
         let kind: Kind
         let start: Int
         let query: String
+        /// It opens the message, where a command is run.
+        var opens: Bool { start == 0 }
 
         static func at(_ caret: Int?, in text: String) -> Trigger? {
             let string = text as NSString
@@ -39,13 +42,17 @@ import Observation
             }
             let word = string.substring(with: NSRange(location: start, length: caret - start))
             // A path typed out ("/usr/bin") is no command.
-            if start == 0, word.hasPrefix("/"), !word.dropFirst().contains("/") { return .init(kind: .command, start: 0, query: String(word.dropFirst())) }
+            if word.hasPrefix("/"), !word.dropFirst().contains("/") { return .init(kind: .command, start: start, query: String(word.dropFirst())) }
             if word.hasPrefix("@"), !word.contains("\"") { return .init(kind: .file, start: start, query: String(word.dropFirst())) }
             return nil
         }
     }
 
     private(set) var menu: Menu?
+    /// The rest of the lit command's name, from the caret: drawn there in grey, and written by Tab.
+    private(set) var hint: String?
+    /// Nothing follows the caret on its line, so a hint drawn there covers nothing.
+    @ObservationIgnored private var endsLine = false
     @ObservationIgnored var source: Source?
     /// The message is typed at the CLI's own prompt, which runs any of its commands.
     @ObservationIgnored var typed = false
@@ -65,6 +72,9 @@ import Observation
         let next = Trigger.at(caret, in: text)
         if dismissed != next?.start { dismissed = nil }
         guard let next, dismissed == nil, let source, offers(next.kind, in: place) else { return hide() }
+        let string = text as NSString
+        endsLine = caret.map { $0 >= string.length || CharacterSet.newlines.contains(Unicode.Scalar(string.character(at: $0)) ?? " ") } ?? false
+        defer { showHint() }
         // The same word, asked about already.
         guard next != trigger else { return }
         let begins = trigger?.kind != next.kind || trigger?.start != next.start
@@ -72,7 +82,7 @@ import Observation
         asked = true
         switch next.kind {
         case .command:
-            if let commands, commands.place == place { show(Self.matching(next.query, in: commands.rows)) } else { menu = nil }
+            if let commands, commands.place == place { show(Self.matching(next.query, in: Self.offered(commands.rows, at: next))) } else { menu = nil }
             // Read again each time the menu opens: commands are files, which come and go. One read does for
             // all that is typed of the word meanwhile.
             guard begins || readingFor != place else { return }
@@ -84,7 +94,7 @@ import Observation
                 let rows = await source.commands(provider, place.folder.isEmpty ? NSHomeDirectory() : place.folder)
                 guard let self, !Task.isCancelled else { return }
                 commands = (place, rows)
-                if let trigger, trigger.kind == .command { show(Self.matching(trigger.query, in: rows)) }
+                if let trigger, trigger.kind == .command { show(Self.matching(trigger.query, in: Self.offered(rows, at: trigger))) }
             }
         case .file:
             readingFor = nil
@@ -105,12 +115,34 @@ import Observation
     }
 
     private func show(_ rows: [Menu.Row]) {
+        defer { showHint() }
         // Nothing to offer is no menu, so Return and the arrows are the text's.
         guard !rows.isEmpty else { menu = nil; return }
         let rows = Array(rows.prefix(Self.most))
         let kept = asked ? nil : menu?.activeId.flatMap { id in rows.contains { $0.id == id } ? id : nil }
         asked = false
         menu = Menu(groups: [.init(id: "rows", rows: rows)], activeId: kept ?? rows[0].id)
+    }
+
+    /// The chat's own commands run only where they open the message; further on, the agent's alone are offered, and only those
+    /// whose names begin with what is typed, so a word like `/docs` is not taken for one.
+    static func offered(_ rows: [Menu.Row], at trigger: Trigger) -> [Menu.Row] {
+        trigger.opens ? rows : rows.filter { $0.kind != chatCommandKind && ($0.name ?? "").lowercased().hasPrefix(trigger.query.lowercased()) }
+    }
+
+    /// Return picks the lit row: a file, or a command that opens the message. Further on, Return sends what is written, and
+    /// Tab picks.
+    var returnPicks: Bool { trigger.map { $0.kind == .file || $0.opens } ?? false }
+    static let chatCommandKind = "chat-command"
+
+    /// What is left of the lit command's name, where the caret ends a word that begins it.
+    private func showHint() {
+        var next: String?
+        if let trigger, trigger.kind == .command, endsLine, let name = active?.name,
+           name.count > trigger.query.count, name.lowercased().hasPrefix(trigger.query.lowercased()) {
+            next = String(name.dropFirst(trigger.query.count))
+        }
+        if hint != next { hint = next }
     }
 
     /// Names that begin with what is typed, then those that hold it.
@@ -150,9 +182,10 @@ import Observation
         let rows = menu.groups.flatMap(\.rows)
         let at = rows.firstIndex { $0.id == menu.activeId } ?? 0
         self.menu?.activeId = rows[(at + step + rows.count) % rows.count].id
+        showHint()
     }
 
-    func highlight(_ row: Menu.Row) { if menu?.activeId != row.id { menu?.activeId = row.id } }
+    func highlight(_ row: Menu.Row) { if menu?.activeId != row.id { menu?.activeId = row.id; showHint() } }
 
     var active: Menu.Row? { menu.flatMap { menu in menu.groups.flatMap(\.rows).first { $0.id == menu.activeId } } }
 
@@ -175,6 +208,7 @@ import Observation
     func hide() {
         reading?.cancel(); reading = nil; readingFor = nil; trigger = nil
         if menu != nil { menu = nil }
+        if hint != nil { hint = nil }
     }
 }
 

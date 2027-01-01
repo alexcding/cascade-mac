@@ -405,6 +405,11 @@ async fn call(app: &AppState, method: &str, params: Value) -> RpcResult {
             let folder = folder_of_call(app, &params).await?;
             workspace::search_entries(&app.chat.files, &folder, params).await
         }
+        "projects.workingDiff" => {
+            let folder = folder_of_call(app, &params).await?;
+            let diff = crate::local::working_diff(&folder).await.map_err(|error| RpcError::invalid(error.to_string()))?;
+            Ok(json!({ "diff": diff }))
+        }
         "projects.readFile" => {
             let folder = folder_of_call(app, &params).await?;
             workspace::read_file(&folder, params).await
@@ -1005,20 +1010,11 @@ async fn list_commands(app: &AppState, raw: Value) -> RpcResult {
     };
     let folder = working_folder(app, thread_id.as_deref(), cwd.as_deref()).await?;
     let found = crate::agents::commands_in(agent, PathBuf::from(folder)).await;
-    let commands: Vec<Value> = found["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|command| {
-            let name = command["name"].as_str().filter(|name| !name.trim().is_empty())?;
-            let mut descriptor = json!({ "name": name });
-            if let Some(description) = command["description"].as_str().filter(|text| !text.trim().is_empty()) {
-                descriptor["description"] = json!(description);
-            }
-            Some(descriptor)
-        })
-        .collect();
-    Ok(json!({ "commands": commands, "source": "cascade" }))
+    let cli = found["commands"].as_array().cloned().unwrap_or_default();
+    // What the ACP bridge offers of them, and runs when one is sent (`cascade_chat::provider::acp::commands`).
+    let kind: cascade_chat::contracts::orchestration::ProviderKind = serde_json::from_value(json!(provider)).map_err(|_| RpcError::invalid("unknown provider"))?;
+    let commands: Vec<Value> = cascade_chat::provider::acp::commands::available(kind, &cli).iter().map(|c| c.json()).collect();
+    Ok(json!({ "commands": commands, "source": "acp" }))
 }
 
 /// The driver translates the compact command into its CLI's native operation.

@@ -344,7 +344,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   `AgentMenuModel` works it with the terminal's keys: an arrow at a time, looking after each, and Return only with the marker
   seen on the choice. The same look
   tells when Codex shows its own empty prompt (`AgentDriver.promptLine`), working or not. The chat has no queue
-  of its own: a message is typed as it is sent, mid-turn too, and the CLI queues it its way (`AgentProfile.queueKey`); it is drawn as sent until
+  of its own: a message is typed as it is sent, mid-turn too, with Return, which Codex takes into the turn at once and Claude at its next step;
+  a command goes to the CLI's queue (`AgentProfile.queueKey`: Codex's Tab); Escape in an empty box
+  is Stop, and Shift-Tab is typed as the CLI's own next mode; it is drawn as sent until
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
@@ -465,7 +467,13 @@ the message box is the app's over its foot (`TerminalChatPage`). `TerminalChat` 
 - **A chat of our own** (`LiveChat`, made by `ChatViewModel` for the chat screen, `PaneChatModel` for a pane's Chat tab): `ChatThread`
   keeps the thread, read from the chat RPC (`ChatPageBackend`) and moved on by its `chat-thread` events, and `LiveChat` sends
   Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
-  A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
+  A follow-up goes into the turn at work (steers), as Return does in both CLIs; there is no Steer button. Where the turn cannot take it (a `/` command,
+  another model, access or Plan mode than the turn's, or a steer the agent refuses) the
+  engine queues it (`queuedMessageIds`), shown as Queued with × (`thread.turn.unqueue`: out of the conversation, back into the box), and it
+  runs when the turn ends, as in Codex's CLI. One left waiting by a relaunch, a stopped agent or an edit (`strandedMessageIds`) shows
+  Not sent with Send (`thread.turn.steer`), and starts only then; what comes back into the box comes with its images. Stop and Escape in an empty box do as the agent's CLI does on Escape (`AgentDriver.stopGivesBackQueued`:
+  Codex gives the queue back into the box, Claude runs it next), and Shift-Tab turns Plan mode on or off. `macos/scripts/check-chat-mapping.sh`
+  checks all of it against the real CLIs (`docs/CHAT-COMMANDS.md`). A turn's changed files open its diff in a sheet.
 - **A terminal session's** (`TranscriptChatModel`): the transcript as a thread, of which the app has a copy synced as an iPhone's and a paired Mac's are (`GET /api/session-chat`, `remote/sync.rs`, `docs/CHAT-SYNC.md`): one read, which tells of the agent and what it asks too,
   its latest 50 items first and older pages as the reader nears them, and what is written in the box is typed into the terminal's CLI. A tool call is a short row in it (`brief`, `chat/steps.rs`);
   what is in one is read as it is opened (`ChatSteps`), kept in memory while it is open, and never in a file.
@@ -481,7 +489,12 @@ The chat before stays on screen until the one gone to is drawn as it stays, laid
 `settled`), so no empty page shows between two and nothing moves after.
 
 `TerminalComposer` is the box's logic for both: the draft (kept under the thread), files, Up and Down through what was sent, and
-the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.listCommands` and `projects.searchEntries`. New Task and the
+the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.listCommands` and `projects.searchEntries`. `/` opens its menu wherever a word starts, though the chat's own commands, which run only where they open the message, are offered only there; the rest of the lit command's name shows in grey after the caret (`hint`) where nothing follows it on the line, and Tab writes it. Further on, only names that begin with what is typed are offered, and Return sends rather than picks. A chat talks to one endpoint
+through `ChatAgent` (`Services/Chat/ChatAgent.swift`), in ACP's words, and never asks which: the terminal bridge (`TranscriptChatModel`,
+the CLI in its terminal) or the ACP bridge (`LiveChat`, the CLI headless); an SDK or API one would be another. Each lists and runs its
+own `/` commands (the TUI's typed into the terminal; the ACP bridge's in `crates/cascade-chat/src/provider/acp/commands.rs`, ported from
+the upstream adapters), and the chat's own (`ChatCommands`: the model panel, access, plan, status, new, fork, diff) are offered by what
+the endpoint's `abilities` say it can do (`docs/CHAT-COMMANDS.md`). New Task and the
 new-chat forms have the same box with no conversation behind it (`StartPage` over a `ChatComposing` model); there `/` is offered only where the
 CLI runs a command given as its first prompt (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`.
 An image the agents take (PNG, JPEG, GIF, WebP) goes with the message; any other file or folder becomes an `@path` mention (`ChatPagePick`).

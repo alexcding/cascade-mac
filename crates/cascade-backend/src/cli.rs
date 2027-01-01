@@ -925,7 +925,7 @@ where
 /// own task, alongside the wait: a child that answers while it reads (`check-ignore --stdin`)
 /// fills its stdout pipe and stops reading, and a write finished before the wait began would then
 /// never finish at all.
-async fn output_of<I, S>(
+pub(crate) async fn output_of<I, S>(
     program: &str,
     args: I,
     duration: Duration,

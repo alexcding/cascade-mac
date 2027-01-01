@@ -203,7 +203,7 @@ final class ComposerSuggestions: NSView, NSTableViewDataSource, NSTableViewDeleg
     private static func symbol(_ row: Menu.Row) -> String {
         switch row.kind {
         case "path", "local-root": "folder"
-        case "slash-command", "provider-native-command":
+        case "slash-command", "provider-native-command", ComposerCompletion.chatCommandKind:
             switch row.name {
             case "clear": "eraser"
             case "compact": "arrow.down.right.and.arrow.up.left"

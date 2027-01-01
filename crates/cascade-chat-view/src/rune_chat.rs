@@ -555,6 +555,8 @@ mod tests {
                 extras: 0,
                 copy: None,
                 time: None,
+                queued: false,
+                lost: false,
             },
         }
     }

@@ -17,6 +17,8 @@ import AppKit
         var keep: (String) -> Void = { _ in }
         /// What else is done in the box: the model, the permission, resuming.
         var other: ([String: JSONValue]) -> Void = { _ in }
+        /// Shift-Tab: the agent's next mode, as Claude's CLI goes from asking to not asking to planning. Nil moves the focus back.
+        var nextMode: (() async throws -> Void)? = nil
     }
 
     let box: ChatPageComposer
@@ -52,7 +54,7 @@ import AppKit
 
     /// The menu's rows come when they are read.
     private func followMenu() {
-        withObservationTracking { box.show(menu: completion.menu) } onChange: { [weak self] in
+        withObservationTracking { box.show(menu: completion.menu); box.show(hint: completion.hint) } onChange: { [weak self] in
             Task { @MainActor in if let self, !self.closed { self.followMenu() } }
         }
     }
@@ -113,10 +115,16 @@ import AppKit
         let menu = completion.menu != nil
         switch key {
         case "Enter", "Tab":
-            if menu { pick(completion.active?.id) } else if key == "Enter" { send() } else { box.passOn(key) }
+            if menu, key == "Tab" || completion.returnPicks { pick(completion.active?.id) } else if key == "Tab" { box.passOn(key) } else { send() }
         case "ArrowUp", "ArrowDown":
             let step = key == "ArrowUp" ? -1 : 1
             if menu { completion.move(by: step) } else if !recall(step) { box.passOn(key) }
+        case "Escape":
+            // Stops the agent, as in the CLIs, only from an empty box: with something written, Escape is the text's.
+            if menu { completion.dismiss() } else if running && !hasContent { stop() } else { box.passOn(key) }
+        case "BackTab":
+            guard let nextMode = session.nextMode else { return box.passOn(key) }
+            Task { do { try await nextMode() } catch { if !closed { session.failed(error.localizedDescription) } } }
         default: box.passOn(key)
         }
     }
@@ -151,12 +159,14 @@ import AppKit
         return true
     }
 
+    /// Mid-turn it goes into the turn at work, as Return does in both CLIs; a command waits for the turn to end.
     private func send() {
         guard hasContent, saving == 0 else { return }
         let text = box.text, files = files, thumbnails = thumbnails
+        let send = session.send
         clear()
         Task {
-            do { try await session.send(text, files) } catch {
+            do { try await send(text, files) } catch {
                 // Gone from the screen meanwhile: it is the chat's draft again.
                 guard !closed else { return session.keep([text, left].filter { !$0.isEmpty }.joined(separator: "\n")) }
                 give(back: text, files: files, thumbnails: thumbnails)
@@ -176,6 +186,20 @@ import AppKit
 
     private func stop() {
         Task { do { try await session.stop() } catch { if !closed { session.failed(error.localizedDescription) } } }
+    }
+
+    /// Text put in the box as if typed, its menu offered: `/mention`'s `@`.
+    func write(_ text: String) {
+        guard !closed else { return }
+        replace(text)
+    }
+
+    /// What is written, taken out of the box to go on elsewhere (a fork's own box); its files stay.
+    func takeText() -> String {
+        guard !closed else { return "" }
+        let text = box.text
+        if !text.isEmpty { replace("") }
+        return text
     }
 
     /// A message that was not sent, before whatever was written since.

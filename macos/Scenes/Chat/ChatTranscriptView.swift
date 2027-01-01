@@ -35,6 +35,8 @@ import AppKit
         case 8: tell(["kind": "nearTop"])
         case 9: settled = true; onSight(seen && drawn)
         case 12: tell(["kind": "image", "source": .string(said)])
+        case 13: tell(["kind": "steer", "message": .string(said)])
+        case 14: tell(["kind": "unqueue", "message": .string(said)])
         default: break
         }
     }

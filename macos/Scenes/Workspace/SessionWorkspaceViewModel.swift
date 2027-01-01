@@ -893,6 +893,7 @@ extension WorkspaceServing {
                 },
                 deliver: TranscriptChatModel.typing(into: { [weak self] in self?.terminal }),
                 interrupt: TranscriptChatModel.interrupting { [weak self] in self?.terminal },
+                key: TranscriptChatModel.keying { [weak self] in self?.terminal },
                 commands: { [weak self] in await self?.service?.agentCommands(cli: cli, worktree: worktree) ?? [] },
                 menus: AgentMenuModel(cli: cli, terminal: { [weak self] in self?.terminal }),
                 screen: { [weak self] in await self?.terminal?.viewportText()?.components(separatedBy: "\n") },

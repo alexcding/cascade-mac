@@ -5,6 +5,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use super::{
+    commands::{self, Turn},
     extensions::{self, permissions, questions},
     ports::updates,
     AcpAgent,
@@ -346,6 +347,22 @@ impl Session {
         let id = self.opened.session_id.clone();
         let steer = matches!(command, SessionCommand::SteerTurn { .. });
         match command {
+            SessionCommand::SendTurn { mut input, reply } if input.attachments.as_ref().is_none_or(Vec::is_empty) => {
+                // A command the bridge runs itself (`commands::turn`); the rest is the message.
+                match commands::turn(self.agent, input.input.take()) {
+                    Turn::Send(text) => {
+                        input.input = text;
+                        let blocks = input.input.take().into_iter().map(acp::ContentBlock::from).collect();
+                        self.prompt(acp::PromptRequest::new(id, blocks), input, false, reply);
+                    }
+                    Turn::Review(target) => {
+                        self.cli.dispatch(SessionCommand::StartReview { target, reply });
+                    }
+                    Turn::Refuse(message) => {
+                        let _ = reply.send(Err(anyhow!(message)));
+                    }
+                }
+            }
             SessionCommand::SendTurn { mut input, reply } | SessionCommand::SteerTurn { mut input, reply } => {
                 let blocks = input.input.take().into_iter().map(acp::ContentBlock::from).collect();
                 self.prompt(acp::PromptRequest::new(id, blocks), input, steer, reply);

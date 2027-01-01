@@ -568,6 +568,8 @@ impl Chat {
                 extras,
                 copy: copied,
                 time,
+                queued,
+                lost,
             } => {
                 let mut group = col().w_full();
                 if !files.is_empty() || *extras > 0 {
@@ -616,7 +618,32 @@ impl Chat {
                         .child(words);
                     group = group.child(row().w_full().justify_end().child(bubble));
                 }
-                if copied.is_some() || time.is_some() {
+                if *queued && m.touch {
+                    // The phone shows it waits, and steers nothing.
+                    group = group.child(foot().justify_end().child(dim(if *lost { "Not sent" } else { "Queued" })))
+                } else if *queued {
+                    // A command waits for the turn at work (a message goes into it): × takes it back into the box, as Up does in
+                    // the CLIs. Left with no turn to wait for, Send sends it.
+                    let pill = |label: &'static str, code: u8, id: String| {
+                        row()
+                            .items_center()
+                            .px(10. * u)
+                            .h(22. * u)
+                            .radius(11. * u)
+                            .border(1., p.border)
+                            .child(text(label).font(small).color(p.fg))
+                            .on_press(move |s: &mut Chat, _: &mut Tx| (s.tell)(code, &id))
+                    };
+                    group = group.child(
+                        foot()
+                            .justify_end()
+                            .gap(8. * u)
+                            .child(dim(if *lost { "Not sent" } else { "Queued" }))
+                            .children(lost.then(|| pill("Send", 13, item.id.clone())))
+                            .child(pill("×", 14, item.id.clone()))
+                            .children(copied.as_deref().map(|v| copy_message(v))),
+                    )
+                } else if copied.is_some() || time.is_some() {
                     group = group.child(
                         foot()
                             .justify_end()

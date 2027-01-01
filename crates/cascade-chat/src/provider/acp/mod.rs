@@ -2,6 +2,7 @@
 //! `ports/` follows the upstream adapters file for file, and `extensions/` holds
 //! Cascade's own features on top of them. See docs/ACP-NATIVE.md.
 
+pub mod commands;
 pub mod extensions;
 pub mod native;
 mod ports;
@@ -20,6 +21,14 @@ impl AcpAgent {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
+        }
+    }
+
+    pub const fn of(provider: ProviderKind) -> Option<Self> {
+        match provider {
+            ProviderKind::Codex => Some(Self::Codex),
+            ProviderKind::ClaudeAgent => Some(Self::Claude),
+            _ => None,
         }
     }
 

@@ -65,7 +65,7 @@ import AppKit
         ])
         section.follow {
             stats.stringValue = String(localized: "Packages reused this session · \(model.packagesReused)") + "     •     " + model.compilerSummary
-            let limit = String(localized: "Cascade keeps up to 5 GiB. Clearing leaves Xcode’s compiler cache and existing worktrees intact.")
+            let limit = String(localized: "Cascade keeps these until you clear them. Clearing leaves Xcode’s compiler cache and existing worktrees intact.")
             snapshots.about = [limit, model.packageDetail, model.cacheNotice].filter { !$0.isEmpty }.joined(separator: " ")
             clear.isEnabled = model.loaded && !model.clearingCache
             seeds.isOn = model.draft.cacheCompilation && model.draft.buildSeeds

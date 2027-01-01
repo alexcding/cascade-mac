@@ -209,14 +209,23 @@ fn main_checkout(worktree: &Path) -> PathBuf {
 /// `(name, description, hint)`.
 type Builtin = (&'static str, &'static str, &'static str);
 
+/// What Codex's terminal offers (0.180: its `/` menu and `~/.codex/slash_command_usage.json`), but
+/// `/quit` and `/logout`, which a pick in a chat's menu should not end the agent or sign every session out
+/// with, and `/resume` and `/skills`, whose lists the chat does not draw. A
+/// terminal session's chat types each into it; a chat's are the ACP bridge's (`cascade_chat`
+/// `provider::acp::commands`).
 const CODEX_BUILTINS: &[Builtin] = &[
     ("model", "Choose what model and reasoning effort to use", ""),
-    ("approvals", "Choose what Codex can do without approval", ""),
+    ("permissions", "Choose what Codex can do without approval", ""),
     ("review", "Review my current changes and find issues", ""),
     ("new", "Start a new chat during a conversation", ""),
+    ("fork", "Fork the current chat", ""),
+    ("rename", "Rename the current thread", ""),
     ("init", "Create an AGENTS.md file with instructions for Codex", ""),
     ("compact", "Summarize the conversation to prevent hitting the context limit", ""),
+    ("plan", "Switch to plan mode", ""),
     ("diff", "Show git diff, including untracked files", ""),
+    ("mention", "Mention a file", ""),
     ("status", "Show current session configuration and token usage", ""),
     ("mcp", "List configured MCP tools", ""),
 ];
@@ -444,7 +453,7 @@ mod tests {
         let listed = list(&root, Agent::Codex, &root.join("worktree"), &json!([{"name": "add-dir", "builtin": true}]));
         let found = names(&listed);
         assert_eq!(found[0], "prompts:triage");
-        assert!(found.contains(&"approvals".to_string()));
+        assert!(found.contains(&"permissions".to_string()) && !found.contains(&"approvals".to_string()), "Codex 0.180 renamed it");
         assert!(!found.contains(&"add-dir".to_string()), "Claude's built-ins are not Codex's");
     }
 }

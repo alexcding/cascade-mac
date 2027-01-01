@@ -17,7 +17,9 @@ pub struct Item {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Kind {
     /// What the person sent; `extras` is how much more went with it that has no picture here.
-    User { text: String, #[serde(default)] files: Vec<String>, #[serde(default)] extras: usize, copy: Option<String>, time: Option<String> },
+    /// `queued`: it waits in the chat's queue, and may be sent now (Steer) or taken back into the box. `lost`: left there with
+    /// nothing to wait for (the app quit, or the agent was stopped, while it waited): it goes only when sent (Send).
+    User { text: String, #[serde(default)] files: Vec<String>, #[serde(default)] extras: usize, copy: Option<String>, time: Option<String>, #[serde(default)] queued: bool, #[serde(default)] lost: bool },
     /// The agent's words; `live` while it writes them, `muted` when it said them on the way.
     Text { text: String, #[serde(default)] live: bool, #[serde(default)] muted: bool, #[serde(default)] inset: u8 },
     /// A tool call, or a run of them.

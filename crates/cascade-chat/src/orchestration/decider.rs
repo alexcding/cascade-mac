@@ -91,6 +91,9 @@ pub enum DecideError {
     Unsupported { command_type: &'static str },
     /// Cascade: a thread goal, which this crate does not keep.
     GoalsUnsupported { command_type: &'static str },
+    /// Cascade: another provider for a conversation one has started. The reactor could not start it
+    /// (a thread is bound to its provider), and once taken the thread would fail every turn after.
+    ProviderBound { command_type: &'static str, bound: ProviderKind, asked: ProviderKind },
 }
 
 impl DecideError {
@@ -127,7 +130,8 @@ impl DecideError {
             | ForkSourceOtherProject { command_type, .. }
             | ForkIntoNewWorktree { command_type }
             | Unsupported { command_type }
-            | GoalsUnsupported { command_type } => command_type,
+            | GoalsUnsupported { command_type }
+            | ProviderBound { command_type, .. } => command_type,
         }
     }
 }
@@ -247,6 +251,12 @@ impl fmt::Display for DecideError {
                 write!(f, "Command '{command_type}' is not supported here.")
             }
             GoalsUnsupported { .. } => write!(f, "Thread goals are not available in Cascade yet."),
+            ProviderBound { bound, asked, .. } => write!(
+                f,
+                "This chat is with {}; to go on with {}, continue it in a new chat.",
+                provider_title(*bound),
+                provider_title(*asked)
+            ),
         }
     }
 }
@@ -271,6 +281,8 @@ pub fn command_type(command: &OrchestrationCommand) -> &'static str {
             ClientThreadCommand::InteractionModeSet(_) => "thread.interaction-mode.set",
             ClientThreadCommand::TurnStart(_) => "thread.turn.start",
             ClientThreadCommand::TurnInterrupt(_) => "thread.turn.interrupt",
+            ClientThreadCommand::TurnSteer(_) => "thread.turn.steer",
+            ClientThreadCommand::TurnUnqueue(_) => "thread.turn.unqueue",
             ClientThreadCommand::TaskStop(_) => "thread.task.stop",
             ClientThreadCommand::TaskBackground(_) => "thread.task.background",
             ClientThreadCommand::TurnDispatchQueued(_) => "thread.turn.dispatch-queued",
@@ -300,6 +312,8 @@ pub fn command_type(command: &OrchestrationCommand) -> &'static str {
                 "thread.conversation.rollback.complete"
             }
             InternalThreadCommand::TurnDispatchQueued(_) => "thread.turn.dispatch-queued",
+            InternalThreadCommand::MessagesUnqueue(_) => "thread.messages.unqueue",
+            InternalThreadCommand::MessagesMarkQueue(_) => "thread.messages.mark-queue",
         },
     }
 }
@@ -322,6 +336,8 @@ pub fn command_thread_id(command: &OrchestrationCommand) -> &ThreadId {
             ClientThreadCommand::InteractionModeSet(c) => &c.thread_id,
             ClientThreadCommand::TurnStart(c) => &c.thread_id,
             ClientThreadCommand::TurnInterrupt(c) => &c.thread_id,
+            ClientThreadCommand::TurnSteer(c) => &c.thread_id,
+            ClientThreadCommand::TurnUnqueue(c) => &c.thread_id,
             ClientThreadCommand::TaskStop(c) => &c.thread_id,
             ClientThreadCommand::TaskBackground(c) => &c.thread_id,
             ClientThreadCommand::TurnDispatchQueued(c) => &c.thread_id,
@@ -347,6 +363,8 @@ pub fn command_thread_id(command: &OrchestrationCommand) -> &ThreadId {
             InternalThreadCommand::ConversationRollback(c) => &c.thread_id,
             InternalThreadCommand::ConversationRollbackComplete(c) => &c.thread_id,
             InternalThreadCommand::TurnDispatchQueued(c) => &c.thread_id,
+            InternalThreadCommand::MessagesUnqueue(c) => &c.thread_id,
+            InternalThreadCommand::MessagesMarkQueue(c) => &c.thread_id,
         },
     }
 }
@@ -1107,6 +1125,44 @@ fn decide_client(
             )])
         }
 
+        // Cascade: a queued message goes into the turn at work now. One that is no longer
+        // queued (its turn started) is left alone by the reactor.
+        ClientThreadCommand::TurnSteer(command) => {
+            let thread = require_thread(command_type, thread, &command.thread_id)?;
+            if !thread.messages.iter().any(|m| m.id == command.message_id && m.role == OrchestrationMessageRole::User) {
+                return Err(DecideError::UserMessageMissing {
+                    command_type,
+                    message_id: command.message_id.clone(),
+                    thread_id: command.thread_id.clone(),
+                });
+            }
+            Ok(vec![event(
+                &command.command_id,
+                &command.thread_id,
+                &command.created_at,
+                OrchestrationEventBody::ThreadTurnSteerRequested(ThreadTurnSteerRequestedPayload {
+                    thread_id: command.thread_id.clone(),
+                    message_id: command.message_id.clone(),
+                    created_at: command.created_at.clone(),
+                }),
+            )])
+        }
+
+        // Cascade: queued messages taken back. Which are still queued is the reactor's to say.
+        ClientThreadCommand::TurnUnqueue(command) => {
+            require_thread(command_type, thread, &command.thread_id)?;
+            Ok(vec![event(
+                &command.command_id,
+                &command.thread_id,
+                &command.created_at,
+                OrchestrationEventBody::ThreadTurnUnqueueRequested(ThreadTurnUnqueueRequestedPayload {
+                    thread_id: command.thread_id.clone(),
+                    message_id: command.message_id.clone(),
+                    created_at: command.created_at.clone(),
+                }),
+            )])
+        }
+
         ClientThreadCommand::TaskStop(command) => {
             require_thread(command_type, thread, &command.thread_id)?;
             Ok(vec![event(
@@ -1351,6 +1407,41 @@ fn decide_client(
     }
 }
 
+fn provider_title(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::ClaudeAgent => "Claude",
+        ProviderKind::Codex => "Codex",
+        _ => provider.as_str(),
+    }
+}
+
+/// Cascade: the provider a thread's conversation is with once it has one: a turn, or a session that
+/// has started (the reactor's `bound_provider`, as far as the read model tells it).
+fn bound_provider(thread: &OrchestrationThread) -> Option<ProviderKind> {
+    let started = thread.latest_turn.is_some()
+        || thread.session.as_ref().is_some_and(|s| {
+            matches!(
+                s.status,
+                OrchestrationSessionStatus::Starting | OrchestrationSessionStatus::Ready | OrchestrationSessionStatus::Running
+            )
+        });
+    started.then(|| model_selection_provider(&thread.model_selection))
+}
+
+/// Refuses `selection` when it names another provider than the one `thread` is bound to.
+fn require_bound_provider(
+    command_type: &'static str,
+    thread: &OrchestrationThread,
+    selection: Option<&ModelSelection>,
+) -> Result<(), DecideError> {
+    let (Some(bound), Some(selection)) = (bound_provider(thread), selection) else { return Ok(()) };
+    let asked = model_selection_provider(selection);
+    if asked != bound {
+        return Err(DecideError::ProviderBound { command_type, bound, asked });
+    }
+    Ok(())
+}
+
 fn decide_meta_update(
     command_type: &'static str,
     command: &ThreadMetaUpdateCommand,
@@ -1382,6 +1473,7 @@ fn decide_meta_update(
             return Err(DecideError::SnoozeNotDue { command_type, thread_id: command.thread_id.clone() });
         }
     }
+    require_bound_provider(command_type, current, command.model_selection.as_ref())?;
     if let Some(selection) = &command.model_selection {
         if current.creation_source != Some(ThreadCreationSource::ProviderNative) {
             validate_auto_runtime_mode(command_type, selection, current.runtime_mode)?;
@@ -1557,6 +1649,7 @@ pub fn decide_turn_start(
 ) -> Result<Vec<OrchestrationEvent>, DecideError> {
     let command_type = "thread.turn.start";
     let target = require_thread(command_type, thread, &command.thread_id)?;
+    require_bound_provider(command_type, target, command.model_selection.as_ref())?;
     // Native reviews accept only their review target, never prompt attachments. Reject before
     // message acceptance so callers can preserve and resend the draft.
     if command.review_target.is_some() && !command.message.attachments.is_empty() {
@@ -2166,6 +2259,33 @@ fn decide_internal(
         }
 
         InternalThreadCommand::TurnDispatchQueued(command) => decide_dispatch_queued(command_type, command, thread),
+        InternalThreadCommand::MessagesUnqueue(command) => {
+            require_thread(command_type, thread, &command.thread_id)?;
+            Ok(vec![event(
+                &command.command_id,
+                &command.thread_id,
+                &command.created_at,
+                OrchestrationEventBody::ThreadMessagesUnqueued(ThreadMessagesUnqueuedPayload {
+                    thread_id: command.thread_id.clone(),
+                    message_ids: command.message_ids.clone(),
+                    created_at: command.created_at.clone(),
+                }),
+            )])
+        }
+        InternalThreadCommand::MessagesMarkQueue(command) => {
+            require_thread(command_type, thread, &command.thread_id)?;
+            Ok(vec![event(
+                &command.command_id,
+                &command.thread_id,
+                &command.created_at,
+                OrchestrationEventBody::ThreadMessagesQueueMarked(ThreadMessagesQueueMarkedPayload {
+                    thread_id: command.thread_id.clone(),
+                    message_ids: command.message_ids.clone(),
+                    mark: command.mark,
+                    created_at: command.created_at.clone(),
+                }),
+            )])
+        }
     }
 }
 
@@ -2553,6 +2673,36 @@ pub(crate) mod tests {
         let OrchestrationCommand::Client(ClientThreadCommand::TurnStart(start)) = &mut message else { panic!() };
         start.review_target = None;
         assert!(decide(&message, Some(&thread), &iso(T0)).is_ok());
+    }
+
+    /// A conversation stays with its provider: another one's model is refused, by a pick or with a
+    /// turn, once a turn has been asked for; before that the chat may still take any.
+    #[test]
+    fn a_started_chat_keeps_its_provider() {
+        let (thread, mut sequence) = created_thread();
+        let pick = |provider: &str, model: &str| {
+            client(json!({ "type": "thread.meta.update", "commandId": "m1", "threadId": "thread-1",
+                "modelSelection": { "provider": provider, "model": model } }))
+        };
+        assert!(decide(&pick("claudeAgent", "haiku"), Some(&thread), &iso(T0)).is_ok(), "nothing started yet");
+        let (started, _) = apply(Some(thread), &turn_start("m-1", "queue"), &mut sequence).unwrap();
+        let mut started = started.unwrap();
+        // The provider has taken the turn.
+        started.latest_turn = Some(serde_json::from_value(json!({
+            "turnId": "turn-1", "state": "running", "requestedAt": T0, "startedAt": T0, "completedAt": null, "assistantMessageId": null,
+        })).unwrap());
+        let error = decide(&pick("claudeAgent", "haiku"), Some(&started), &iso(T0)).unwrap_err();
+        assert!(matches!(error, DecideError::ProviderBound { .. }), "{error:?}");
+        assert_eq!(error.to_string(), "This chat is with Codex; to go on with Claude, continue it in a new chat.");
+        assert!(decide(&pick("codex", "gpt-6-sol"), Some(&started), &iso(T0)).is_ok(), "its own provider's models are");
+        let turn = client(json!({
+            "type": "thread.turn.start", "commandId": "cmd-m-2", "threadId": "thread-1",
+            "message": { "messageId": "m-2", "role": "user", "text": "Go on", "attachments": [] },
+            "modelSelection": { "provider": "claudeAgent", "model": "haiku" },
+            "dispatchMode": "queue", "runtimeMode": "approval-required", "interactionMode": "default", "createdAt": T0,
+        }));
+        let error = decide(&turn, Some(&started), &iso(T0)).unwrap_err();
+        assert!(matches!(error, DecideError::ProviderBound { .. }), "{error:?}");
     }
 
     /// The page's `/goal` (useComposerSlashCommands): refused, so the composer keeps its text.

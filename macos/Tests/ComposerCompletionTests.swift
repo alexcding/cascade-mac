@@ -67,7 +67,9 @@ private actor Lists: ChatServing {
     typealias Trigger = ComposerCompletion.Trigger
     #expect(Trigger.at(4, in: "/rev") == .init(kind: .command, start: 0, query: "rev"))
     #expect(Trigger.at(1, in: "/") == .init(kind: .command, start: 0, query: ""))
-    #expect(Trigger.at(8, in: "fix /rev") == nil, "A command opens the message")
+    #expect(Trigger.at(8, in: "fix /rev") == .init(kind: .command, start: 4, query: "rev"), "Offered anywhere a word starts")
+    #expect(Trigger.at(8, in: "fix /rev")?.opens == false)
+    #expect(Trigger.at(6, in: "a/b/cd") == nil)
     #expect(Trigger.at(8, in: "/usr/bin") == nil, "A path is no command")
     #expect(Trigger.at(8, in: "fix @App") == .init(kind: .file, start: 4, query: "App"))
     #expect(Trigger.at(5, in: "a@b.c") == nil)
@@ -87,6 +89,44 @@ private actor Lists: ChatServing {
     #expect(await start.git.drafts.isEmpty, "Return picked; it did not start")
     await start.model.submit()
     #expect(start.prompts == ["/code-review"])
+}
+
+/// The rest of the lit command is shown after the caret and written by Tab, anywhere a word starts; the chat's own commands, which
+/// run only where they open the message, are offered only there.
+@MainActor @Test func theLitCommandsRestIsHintedAndTabWritesIt() async throws {
+    let start = await Start()
+    start.type("/rev")
+    #expect(try await start.menu() == ["Review", "Code Review"])
+    #expect(start.model.completion.hint == "iew")
+    start.press(#selector(NSResponder.moveDown(_:)))
+    #expect(start.model.completion.hint == nil, "Code Review does not begin with rev")
+    start.press(#selector(NSResponder.moveUp(_:)))
+    start.press(#selector(NSResponder.insertTab(_:)))
+    #expect(start.model.text == "/review " && start.model.completion.hint == nil)
+    start.type("please /rev")
+    #expect(try await start.menu() == ["Review"])
+    #expect(start.model.completion.hint == "iew")
+    start.press(#selector(NSResponder.insertTab(_:)))
+    #expect(start.model.text == "/review please /review " && start.model.completion.hint == nil)
+
+    // Only names that begin with it, further on; and Return there sends, not picks.
+    start.type("and /view")
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(start.model.completion.menu == nil, "code-review holds view, but does not begin with it")
+    start.type(" /rev")
+    #expect(try await start.menu() == ["Review"])
+    #expect(!start.model.completion.returnPicks)
+    // Words after the caret: no hint drawn over them.
+    start.model.edit("/rev later", files: [], caret: 4)
+    start.coordinator.show(text: start.model.text, files: [], caret: 4)
+    #expect(try await start.menu().first == "Review")
+    #expect(start.model.completion.hint == nil && start.model.completion.returnPicks)
+
+    let own = ComposerCompletion.Menu.Row(id: "command:model", kind: ComposerCompletion.chatCommandKind, title: "Model", name: "model")
+    let theirs = ComposerCompletion.Source.command("review", detail: nil)
+    #expect(ComposerCompletion.offered([own, theirs], at: .init(kind: .command, start: 0, query: "")) == [own, theirs])
+    #expect(ComposerCompletion.offered([own, theirs], at: .init(kind: .command, start: 4, query: "")) == [theirs])
+    #expect(ComposerCompletion.offered([own, theirs], at: .init(kind: .command, start: 4, query: "view")).isEmpty)
 }
 
 @MainActor @Test func escapeClosesTheMenuUntilAnotherWordAndReturnIsTheTextsAgain() async throws {

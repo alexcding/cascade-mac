@@ -58,6 +58,7 @@ final class StartBox: NSView {
             Observing(changed: { model.dictation.active && (!model.canEdit || DictationButton.microphoneInUse) }) { if $0 { model.dictation.drop() } },
             Observing { [weak self] in self?.show() },
             Observing { [weak self] in self?.suggestions.show(model.completion.menu) },
+            Observing { [weak self] in self?.field.textView.hint = model.completion.hint },
             Observing(reading: { model.focusRequest }) { [weak self] _ in self?.takeKeyboard() },
         ]
     }

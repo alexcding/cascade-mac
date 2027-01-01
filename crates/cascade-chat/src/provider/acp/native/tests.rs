@@ -267,3 +267,37 @@ async fn codex_file_approval_without_reason_shows_root_and_correlated_paths() {
     assert!(session.next().await.is_none());
     assert!(matches!(inbox.try_recv(), Ok(SessionCommand::RespondToRequest { decision: Decision::Cancel, .. })));
 }
+
+fn typed(text: &str) -> ProviderSendTurnInput {
+    ProviderSendTurnInput {
+        thread_id: ThreadId::new("thread"),
+        input: Some(text.into()),
+        attachments: None,
+        skills: None,
+        mentions: None,
+        model_selection: None,
+        interaction_mode: None,
+    }
+}
+
+/// A command the bridge runs reaches the CLI as itself, not as words; one it refuses reaches nothing.
+#[tokio::test]
+async fn the_bridge_runs_its_commands() {
+    use crate::contracts::orchestration::ProviderReviewTarget as Target;
+    let (mut codex, _sink, mut cli) = endpoint(AcpAgent::Codex);
+    codex.command(SessionCommand::SendTurn { input: typed("/review-branch main"), reply: oneshot::channel().0 });
+    assert!(matches!(cli.try_recv(), Ok(SessionCommand::StartReview { target: Target::BaseBranch { branch }, .. }) if branch == "main"));
+    let (reply, result) = oneshot::channel();
+    codex.command(SessionCommand::SendTurn { input: typed("/review-commit"), reply });
+    assert_eq!(result.await.unwrap().unwrap_err().to_string(), "Command \"/review-commit\" requires commit sha.");
+    codex.command(SessionCommand::SendTurn { input: typed("/init"), reply: oneshot::channel().0 });
+    assert!(matches!(cli.try_recv(), Ok(SessionCommand::SendTurn { input, .. }) if input.input.as_deref().is_some_and(|t| t.starts_with("Generate a file named AGENTS.md"))));
+    assert!(cli.try_recv().is_err());
+
+    let (mut claude, _sink, mut cli) = endpoint(AcpAgent::Claude);
+    let (reply, result) = oneshot::channel();
+    claude.command(SessionCommand::SendTurn { input: typed("/clear"), reply });
+    assert!(result.await.unwrap().is_err());
+    claude.command(SessionCommand::SendTurn { input: typed("/context"), reply: oneshot::channel().0 });
+    assert!(matches!(cli.try_recv(), Ok(SessionCommand::SendTurn { input, .. }) if input.input.as_deref() == Some("/context")));
+}
