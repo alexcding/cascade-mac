@@ -132,6 +132,7 @@ impl Review {
     }
     fn cell(&self, file: &DiffFile, line: &Code, side: Option<DiffSide>) -> El {
         let h = self.hub;
+        let local = self.local();
         let height = if self.prefs.compact { 20. } else { 24. };
         let tint = match line.mark() {
             "+" => Some(h.added),
@@ -157,7 +158,9 @@ impl Review {
                 continue;
             }
             let mut gutter = row().w(40.).fill(number).pr(6.).justify_end();
-            if n != 0 {
+            if n != 0 && local {
+                gutter = gutter.child(text(n.to_string()).font(font).color(h.muted))
+            } else if n != 0 {
                 let pos = DiffLinePosition::new(file.path.clone(), s, n);
                 let start = pos.clone();
                 gutter = gutter
@@ -177,19 +180,16 @@ impl Review {
             cell = cell.child(gutter)
         }
         let add = at.clone();
+        let mark_cell = row().w(22.).center().child(text(line.mark()).font(font).color(h.fg));
         cell = cell
-            .child(
-                row()
-                    .w(22.)
-                    .center()
-                    .hover(h.accent_soft)
-                    .cursor(rune::Cursor::Pointer)
-                    .child(text(line.mark()).font(font).color(h.fg))
-                    .on_press(move |p: &mut Review, tx: &mut Tx| {
-                        p.comment_on(DiffLineRange::new(add.path.clone(), add.side, add.line, add.line), None);
-                        p.changed(tx)
-                    }),
-            )
+            .child(if local {
+                mark_cell
+            } else {
+                mark_cell.hover(h.accent_soft).cursor(rune::Cursor::Pointer).on_press(move |p: &mut Review, tx: &mut Tx| {
+                    p.comment_on(DiffLineRange::new(add.path.clone(), add.side, add.line, add.line), None);
+                    p.changed(tx)
+                })
+            })
             .child(
                 line.highlight(
                     code(&file.path, &line.text, h.dark, h.fg, &self.family, self.size, height),

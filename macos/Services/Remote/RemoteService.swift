@@ -133,6 +133,9 @@ protocol RemoteServing: Sendable {
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
     /// at once (a rename), or handed to its app, whose answer comes as `session-command-done`.
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted
+    /// Hands a session of this Mac's over to a project of the paired Mac's (`remote/handover.rs`): `{task, branch, warning?}`,
+    /// the session made there, which its app has yet to start.
+    func handOver(peer id: String, task: String, project: String) async throws -> JSONValue
     /// This app's answer to a paired Mac's command, by its key.
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws
     /// Tells the backend this Mac's sessions' agent states, for paired Macs' sidebars.
@@ -148,6 +151,12 @@ protocol RemoteServing: Sendable {
     func setTerminalDaemon(socket: String) async throws
     /// The paired Mac's chat engine, through this Mac's backend; the other Mac answers only reads.
     func chat(peer id: String) -> any ChatServing
+}
+
+extension RemoteServing {
+    func handOver(peer id: String, task: String, project: String) async throws -> JSONValue {
+        throw BackendError.operation(String(localized: "Sessions cannot be handed over here."))
+    }
 }
 
 struct APIRemoteService: RemoteServing {
@@ -267,6 +276,11 @@ struct APIRemoteService: RemoteServing {
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted {
         try await api.request(Routes.remotePeerSessionCommand(id), method: "POST", body: command, timeout: 20)
     }
+    func handOver(peer id: String, task: String, project: String) async throws -> JSONValue {
+        struct Body: Encodable, Sendable { let task: String; let project: String }
+        // As long as the work takes to bundle and send, and that Mac to take it in.
+        return try await api.request(Routes.remotePeerHandover(id), method: "POST", body: Body(task: task, project: project), timeout: 30 * 60)
+    }
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws {
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let error: String?; let data: JSONValue? }
         let _: OK = try await api.request(Routes.REMOTE_COMMAND_RESULT, method: "POST", body: Body(key: key, ok: ok, error: error, data: data))
@@ -373,10 +387,12 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     /// What a paired Mac may open there as a tab (`AppViewModel.tabKinds`): `page`, or a tool's name. Absent from an
     /// older Mac, whose tabs are only looked at.
     var opens: [String]?
+    /// Its Mac's whole screen may be watched and worked from here (Remote Access, `DesktopShare`). Absent from an older Mac.
+    var desktop: Bool?
     var workingSince: Date? { since.map { Date(timeIntervalSince1970: $0) } }
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs, opens }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs, tabs, opens, desktop }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.
@@ -384,6 +400,15 @@ struct RemoteProject: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let name: String
     var icon: String?
+    /// Its GitHub repository, `owner/repo`; nil from an older Cascade. A session handed over goes to a project with its own.
+    var repo: String?
+}
+
+/// A paired Mac a session may be handed over to, with its projects of the session's repository.
+struct HandoverTarget: Equatable, Sendable {
+    let peer: String
+    let macName: String
+    let projects: [RemoteProject]
 }
 
 /// Where a remote session's terminal is reached (`TerminalSession.remote`): the Mac's name, for

@@ -678,6 +678,41 @@ async fn a_new_projects_folder_is_made_a_repository() {
     assert_eq!(projects.as_array().unwrap().len(), 1, "no project is left without its folder");
 }
 
+/// A new project can be cloned: the repository lands in a folder made for it, ready for a session.
+/// A folder already there is refused, and a clone that fails leaves nothing behind.
+#[tokio::test]
+async fn a_new_project_can_be_cloned() {
+    let (app, _data) = app().await;
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().canonicalize().unwrap();
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    fs::write(source.join("readme.md"), "hi").unwrap();
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "first"]);
+    let from = format!("file://{}", source.display());
+    let clone = |path: &Path, repo: &str| json!({"name":"Cloned","workspace":path.to_str().unwrap(),"cloneRepo":repo});
+
+    let dir = root.join("cloned");
+    let (status, project) = post(&app, "/api/projects", clone(&dir, &from)).await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    assert!(dir.join("readme.md").exists());
+    let (status, made) = post(&app, "/api/worktree", json!({"path":dir.to_str().unwrap(),"branch":"first","create":true})).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+
+    let (status, refused) = post(&app, "/api/projects", clone(&dir, &from)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let missing = root.join("missing");
+    let (status, refused) = post(&app, "/api/projects", clone(&missing, &format!("file://{}", root.join("nothing").display()))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(!missing.exists(), "a failed clone leaves no folder");
+    let (status, _) = post(&app, "/api/projects", clone(&root.join("x"), "--upload-pack=evil")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, projects) = get(&app, "/api/projects").await;
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+}
+
 /// A repository with no commit yet has nothing to make a worktree from, and may be one still being
 /// set up: it is not taken for a project folder until it has its first commit.
 #[tokio::test]

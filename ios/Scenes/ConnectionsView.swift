@@ -47,7 +47,7 @@ struct ConnectionsView: View {
                         Text("Paired Macs")
                     } footer: {
                         if model.macs.count > 1 {
-                            Text("Drag Macs to change their order in the Tasks sidebar.")
+                            Text("Drag Macs to change their order in the Projects sidebar.")
                         }
                     }
                     if let error = model.error { Text(error).foregroundStyle(.red) }

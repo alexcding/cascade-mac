@@ -5,8 +5,8 @@ import AppKit
 /// Xcode's inspector does — AppKit reports the zone as the safe area — clear of the toolbar's pane
 /// toggle at its trailing end. The strip is part of the column, so it slides with it, and showing
 /// or hiding the pane changes no toolbar item. Under it is one row and no more:
-/// web pages' tabs, the selected one the address, its suggestions hanging under it over the page (`AddressRow`); Diff's review
-/// controls; or the tabs of a kind that may have several (`PaneTabRow`).
+/// web pages' tabs, the selected one the address, its suggestions hanging under it over the page (`AddressRow`); or the tabs of a
+/// kind that may have several (`PaneTabRow`). Code's Changes tab alone has a second: its review controls (`ReviewBar`).
 ///
 /// A workspace with no terminal has its pages and tools on the screen itself, the strip in a row of its own there.
 @MainActor final class SessionWorkspacePane: NSViewController {
@@ -63,7 +63,8 @@ import AppKit
     }
 
     private func update() {
-        let next: Row? = if model.showsChanges { .review } else if let page = context.activePage, page !== context.emptyPage { .address } else { nil }
+        // Code's one view has its controls in its own panel (`CodeController`).
+        let next: Row? = if model.showsChanges { nil } else if let page = context.activePage, page !== context.emptyPage { .address } else { nil }
         guard next != row else { return }
         rowView?.isHidden = true
         row = next
@@ -107,6 +108,11 @@ import AppKit
         top = strip.frame.maxY
         let tabs = tabs.flatMap { $0.isHidden ? nil : $0 }
         rule.isHidden = row == nil && tabs == nil
+        // Code's tabs stand over its Changes tab's review controls.
+        if let tabs {
+            tabs.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
+            top = tabs.frame.maxY
+        }
         if let rowView {
             rowView.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
             if row == .address, let suggestions {
@@ -114,10 +120,6 @@ import AppKit
                 suggestions.frame = NSRect(x: (bounds.width - width) / 2, y: top + TabRow.height - 4, width: width, height: suggestions.height)
             }
             top = rowView.frame.maxY
-        }
-        if let tabs {
-            tabs.frame = NSRect(x: 0, y: top, width: bounds.width, height: TabRow.height)
-            top = tabs.frame.maxY
         }
         if !rule.isHidden {
             rule.frame = NSRect(x: 0, y: top, width: bounds.width, height: hairline)

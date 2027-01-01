@@ -177,7 +177,7 @@ final class RemoteTabRow: NSView, NSTextFieldDelegate {
 
 extension RemoteBrowserFrame.Tab {
     /// Which of the strip's icons it is under.
-    var pane: PaneKind { shows == "file" ? .files : WorkspaceTool(rawValue: shows).map { PaneKind(.tool(.init($0))) } ?? .web }
+    var pane: PaneKind { shows == "file" ? .code : WorkspaceTool(rawValue: shows).map { PaneKind(.tool(.init($0))) } ?? .web }
 }
 
 extension RemoteTerminalModel {

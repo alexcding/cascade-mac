@@ -125,7 +125,7 @@ pub async fn cancel_invitation(State(state): State<AppState>, headers: HeaderMap
 }
 
 /// This Mac's name, for the other Mac to show when the app gives none.
-fn host_name() -> String {
+pub(super) fn host_name() -> String {
     super::host_name().map(|name| name.trim_end_matches(".local").to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Mac".into())
 }
 

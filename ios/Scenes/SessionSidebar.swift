@@ -127,7 +127,7 @@ struct SessionSidebar: View {
         .buttonStyle(.plain)
         .accessibilityAction(.escape) { leave() }
         // The bar stays on an iPhone too: one hidden for the list is not back over the chat after a swipe let go of.
-        .navigationTitle("Tasks")
+        .navigationTitle("Projects")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -210,9 +210,10 @@ private struct HostSection: View {
         HStack(spacing: 0) {
             Button { host.folded.toggle() } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: model.symbol).frame(width: 26)
+                    // A paired Mac is the cloud it is reached through, in outline, and its name is quiet, as the Mac sidebar's headings are.
+                    Image(systemName: "cloud").frame(width: 26).foregroundStyle(.secondary)
                     VStack(alignment: .leading) {
-                        Text(model.mac.name).lineLimit(1)
+                        Text(model.mac.name).lineLimit(1).foregroundStyle(.secondary)
                         if directory.connected.contains(where: { $0 !== host && $0.model.mac.name == model.mac.name }) {
                             Text(model.mac.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }

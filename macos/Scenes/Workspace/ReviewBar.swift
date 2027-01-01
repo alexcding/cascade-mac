@@ -32,7 +32,7 @@ final class ReviewBar: NSView, NSPopoverDelegate {
 
     private func update() {
         let diff = model.diff, actions = diff?.actions
-        sections.show(ReviewSection.allCases.map { .init(id: $0.rawValue, title: $0.title) }, selection: context.reviewSection.rawValue, of: context.id)
+        sections.show([ReviewSection.changes, .history].map { .init(id: $0.rawValue, title: $0.title) }, selection: context.reviewSection.rawValue, of: context.id)
         spinner.turn(diff?.showsProgress == true)
         buttons.isHidden = diff == nil
         commit.isHidden = actions == nil
@@ -126,7 +126,7 @@ final class ReviewBody: NSViewController {
     private func update() {
         let next: Content = switch context.reviewSection {
         case .history: model.history.map { .history(ObjectIdentifier($0)) } ?? .nothing
-        case .changes: model.diff.map { $0.hasNoChanges ? .unchanged : .changes(ObjectIdentifier($0), files: $0.filesShown) } ?? .nothing
+        case .changes, .files: model.diff.map { $0.hasNoChanges ? .unchanged : .changes(ObjectIdentifier($0), files: $0.filesShown) } ?? .nothing
         }
         guard next != shown else { return }
         shown = next
@@ -143,7 +143,7 @@ final class ReviewBody: NSViewController {
             part = files ? ThinSplitViewController(ViewHolder(view), .init(min: 200), ViewHolder(FileTreePanel(ChangedFilesSource(diff))),
                                                    .init(min: 120, ideal: 240, max: 400)) : ViewHolder(view)
         case .unchanged:
-            part = ViewHolder(PaneNote(symbol: PaneKind.diff.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here."),
+            part = ViewHolder(PaneNote(symbol: WorkspaceTool.changes.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here."),
                                        step: .init(title: String(localized: "Show History"), identifier: "show-history") { [context] in context.setReviewSection(.history) }))
         case .nothing: break
         }

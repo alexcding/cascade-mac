@@ -35,7 +35,6 @@ final class SessionsViewModel {
     }
 
     private let roads: MacRoads?
-    var symbol: String { roads?.symbol(mac) ?? MacReach.symbol(nil, name: mac.name) }
     private let tunnel: (any Tunnelling)?
     /// None of the Mac's addresses answers; it is met through iCloud, and why the last try of that failed.
     private(set) var unreachable = false

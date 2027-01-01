@@ -24,6 +24,9 @@ impl ApiError {
             message: message.into(),
         }
     }
+    pub fn code(&self) -> StatusCode {
+        self.status
+    }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,

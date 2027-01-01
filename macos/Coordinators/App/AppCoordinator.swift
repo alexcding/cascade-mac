@@ -13,6 +13,8 @@ import Observation
     struct Sheet: Identifiable {
         enum Destination {
             case newProject(ProjectEditorViewModel)
+            /// A paired Mac's project's settings (`RemoteProjectSettingsController`).
+            case remoteProject(ProjectEditorViewModel)
             case welcome(WelcomeViewModel)
         }
         let id: UUID
@@ -20,14 +22,14 @@ import Observation
 
         @MainActor func retire() {
             switch destination {
-            case .newProject(let model): model.retire()
+            case .newProject(let model), .remoteProject(let model): model.retire()
             case .welcome(let model): model.retire()
             }
         }
 
         @MainActor var canDismiss: Bool {
             switch destination {
-            case .newProject(let model): !model.busy
+            case .newProject(let model), .remoteProject(let model): !model.busy
             case .welcome(let model): !model.busy
             }
         }
@@ -275,6 +277,19 @@ import Observation
     func presentNewRemoteProject(service: RemoteProjectService, didSave: @escaping (Project) -> Void) {
         guard canPresent else { return }
         presentNewProject(factory.remoteProjectEditor(service: service), didSave: didSave)
+    }
+
+    /// A paired Mac's project's settings, as read from it: closed once saved or deleted there.
+    func presentRemoteProjectSettings(project: Project, service: RemoteProjectService, done: @escaping (ProjectEditorViewModel.Action) -> Void) {
+        guard canPresent else { return }
+        cancelPageActions()
+        let id = UUID(), model = factory.remoteProjectSettings(project: project, service: service)
+        model.onAction = { [weak self] action in
+            if case .requestDeletion = action { return }
+            guard self?.complete(id) == true else { return }
+            done(action)
+        }
+        sheet = Sheet(id: id, destination: .remoteProject(model))
     }
 
     private func presentNewProject(_ model: ProjectEditorViewModel, didSave: @escaping (Project) -> Void) {

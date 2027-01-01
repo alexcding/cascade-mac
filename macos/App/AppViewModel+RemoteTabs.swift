@@ -6,10 +6,10 @@ import WebKit
 extension AppViewModel {
     /// What a paired Mac may open in a session's panel, by `WorkspaceTool`'s names and `page`. The file tree and a new
     /// chat are left out: there they could be looked at and nothing more.
+    /// The Simulator is not among them: as here, it comes with a Run on one (`SessionWorkspaceViewModel.paneKinds`).
     func tabKinds(for session: WorkspaceSession) -> [String] {
         guard !session.worktree.isEmpty else { return ["page"] }
-        let tools: [WorkspaceTool] = projects.first { $0.id == session.projectId }?.ide == "xcode" ? [.simulator] : []
-        return [WorkspaceTool.changes.rawValue, "page", WorkspaceTool.terminal.rawValue] + tools.map(\.rawValue)
+        return [WorkspaceTool.changes.rawValue, "page", WorkspaceTool.terminal.rawValue]
     }
 
     func changeRemoteTab(_ op: String, task: String, args: JSONValue) async throws -> JSONValue? {

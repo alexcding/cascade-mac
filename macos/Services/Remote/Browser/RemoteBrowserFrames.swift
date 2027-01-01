@@ -15,9 +15,13 @@ struct RemoteBrowserRequest: Codable, Sendable {
         var zoom: Double?
         /// What was typed, in order, and nothing else with it. Only for a tab whose pictures say it `types`.
         var typed: [RemoteStroke]?
+        /// A tap's clicks, two for a double click. Only to a Mac's screen (`DesktopShare`): a tab's page takes none.
+        var clicks: Int?
         /// Nothing but a place: a finger that went down and up there.
         var isTap: Bool { scroll == nil && scrollX == nil && zoom == nil && typed == nil }
     }
+    /// A Mac's whole screen, which is no tab of a session's (Remote Access, `DesktopShare`).
+    static let desktop = "desktop"
     let task: String
     var tab: String?
     let width: Int

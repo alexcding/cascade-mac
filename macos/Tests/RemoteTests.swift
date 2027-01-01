@@ -480,7 +480,7 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(!model.canChangeTabs && asked.isEmpty && !model.showsAddress && model.tabs.count == 2, "an older Mac")
 
     state.opens = ["changes", "page", "terminal", "later"]
-    #expect(model.newTabKinds == [.diff, .terminal, .web], "in this Mac's order, and none it does not know")
+    #expect(model.newTabKinds == [.code, .terminal, .web], "in this Mac's order, and none it does not know")
     #expect(model.showsAddress)
     model.go("address", address: "example.com")
     model.openTab("terminal")
@@ -533,14 +533,14 @@ private func event(_ json: String) throws -> ServerEvent {
     }
     model.setPaneShown(true)
     model.browser.select("two")
-    #expect(model.kinds == [.files, .web] && model.kind == .web && RemoteTabRow.shows(model), "an older Mac's tabs are picked, no more")
+    #expect(model.kinds == [.code, .web] && model.kind == .web && RemoteTabRow.shows(model), "an older Mac's tabs are picked, no more")
     state.opens = ["changes", "page", "terminal"]
-    #expect(model.kinds == [.diff, .files, .terminal, .web])
+    #expect(model.kinds == [.code, .terminal, .web])
     let row = RemoteTabRow(model: model), window = NSWindow.aside(row, width: 420, height: TabRow.height)
     defer { window.close() }
     let track = try #require(row.first(TabTrack.self))
     #expect(track.places.map(\.id) == ["one", "two"])
-    model.showKind(.files)
+    model.showKind(.code)
     #expect(model.browser.tab == "a" && RemoteTabRow.shows(model), "a file has its tab, to close it by")
     try await soon { track.places.map(\.id) == ["a"] }
     model.showKind(.web)
@@ -589,13 +589,13 @@ private func event(_ json: String) throws -> ServerEvent {
     state.tabs?.append(.init(id: "tool:terminal:2", title: "Terminal", kind: "terminal"))
     model.settleTabs()
     #expect(model.asking == nil && model.browser.tab == "tool:terminal:2" && model.kind == .terminal)
-    // A chat alone has its row to close it by, as here; Diff has none.
+    // A chat alone has its row to close it by, as here; Diff is one of Code's tabs, beside the files.
     state.tabs? += [.init(id: "tool:chat", title: "Chat", kind: "chat"), .init(id: "tool:changes", title: "Diff", kind: "changes")]
     model.settleTabs()
     model.showKind(.chat)
     #expect(model.browser.tab == "tool:chat" && RemoteTabRow.shows(model))
-    model.showKind(.diff)
-    #expect(model.browser.tab == "tool:changes" && !RemoteTabRow.shows(model))
+    model.select("tool:changes")
+    #expect(model.kind == .code && RemoteTabRow.shows(model))
 }
 
 /// What is typed in the address row is for the tab it was begun on, and never goes with another.
@@ -733,6 +733,45 @@ private func event(_ json: String) throws -> ServerEvent {
 
     // An older Cascade there cannot be asked.
     await #expect { try await service.detect("/w") } throws: { $0.localizedDescription == "Update Cascade on Mac mini to create projects there." }
+}
+
+/// A paired Mac's project's settings are read, changed and deleted there; only what may be changed from here is sent.
+@MainActor @Test func aPairedMacsProjectIsChangedThere() async throws {
+    final class Asked: @unchecked Sendable { var commands: [RemoteCommand] = [] }
+    let asked = Asked()
+    let service = RemoteProjectService(macName: "Mac mini") { command in
+        asked.commands.append(command)
+        switch command.op {
+        case "project": return ["id": "p", "name": "Site", "repo": "acme/site", "workspace": "/Users/other/site", "worktreeSetup": "make"]
+        case "update-project": return ["id": "p", "name": command.args["name"] ?? .null, "repo": "acme/site", "workspace": "/Users/other/site"]
+        case "delete-project": return .null
+        case "create-project", "clone-project": return ["id": "q", "name": "Site", "repo": "acme/site", "workspace": "/Users/other/site"]
+        default: throw BackendError.operation(RemoteProjectService.refused)
+        }
+    }
+    let project = try await service.load("p")
+    let model = NativeCreationFlowFactory(chooseFolder: { nil }).remoteProjectSettings(project: project, service: service)
+    var done: [ProjectEditorViewModel.Action] = []
+    model.onAction = { done.append($0) }
+    model.draft.name = "Website"
+    await model.save()
+    let sent = try #require(asked.commands.last)
+    #expect(sent.op == "update-project" && sent.project == "p" && sent.args["name"] == "Website")
+    #expect(sent.args["workspace"] == nil && sent.args["worktreeSetup"] == nil, "its folder and scripts are that Mac's")
+    #expect(done.count == 1)
+
+    let request = try #require(model.makeDeletionRequest())
+    await model.delete(request)
+    #expect(asked.commands.last?.op == "delete-project" && asked.commands.last?.project == "p")
+    // A clone is an op an older Cascade refuses; a project made without one never carries the field.
+    var draft = ProjectDraft()
+    draft.name = "Site"; draft.workspace = "/Users/other/site"; draft.cloneRepo = "acme/site"
+    _ = try await service.save(draft, id: nil)
+    #expect(asked.commands.last?.op == "clone-project" && asked.commands.last?.args["cloneRepo"] == "acme/site")
+    draft.cloneRepo = ""
+    _ = try await service.save(draft, id: nil)
+    #expect(asked.commands.last?.op == "create-project" && asked.commands.last?.args["cloneRepo"] == nil)
+    #expect(RemoteProjectService.wait(for: RemoteCommand(op: "clone-project", args: ["cloneRepo": "acme/site"])) == .seconds(1800))
 }
 
 /// What a paired Mac is told of a folder here: the folders in it, by name.
@@ -1215,4 +1254,40 @@ func aDraftSentOnTheOtherMacDoesNotComeBack(there: String, both: String) async t
     // And it is still shared.
     input.text = both + "!"
     try await soon { remote.draft == both + "!" }
+}
+
+/// Remote Access is a tab of this Mac's alone: offered where that Mac says its screen may be watched, it asks for no tab of the
+/// session's, and going to one of those leaves it.
+@MainActor @Test func aPairedMacsScreenIsATabHereAlone() async throws {
+    let model = RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini",
+                                    terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    defer { model.retire() }
+    model.browserRead = { _ in throw CancellationError() }
+    var state = RemoteSessionStatus(live: true)
+    state.hasTabs = true
+    state.tabs = [.init(id: "one", title: "One", kind: "page")]
+    model.agentState = { state }
+    model.setPaneShown(true)
+    model.browser.select("one")
+    #expect(!model.offersDesktop, "an older Mac does not say")
+    model.showDesktop()
+    #expect(!model.showsDesktop)
+    state.desktop = true
+    model.showDesktop()
+    #expect(model.showsDesktop && model.kind == nil && model.desktop.tab == DesktopShare.tab && model.browser.tab == "one")
+    model.desktop.forgetTab()
+    #expect(model.desktop.tab == DesktopShare.tab, "it never asks for another")
+    model.showKind(.web)
+    #expect(!model.showsDesktop && model.kind == .web && model.browser.tab == "one")
+}
+
+/// The screen stands in the viewer's room as large as it fits, and a click on it is at the same place of the screen; one on
+/// the bars is nowhere.
+@MainActor @Test func aPlaceOnAPairedMacsScreenIsWhereItIsShown() {
+    let room = CGSize(width: 400, height: 400), display = CGRect(x: 1512, y: 0, width: 1600, height: 900)
+    let shown = DesktopShare.fitted(CGSize(width: 3200, height: 1800), in: room)
+    #expect(shown == CGRect(x: 0, y: 87.5, width: 400, height: 225))
+    #expect(DesktopShare.place(x: 0.5, y: 0.5, room: room, shown: shown, display: display) == CGPoint(x: 2312, y: 450))
+    #expect(DesktopShare.place(x: 0, y: 87.5 / 400, room: room, shown: shown, display: display) == CGPoint(x: 1512, y: 0))
+    #expect(DesktopShare.place(x: 0.5, y: 0.1, room: room, shown: shown, display: display) == nil)
 }

@@ -238,6 +238,9 @@ impl Channel {
         } else if path == "/api/session-input/send" {
             // The Mac waits for an agent that is starting, then types the message: given up on, it would still be sent. Its app has 65 seconds.
             Duration::from_secs(70)
+        } else if path == "/api/handover/adopt" {
+            // Taking a session in may fetch from origin and check out a large worktree.
+            Duration::from_secs(15 * 60)
         } else { EXCHANGE };
         let mut body = body.map(Value::to_string).unwrap_or_default().into_bytes();
         if self.packed && token.is_some() && (compression::MINIMUM..=compression::REQUEST_LIMIT).contains(&body.len()) {

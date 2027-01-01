@@ -24,6 +24,10 @@ import Foundation
     func renameSession(_ id: String, to name: String)
     func forkSession(_ id: String)
     func continueSession(_ id: String, in cli: String)
+    /// Hands a session of this Mac's over to a paired Mac's project: its branch and work go there, and its agent here stops.
+    func handOverSession(_ id: String, to peer: String, project: String)
+    /// A paired Mac's project's settings, read from it, as a sheet.
+    func openRemoteProjectSettings(_ key: String)
     func reattachSession(_ id: String)
     func focusSession(_ id: String)
     /// Shows the session in Chat, its conversation, rather than its terminal.
@@ -53,6 +57,8 @@ extension RootCoordinating {
     func renameSession(_ id: String, to name: String) {}
     func forkSession(_ id: String) {}
     func continueSession(_ id: String, in cli: String) {}
+    func handOverSession(_ id: String, to peer: String, project: String) {}
+    func openRemoteProjectSettings(_ key: String) {}
     func reattachSession(_ id: String) {}
     func focusSession(_ id: String) {}
     func showSessionInChat(_ id: String) {}
@@ -104,6 +110,8 @@ extension AppCoordinator {
         case .renameSession(let id, let name): rootRuntime?.renameSession(id, to: name)
         case .forkSession(let id): rootRuntime?.forkSession(id)
         case .continueSession(let id, let cli): rootRuntime?.continueSession(id, in: cli)
+        case .handOverSession(let id, let peer, let project): rootRuntime?.handOverSession(id, to: peer, project: project)
+        case .remoteProjectSettings(let key): rootRuntime?.openRemoteProjectSettings(key)
         case .reattachSession(let id): rootRuntime?.reattachSession(id)
         case .focusSession(let id): rootRuntime?.focusSession(id)
         case .newTask(let id): rootRuntime?.newTask(in: id)

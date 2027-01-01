@@ -33,6 +33,10 @@ import UniformTypeIdentifiers
     /// A link in it led to its other tab, or to another pull request of its stack.
     var turned: (Tab) -> Void = { _ in }
     var other: (_ number: Int) -> Void = { _ in }
+    /// A file of local changes to open, relative to the worktree (`CodeReviewModel`).
+    var openFile: (String) -> Void = { _ in }
+    /// A block of local changes to discard: its file, hunk and block in the patch (`CodeReviewModel`).
+    var discard: ([Int]) -> Void = { _ in }
     /// Something was done that the title and the buttons over the tabs tell of.
     var changed: () -> Void = {}
     /// Something is written in it and not sent.
@@ -111,6 +115,9 @@ import UniformTypeIdentifiers
         case "pull":
             if let number = said["number"]?.number { other(Int(number)) }
         case "writing": writing = said["on"] == .bool(true)
+        case "openFile": if let path = said["path"]?.string { openFile(path) }
+        case "discard":
+            if let selection = said["selection"]?.array?.compactMap(\.number).map({ Int($0) }), selection.count == 3 { discard(selection) }
         default: break
         }
     }
@@ -215,6 +222,6 @@ import UniformTypeIdentifiers
         tasks = [:]
         writing = false
         ask = { _, _ in throw CancellationError() }
-        open = { _ in }; keep = { _ in }; changed = {}; turned = { _ in }; other = { _ in }
+        open = { _ in }; keep = { _ in }; changed = {}; turned = { _ in }; other = { _ in }; openFile = { _ in }; discard = { _ in }
     }
 }

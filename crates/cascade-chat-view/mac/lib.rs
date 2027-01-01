@@ -331,7 +331,8 @@ pub unsafe extern "C" fn cascade_chat_editor_open(p: *const u8, n: usize, path: 
     let (words, path, look) = unsafe { (text(p, n), text(path, k), text(look, l)) };
     open(|id, told, wake| {
         let look = serde_json::from_str(look).unwrap_or_default();
-        Shown::Editor(Mounted::new(Editor::new(words, path, read_only, look, move || tell(told, id, 11, "")), wake))
+        let editor = Editor::new(words, path, read_only, look, move || tell(told, id, 11, "")).saying(move |said| tell(told, id, 12, said));
+        Shown::Editor(Mounted::new(editor, wake))
     })
 }
 #[unsafe(no_mangle)]
@@ -432,6 +433,26 @@ pub unsafe extern "C" fn cascade_chat_editor_replace(id: u32, p: *const u8, n: u
     let Ok(parts) = serde_json::from_str::<Vec<Replacement>>(unsafe { text(p, n) }) else { return };
     let parts: Vec<_> = parts.into_iter().map(|r| (r.at..r.at + r.length, r.text)).collect();
     editor(id, |s| s.edit(|e| e.replace(&parts)))
+}
+/// Compares the text with the file as committed: `p` is the file's part of the working changes; `untracked` a file new to git.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_compare(id: u32, p: *const u8, n: usize, untracked: bool) {
+    let patch = unsafe { text(p, n) };
+    editor(id, |s| s.edit(|e| e.compare(patch, untracked)))
+}
+/// The caret to the next change, or the one before: its place among them, from 1; 0 with none.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_step(id: u32, forward: bool) -> u32 {
+    let mut at = 0;
+    editor(id, |s| s.edit(|e| at = e.step(forward) as u32));
+    at
+}
+/// Puts back what the change at `index` took away, while it starts at line `start`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_revert(id: u32, index: u32, start: u32) -> bool {
+    let mut done = false;
+    editor(id, |s| s.edit(|e| done = e.revert(index as usize, start as usize)));
+    done
 }
 /// Where text is in the view: left, top, width and height; false when it is not laid out.
 #[unsafe(no_mangle)]

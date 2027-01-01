@@ -251,6 +251,31 @@ private actor GitlessFixture: ProjectService {
     #expect(back.draft.workspace == "/tmp/notes" && back.needsGit && !back.canSave)
 }
 
+/// Clone Repository clones into a folder named after the repository, where the person says, and names the
+/// project after it until a name is typed.
+@MainActor @Test func aClonedProjectIsNamedAfterItsRepository() async {
+    let service = GitlessFixture()
+    let editor = ProjectEditorViewModel(project: nil, service: service, chooseFolder: { "/tmp/notes" })
+    editor.source = .clone
+    editor.location = "/tmp/work"
+    #expect(!editor.canSave, "a repository to clone")
+    editor.cloneRepo = "git@github.com:acme/web-app.git"
+    #expect(editor.draft.name == "web-app" && editor.newFolder == "/tmp/work/web-app" && editor.canSave)
+    editor.draft.name = "Website"
+    editor.cloneRepo = "acme/site"
+    #expect(editor.draft.name == "Website" && editor.newFolder == "/tmp/work/site", "a typed name stays; the folder is the repository's")
+    await editor.save()
+    let saved = await service.saved
+    #expect(saved.map(\.cloneRepo) == ["acme/site"] && saved.map(\.workspace) == ["/tmp/work/site"] && saved.map(\.createFolder) == [false])
+
+    let back = ProjectEditorViewModel(project: nil, service: service, chooseFolder: { "/tmp/app" })
+    back.source = .clone; back.cloneRepo = "acme/site"
+    back.source = .existing
+    await back.chooseWorkspace()
+    await back.save()
+    #expect(await service.saved.last?.cloneRepo == "", "only Clone Repository clones")
+}
+
 @MainActor @Test func aFolderIsNamedSafelyAfterItsProjectAndOfferedBesideTheNewestOne() throws {
     #expect(ProjectEditorViewModel.folderName(for: "  My  new/app: two ") == "My-new-app-two")
     #expect(ProjectEditorViewModel.folderName(for: "..-hidden") == "hidden")

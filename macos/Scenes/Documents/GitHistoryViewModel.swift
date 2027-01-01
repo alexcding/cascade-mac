@@ -6,12 +6,19 @@ import Observation
         didSet {
             guard oldValue != presentation else { return }
             if oldValue.active != presentation.active {
-                if presentation.active { show() } else { hide() }
+                if presentation.active { show() } else if !reading { hide() }
             }
             patch?.presentation = presentation
         }
     }
     let worktree: String
+    /// Something else shows the commits (Code's panel): they are read, and the chosen one's patch, with no page of its own.
+    @ObservationIgnored var reading = false {
+        didSet {
+            guard reading != oldValue, !presentation.active else { return }
+            if reading { show() } else { hide() }
+        }
+    }
     var search = "" {
         didSet {
             guard oldValue != search else { return }
@@ -71,7 +78,7 @@ import Observation
     }
     func connect(baseURL: URL, service: any GitHistoryService) {
         hide(); self.baseURL = baseURL; self.service = service
-        if presentation.active { show() }
+        if presentation.active || reading { show() }
     }
     func updateBase(_ value: String) {
         guard value != base else { return }
@@ -178,7 +185,8 @@ import Observation
         }
     }
     func retryDetail() { select(selectedSHA) }
-    func copySHA() { if let selectedSHA { copy(selectedSHA) } }
+    /// Copies a commit's SHA, the chosen one's when none is named.
+    func copySHA(_ sha: String? = nil) { if let sha = sha ?? selectedSHA { copy(sha) } }
     private func clearDetail() {
         detailTask?.cancel(); detailTask = nil; detailGeneration = UUID()
         patch?.disconnect(); patch = nil; detail = nil; detailError = nil; loadingDetail = false; selectedSHA = nil

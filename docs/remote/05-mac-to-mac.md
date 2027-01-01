@@ -203,8 +203,26 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
   A peer can also make a project. `folders` lists one of this Mac's folders, `detect` reads
   what one holds, and `create-project` makes it from the fields New Project asks for
   (`RemoteProjectService.fields`), never a command it would run (a worktree
-  setup script, a custom IDE's). A project made, changed or deleted here is told
+  setup script, a custom IDE's). Its folder may be one there, a new one, or a clone (`clone-project` with `cloneRepo`: `owner/repo`
+  or an address, cloned with that Mac's own git sign-in, `routes.rs` `clone_project`; an op of its own so an older
+  Cascade refuses it rather than make an empty project). Its folder's right-click Project
+  Settings… reads it (`project`), changes what `RemoteProjectService.changed` names (`update-project`: never its folder
+  or a script) and deletes it (`delete-project`), its sessions there first, as that Mac's own Delete Project does.
+  A project made, changed or deleted here is told
   as a `sync` with no scope, which the stream carries so the other Mac's section follows.
+- **Hand Over to <Mac>** (`remote/handover.rs`): a session of this Mac's goes to a project of the paired Mac's with the
+  same GitHub repository (the projects list carries `repo`). Only the session moves, never a project. The app stops its
+  agent here, as Continue in… does; this backend bundles a commit of the working tree, made in an index of its own,
+  whose parent is the branch's commit (`refs/cascade/handover/<id>/work`, the one reference), leaving out what that Mac has
+  (`/api/handover/basis`), and sends it in pieces (`/api/handover/piece`) straight to that Mac's backend. There
+  `/api/handover/adopt` makes the branch (brought up to it when an older copy is checked out nowhere, another name
+  when it has diverged or is checked out), a session on it, lays the work over its worktree as uncommitted changes, then
+  runs the setup script, and keeps the recap (`handoff::recap`, told it came from another Mac) as the session's first
+  stay, so later agents hear it too, and as the handoff its agent is given at launch (corrected when the work could not
+  be laid over). An `adopt` whose answer was lost is asked again, and that Mac gives the answer it kept
+  (or says it is still taking it in), never a second session. A session midway through a rebase, a merge, a cherry-pick
+  or a revert is not handed over. This Mac then asks it to `start`. Nothing goes through
+  GitHub; files git ignores stay here. The session here is kept, stopped, for the person to remove.
 - Settings → Remote (`RemoteSettingsViewModel`): allow other Macs, show a pairing code (with this
   Mac's address for Pair by address), the Macs that can see this
   one with Remove, the Macs this one shows with Forget, and nearby Macs not paired with Pair….

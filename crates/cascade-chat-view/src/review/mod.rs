@@ -96,6 +96,9 @@ type Tell = Rc<dyn Fn(Value)>;
 type Then = Box<dyn FnOnce(&mut Review, std::result::Result<Value, String>)>;
 /// What is drawn for a kind of row reads the page where it stands.
 
+/// How the app names the worktree's own changes as a head, followed by their revision.
+const WORKTREE: &str = "WORKTREE";
+
 pub struct Review {
     tell: Tell,
     hub: Hub,
@@ -103,6 +106,8 @@ pub struct Review {
     size: f32,
     /// `loads` counts the reads of the changes, of which only the last is taken.
     data: Option<Changes>,
+    /// The worktree's own patch while it is shown, whose blocks can be discarded (`diff::block_at`); empty otherwise.
+    discardable: String,
     loading: bool,
     loads: usize,
     failed: Option<String>,
@@ -211,6 +216,7 @@ impl Review {
             family: MONO.into(),
             size: 12.,
             data: None,
+            discardable: String::new(),
             loading: false,
             loads: 0,
             failed: None,
@@ -464,6 +470,7 @@ impl Review {
             self.batch.clear()
         }
         self.want(changes.viewer.avatar_url.clone(), json!({}));
+        self.discardable = if changes.local && changes.pull.head_ref_oid.starts_with(WORKTREE) { changes.patch.clone() } else { String::new() };
         self.data = Some(Changes { patch: String::new(), ..changes });
         self.read_threads();
         self.folded.extend(fold);
@@ -619,6 +626,22 @@ impl Review {
             self.show_commits(Some((next as usize, next as usize)))
         }
     }
+    /// Where a line's block can be discarded, in the worktree's own changes: its file, hunk and block, as the backend names them.
+    pub(super) fn discard_at(&self, at: &DiffLinePosition) -> Option<[usize; 3]> {
+        let tracked = self.data.as_ref().map_or(0, |d| d.tracked);
+        (!self.discardable.is_empty())
+            .then(|| crate::diff::block_at(&self.discardable, at.path(), at.side(), at.line()))
+            .flatten()
+            .filter(|selection| selection[0] < tracked)
+    }
+    /// A worktree's own changes or one of its commits: no comments, no viewed marks, no links to GitHub, and the app keeps the files' list.
+    pub(super) fn local(&self) -> bool {
+        self.data.as_ref().is_some_and(|d| d.local)
+    }
+    /// Whether hidden lines can be shown: a pull request's files and the worktree's are read whole, a commit's only as its patch has them.
+    pub(super) fn expands(&self) -> bool {
+        self.data.as_ref().is_none_or(|d| !d.local || d.pull.head_ref_oid.starts_with(WORKTREE))
+    }
     fn go_to(&mut self, path: &str) {
         self.jump = Some((format!("file/{path}"), 0.));
     }
@@ -631,6 +654,9 @@ impl Review {
             self.leads = Some(end.into());
             return;
         };
+        if let Some(path) = end.strip_prefix("file:") {
+            return self.go_to(path);
+        }
         if let Some(oid) = end.strip_prefix("commit-") {
             let Some(ix) = data.pull.commits.iter().position(|c| c.oid == oid) else { return };
             return self.show_commits(Some((ix, ix)));
@@ -759,6 +785,9 @@ impl Review {
     fn toolbar(&self) -> Card {
         let h = &self.hub;
         let Some(data) = &self.data else { return div() };
+        if data.local {
+            return self.local_toolbar(data);
+        }
         let commits = &data.pull.commits;
         let name = match self.range {
             None => "All commits".to_string(),
@@ -857,6 +886,40 @@ impl Review {
                         .when(is(Menu::Submit), |d| d.child(hung(true, self.submit_menu()))),
                 )
             })
+            .child(
+                div()
+                    .child(icon_button(h, "gear", "gear", 32.).on_click(action(|p| p.open_menu(Menu::Gear))))
+                    .when(is(Menu::Gear) || is(Menu::Space), |d| d.child(hung(true, self.gear_menu()))),
+            )
+    }
+
+    /// What it shows, how much changed, and the diff's settings.
+    fn local_toolbar(&self, data: &Changes) -> Card {
+        let h = &self.hub;
+        let is = |menu: Menu| self.menu.as_ref() == Some(&menu);
+        let (adds, dels) = self.files.iter().fold((0, 0), |(a, d), f| (a + f.adds, d + f.dels));
+        let count = self.files.len();
+        div()
+            .horizontal()
+            .items_center()
+            .gap(8.)
+            .h(44.)
+            .px(px(MARGIN))
+            .bg(h.page)
+            .child(div().min_w_0().truncate().text_size(14.).font_weight(600.).text_color(h.fg).child(data.pull.head_ref_name.clone()))
+            .when(self.loading, |d| d.child(div().text_size(12.).text_color(h.muted).child("Loading…")))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .horizontal()
+                    .items_center()
+                    .gap(4.)
+                    .text_size(12.)
+                    .text_color(h.muted)
+                    .child(format!("{count} {}", if count == 1 { "file" } else { "files" }))
+                    .child(div().font_weight(600.).text_color(h.good).child(format!("+{adds}")))
+                    .child(div().font_weight(600.).text_color(h.bad).child(format!("-{dels}"))),
+            )
             .child(
                 div()
                     .child(icon_button(h, "gear", "gear", 32.).on_click(action(|p| p.open_menu(Menu::Gear))))
@@ -1051,6 +1114,9 @@ impl Review {
             }
         });
         let whole = self.range.is_none();
+        let local = self.local();
+        // Where there is little room, the name keeps it: what can be done from the menu or the toolbar goes.
+        let tight = self.size_px.0 < 560.;
         let copied = self.copied.as_ref() == Some(&path);
         let open = self.menu.as_ref() == Some(&Menu::File(path.clone()));
         div().w_full().px(px(MARGIN)).bg(h.page).font_family(UI).child(
@@ -1085,11 +1151,11 @@ impl Review {
                         .child(name)
                         .on_click(act(|p, path| p.go_to(path))),
                 )
-                .child(
+                .when(!tight, |d| d.child(
                     icon_button(h, id("copy"), if copied { "check" } else { "copy" }, 28.)
                         .on_click(act(|p, path| p.copy(path, path.to_string()))),
-                )
-                .when(file.hides() || file.grown(), |d| {
+                ))
+                .when(!tight && self.expands() && (file.hides() || file.grown()), |d| {
                     d.child(icon_button(h, id("all"), if file.all { "fold" } else { "unfold" }, 28.).on_click(act(|p, path| {
                         if p.at.get(path).is_some_and(|ix| p.files[*ix].all) {
                             p.change(path, File::shrink)
@@ -1098,7 +1164,7 @@ impl Review {
                         }
                     })))
                 })
-                .children(file.mode.as_ref().map(|(old, new)| {
+                .children(file.mode.as_ref().filter(|_| !tight).map(|(old, new)| {
                     div().font_family(self.family.clone()).text_size(12.).text_color(h.muted).child(format!("{old} → {new}"))
                 }))
                 .child(div().flex_1())
@@ -1113,10 +1179,10 @@ impl Review {
                             .font_weight(600.)
                             .child(div().text_color(h.good).child(format!("+{}", file.adds)))
                             .child(div().text_color(h.bad).child(format!("-{}", file.dels)))
-                            .child(div().horizontal().gap(2.).pl(4.).children(squares)),
+                            .when(!tight, |d| d.child(div().horizontal().gap(2.).pl(4.).children(squares))),
                     )
                 })
-                .child(
+                .when(!local, |d| d.child(
                     button(
                         h,
                         id("viewed"),
@@ -1127,13 +1193,13 @@ impl Review {
                     )
                     .when(viewed, |d| d.text_color(h.fg))
                     .on_click(act(|p, path| p.view(path.into()))),
-                )
-                .child(icon_button(h, id("say"), "comment", 28.).on_click(act(|p, path| {
+                ))
+                .when(!local, |d| d.child(icon_button(h, id("say"), "comment", 28.).on_click(act(|p, path| {
                     if p.folded.contains(path) {
                         p.fold(path)
                     }
                     p.start(Place::File(path.into()), "")
-                })))
+                }))))
                 .child(
                     div()
                         .child(
@@ -1152,6 +1218,7 @@ impl Review {
         let more = |icon: &'static str, gap: Gap| self.expander(&file.path, between.gap, icon, gap);
         let buttons = match (between.hidden, nth) {
             (0, _) => vec![],
+            _ if !self.expands() => vec![],
             (hidden, 0) => vec![more("fold-up", Gap { up: STEP.min(hidden), down: 0 })],
             (hidden, _) if hidden <= STEP => vec![more("unfold", Gap { up: hidden, down: 0 })],
             _ => vec![more("fold-down", Gap { up: 0, down: STEP }), more("fold-up", Gap { up: STEP, down: 0 })],
@@ -1209,7 +1276,7 @@ impl Review {
         else {
             return gap;
         };
-        let body = if file.tail > 0 && file.note.is_none() {
+        let body = if file.tail > 0 && file.note.is_none() && self.expands() {
             div().horizontal().w_full().bg(h.hunk).rounded_b(5.).child(
                 div()
                     .horizontal()
@@ -1376,7 +1443,7 @@ impl Review {
             return page.children(error).children(self.strip()).child(self.talk_view());
         }
         let shown = self.sheet.rows.len();
-        let tree = self.prefs.tree && self.size_px.0 >= 620.;
+        let tree = self.prefs.tree && self.size_px.0 >= 620. && !self.local();
         let truncated = self.data.as_ref().is_some_and(|d| d.truncated);
         let body = if shown == 0 {
             middle(div().text_color(h.muted).child(if self.files.is_empty() {

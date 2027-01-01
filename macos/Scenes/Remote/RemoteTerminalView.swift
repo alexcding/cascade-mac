@@ -80,6 +80,18 @@ import AppKit
     }
     /// The tab shown and its picture, while the pane is open.
     let browser = RemoteBrowserModel()
+    /// Remote Access: that Mac's whole screen, which is a tab here alone, never one of the session's there (`DesktopShare`).
+    let desktop = RemoteBrowserModel(tab: DesktopShare.tab, pinned: true)
+    /// Remote Access picked, which shows while that Mac still shares its screen: turned off there, the tab it was on shows.
+    private var picksDesktop = false
+    var showsDesktop: Bool { picksDesktop && offersDesktop }
+    /// That Mac says its screen may be watched: an older one does not.
+    var offersDesktop: Bool { !retired && browserRead != nil && agentState()?.desktop == true }
+    func showDesktop() {
+        guard offersDesktop, !picksDesktop else { return }
+        if let shownTab { lastTabs[shownTab.pane] = shownTab.id }
+        picksDesktop = true
+    }
     /// The context pane beside the terminal, with that Mac's tabs in it (`RemoteSessionPane`).
     private(set) var showsPane = false
 
@@ -129,7 +141,7 @@ import AppKit
     func setNewPage(_ on: Bool) {
         guard newPage != on, !on || canChangeTabs else { return }
         newPage = on
-        if on { asking = nil }
+        if on { (asking, picksDesktop) = (nil, false) }
     }
 
     /// Back to the page before, or the last one there is; with none, to the empty page.
@@ -144,7 +156,7 @@ import AppKit
 
     var shownTab: RemoteBrowserFrame.Tab? { tabs.first { $0.id == browser.tab } }
     /// The kind on show.
-    var kind: PaneKind? { newPage ? .web : asking ?? shownTab?.pane }
+    var kind: PaneKind? { showsDesktop ? nil : newPage ? .web : asking ?? shownTab?.pane }
     /// Those with a tab there, and those one may be opened of.
     var kinds: [PaneKind] {
         let there = Set(tabs.map(\.pane)), offered = newTabKinds
@@ -153,8 +165,8 @@ import AppKit
     /// The tab of each kind shown last.
     @ObservationIgnored private var lastTabs: [PaneKind: String] = [:]
     func select(_ tab: String) {
-        if let shownTab { lastTabs[shownTab.pane] = shownTab.id }
-        (newPage, asking) = (false, nil)
+        if let shownTab, !picksDesktop { lastTabs[shownTab.pane] = shownTab.id }
+        (newPage, asking, picksDesktop) = (false, nil, false)
         browser.select(tab)
     }
     /// The kind's tab shown last, or its first one, opened there.
@@ -163,8 +175,8 @@ import AppKit
         let there = tabs.filter { $0.pane == kind }
         if let tab = there.first(where: { $0.id == lastTabs[kind] }) ?? there.first { return select(tab.id) }
         guard newTabKinds.contains(kind) else { return }
-        if let shownTab { lastTabs[shownTab.pane] = shownTab.id }
-        newPage = false
+        if let shownTab, !picksDesktop { lastTabs[shownTab.pane] = shownTab.id }
+        (newPage, picksDesktop) = (false, false)
         asking = Self.asks(kind) ? kind : nil
         if asking == nil { newTab(kind) }
     }
@@ -253,6 +265,7 @@ import AppKit
     func takePane(from previous: RemoteTerminalModel) {
         guard previous.showsPane else { return }
         if let tab = previous.browser.tab { browser.select(tab) }
+        picksDesktop = previous.picksDesktop
         setPaneShown(true)
     }
 

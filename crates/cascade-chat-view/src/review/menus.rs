@@ -232,9 +232,17 @@ impl Review {
         };
         let there = file.status != Status::Deleted;
         let branch = there && self.opened() && self.range.is_none();
+        let local = self.local();
+        let path = file.path.clone();
         let body = div()
             .py(8.)
-            .when(there, |d| d.child(goes("view", "eye", "View file", "blob")))
+            .when(there && local, |d| {
+                d.child(item(h, "view", Some(oct("eye", 16., h.muted)), "Open file", false).on_click(action(move |p| {
+                    p.menu = None;
+                    (p.tell)(json!({ "type": "openFile", "path": path }))
+                })))
+            })
+            .when(there && !local, |d| d.child(goes("view", "eye", "View file", "blob")))
             .when(branch, |d| {
                 d.child(goes("edit", "pencil", "Edit file", "edit")).child(goes("delete", "trash", "Delete file", "delete"))
             })
@@ -268,16 +276,18 @@ impl Review {
         let copied = if text.is_empty() { lines } else { text };
         let url = self.line_url(at);
         let path = at.path().to_string();
-        let whole = self.at.get(&path).map(|ix| &self.files[*ix]).filter(|f| f.hides());
+        let whole = self.at.get(&path).map(|ix| &self.files[*ix]).filter(|f| f.hides() && self.expands());
         let has = self.threads.iter().any(|t| self.position(t).as_ref() == Some(at));
         let (plain, suggest, fold, near) = (range.clone(), range.clone(), at.clone(), path.clone());
+        let local = self.local();
+        let discard = self.discard_at(at);
         let body = div()
             .py(8.)
-            .child(
+            .when(!local, |d| d.child(
                 item(h, "comment", lead("comment"), format!("Add comment on {name}"), false)
                     .on_click(action(move |p| p.comment_on(plain.clone(), Some(false)))),
-            )
-            .when(at.side() == DiffSide::Modified, |d| {
+            ))
+            .when(at.side() == DiffSide::Modified && !local, |d| {
                 d.child(
                     item(h, "suggest", lead("file-diff"), "Add comment with suggested change", false)
                         .on_click(action(move |p| p.comment_on(suggest.clone(), Some(true)))),
@@ -289,15 +299,22 @@ impl Review {
                         .on_click(action(move |p| p.flip_at(&fold))),
                 )
             })
-            .child(rule(h))
+            .when(!local, |d| d.child(rule(h)))
             .child(item(h, "copy", lead("copy"), "Copy", false).on_click(action(move |p| p.copy("line", copied.clone()))))
-            .child(item(h, "link", lead("link"), "Copy link", false).on_click(action(move |p| p.copy("line", url.clone()))))
+            .when(!local, |d| d.child(item(h, "link", lead("link"), "Copy link", false).on_click(action(move |p| p.copy("line", url.clone())))))
             .when(whole.is_some(), |d| {
                 d.child(rule(h)).child(item(h, "expand", lead("unfold"), "Expand all lines", false).on_click(action(move |p| {
                     p.menu = None;
                     p.with_contents(near.clone(), |f| f.all = true)
                 })))
-            });
+            })
+            // The app asks before anything is put back (`DiscardChangeController`).
+            .children(discard.map(|selection| {
+                div().child(rule(h)).child(item(h, "discard", lead("trash"), "Discard change…", false).on_click(action(move |p| {
+                    p.menu = None;
+                    (p.tell)(json!({ "type": "discard", "selection": selection }))
+                })))
+            }));
         let shut = Review::shut_menu;
         let panel = popup(h, Anchor::TopLeft, 300., body, shut);
         div().absolute().left(place.x).top(place.y).size_0().child(panel)

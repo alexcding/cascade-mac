@@ -301,7 +301,7 @@ pub(crate) fn urgency(path: &str) -> i32 {
     match path.split('?').next().unwrap_or_default() {
         "/api/session-input" | "/api/session-input/send" | "/api/session-input/compose" | "/api/dictation" | "/api/dictation/send"
         | "/api/session-command" | "/api/session-answer" | "/api/terminal" | "/api/stream" => 2,
-        "/api/session-live" | "/api/session-browser" | "/api/session-input/file" => -1,
+        "/api/session-live" | "/api/session-browser" | "/api/session-input/file" | "/api/handover/piece" => -1,
         _ => 0,
     }
 }

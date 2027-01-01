@@ -60,6 +60,12 @@ final class PaneTabRow: NSView {
     private let model: SessionWorkspaceViewModel
     private let add = BarButton(String(localized: "New Tab"), symbol: "plus", identifier: "pane-new-tab")
     private lazy var adding = BarCluster([add], inset: (CompactTabMetrics.pillHeight - BarButton.side) / 2)
+    /// Code's row ends in Save for the file shown, where a page's has its Bookmark; a dot on it says what is not saved.
+    private lazy var save = BarButton(String(localized: "Save"), symbol: "FloppyDisk", identifier: "save-file") { [context] in
+        guard let document = context.activeDocument else { return }
+        Task { await document.save() }
+    }
+    private lazy var saving = BarCluster([save], inset: (CompactTabMetrics.pillHeight - BarButton.side) / 2)
     private let row: TabRow
     /// It is the web pages' own, within their address row.
     private let addressed: Bool
@@ -76,10 +82,12 @@ final class PaneTabRow: NSView {
     /// only the empty page. Web pages' is in their address's.
     static func shows(_ context: WorkspaceContext) -> Bool {
         switch context.kind {
-        case .terminal, .chat, .files:
+        case .terminal, .chat:
             let open = context.kind.map(context.tabs(of:)) ?? []
             return open.count > 1 || open.contains { !context.isBlank($0) }
-        case .web, .diff, .simulator, .output, nil: return false
+        // Code is one view, with its changes, history and files in its own panel: its files' row stands over the file alone,
+        // in that view (`CodeController`), so the panel beside it never moves.
+        case .code, .web, .simulator, .output, nil: return false
         }
     }
 
@@ -95,7 +103,10 @@ final class PaneTabRow: NSView {
         row.fill(self)
         track.select = { id in
             // The selected page's tab is its address, to press to type.
-            if id == context.activeID, let page = context.activePage { page.controls.setEditingAddress(true) } else { context.tab(id).map(model.selectTab) }
+            if id == context.activeID, let page = context.activePage { page.controls.setEditingAddress(true) }
+            // Code's Changes tab is listed before it is opened, and opened through the app, which loads the changes.
+            else if id == WorkspaceTool.changes.id, context.tab(id) == nil { model.openChanges() }
+            else { context.tab(id).map(model.selectTab) }
         }
         track.placed = { [weak self] in guard let self else { return }; placed(track.activeFrame.map { self.convert($0, from: self.track) }) }
         track.close = { id in context.tab(id).map(model.closeTab) }
@@ -114,13 +125,23 @@ final class PaneTabRow: NSView {
     private func show() {
         // Kept hidden while the other row, or none, is shown.
         guard let kind = context.kind, (kind == .web) == addressed else { return }
-        let light = !effectiveAppearance.isDark, tabs = context.tabs(of: kind)
+        let light = !effectiveAppearance.isDark
+        // Code's row lists its files alone: its changes and history are in its panel's switch.
+        let tabs = context.tabs(of: kind).filter { kind != .code || !$0.isChanges }
         add.show(String(localized: "New Tab"), symbol: "plus", enabled: model.canOpenTab)
         // With no worktree there is no explorer to open another of.
-        adding.isHidden = kind == .files && !model.listsWorktree
+        // Code's files are opened from the tree beside them: its row ends in Save instead.
+        let end = kind == .code ? saving : adding
+        if row.trailing !== end { row.trailing = end }
+        if kind == .code, let document = context.activeDocument {
+            save.show(String(localized: "Save"), symbol: "FloppyDisk", enabled: document.loaded && !document.readOnly && !document.saving && !document.closing,
+                      hint: document.dirty ? String(localized: "Save this file's changes") : String(localized: "Save this file"))
+            save.marked = document.dirty
+            save.setAccessibilityHelp(document.dirty ? String(localized: "Unsaved changes") : "")
+        }
         row.needsLayout = true
-        track.show(tabs.map { Self.tab($0, active: $0.id == context.activeID, model: model, light: light) }, active: context.activeID,
-                   scope: context.id + kind.rawValue, edits: context.tabEdits)
+        var shown = tabs.map { Self.tab($0, active: $0.id == context.activeID, model: model, light: light) }
+        track.show(shown, active: context.activeID, scope: context.id + kind.rawValue, edits: context.tabEdits)
     }
     /// The end of the row is after the last of its kind, not of every tab there is.
     private func move(_ id: String, before target: String?) {
@@ -160,7 +181,9 @@ final class PaneTabRow: NSView {
                 mark?.isTemplate = true
                 return .init(id: tool.id, title: model.paneChatTitle(tool), icon: mark ?? symbol(WorkspaceTool.chat.symbol),
                              tint: mark == nil ? Theme.palette.textTertiary.nsColor : cli.map { AgentDrivers.driver(for: $0).sidebarTint }, closable: closable)
-            case .files, .simulator, .changes, .output:
+            case .changes: return .init(id: tool.id, title: ReviewSection.changes.title, icon: symbol(WorkspaceTool.changes.symbol), closable: closable)
+            case .files: return .init(id: tool.id, title: String(localized: "Files"), icon: symbol("folder"), closable: closable)
+            case .simulator, .output:
                 let kind = PaneKind(tab)
                 return .init(id: tool.id, title: kind.title, icon: symbol(kind.symbol), closable: closable)
             }

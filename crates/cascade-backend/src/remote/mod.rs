@@ -24,6 +24,7 @@ mod live;
 mod store;
 pub(crate) mod sync;
 pub(crate) mod commands;
+pub(crate) mod handover;
 pub(crate) mod terminal;
 mod punch;
 mod quic;

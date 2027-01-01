@@ -81,6 +81,24 @@ import Observation
         read(id)
     }
 
+    /// A project changed there from here: shown so at once, and read with the rest.
+    func changed(_ project: RemoteProject, on id: String) {
+        guard peer(id) != nil else { return }
+        if let index = projects[id]?.firstIndex(where: { $0.id == project.id }) { projects[id]?[index] = project }
+        if let index = madeProjects[id]?.firstIndex(where: { $0.id == project.id }) { madeProjects[id]?[index] = project }
+        read(id)
+    }
+
+    /// A project deleted there from here: gone at once, its sessions with it.
+    func removed(project: String, on id: String) {
+        guard peer(id) != nil else { return }
+        projects[id]?.removeAll { $0.id == project }
+        madeProjects[id]?.removeAll { $0.id == project }
+        made[id]?.remove(project)
+        sessions[id]?.removeAll { $0.projectId == project }
+        read(id)
+    }
+
     func peer(_ id: String) -> RemotePeer? { peers.first { $0.id == id } }
     func chat(peer: String, thread: String) -> ChatThreadShell? { chats[peer]?[thread] }
 

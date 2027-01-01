@@ -38,23 +38,39 @@ struct RemoteProjectService: ProjectService {
     func detect(_ path: String) async throws -> DetectedWorkspace { try await ask("detect", ["path": .string(path)]).decode() }
     func detectRepository(_ path: String) async throws -> String { try await detect(path).repo }
     func save(_ draft: ProjectDraft, id: String?) async throws -> Project {
-        guard id == nil else { throw unsupported }
-        return try await ask("create-project", (JSONValue.from(draft).object ?? [:]).filter { Self.fields.contains($0.key) }).decode()
+        let fields = try JSONValue.from(draft).object ?? [:]
+        guard let id else {
+            // A clone is an op of its own, so that an older Cascade, which knows no `cloneRepo`, refuses it rather than make an empty project.
+            let clones = !draft.cloneRepo.isEmpty
+            return try await ask(clones ? "clone-project" : "create-project",
+                                 fields.filter { Self.fields.contains($0.key) && (clones || $0.key != "cloneRepo") }).decode()
+        }
+        return try await ask("update-project", project: id, fields.filter { Self.changed.contains($0.key) }).decode()
     }
     /// What New Project asks for, and all of a draft that Mac takes from here: no command it would run, a worktree
     /// setup script or a custom IDE's.
-    static let fields: Set<String> = ["name", "icon", "workspace", "createFolder", "initGit", "repo", "jiraProjectKey", "ide",
+    static let fields: Set<String> = ["name", "icon", "workspace", "createFolder", "initGit", "cloneRepo", "repo", "jiraProjectKey", "ide",
                                       "forwardWebhooks", "issuesEnabled", "boardEnabled"]
-    // Its projects are only made from here: their settings are that Mac's.
-    func load(_ id: String) async throws -> Project { throw unsupported }
-    func delete(_ id: String) async throws { throw unsupported }
-
-    private var unsupported: BackendError { .operation(String(localized: "Change this project on \(macName).")) }
+    /// What its settings change from here: neither its folder nor anything run there.
+    static let changed: Set<String> = ["name", "icon", "repo", "jiraProjectKey", "ide", "forwardWebhooks", "issuesEnabled", "boardEnabled"]
+    func load(_ id: String) async throws -> Project { try await ask("project", project: id, [:]).decode() }
+    /// Its sessions there go first, worktrees and all, as that Mac's own Delete Project does.
+    func delete(_ id: String) async throws { _ = try await ask("delete-project", project: id, [:]) }
     /// What an older Cascade answers to an op it does not know (`remote/commands.rs`).
     static let refused = "Not something a paired Mac may ask"
-    private func ask(_ op: String, _ args: [String: JSONValue]) async throws -> JSONValue {
-        do { return try await perform(RemoteCommand(op: op, args: args)) } catch BackendError.operation(Self.refused) {
-            throw BackendError.operation(String(localized: "Update Cascade on \(macName) to create projects there."))
+    private func ask(_ op: String, project: String? = nil, _ args: [String: JSONValue]) async throws -> JSONValue {
+        do { return try await perform(RemoteCommand(op: op, project: project, args: args)) } catch BackendError.operation(Self.refused) {
+            throw BackendError.operation(project == nil ? String(localized: "Update Cascade on \(macName) to create projects there.")
+                                                        : String(localized: "Update Cascade on \(macName) to change its projects from here."))
+        }
+    }
+    /// How long that Mac may take: a clone as long as the repository is large, a project's sessions removed as many as it has.
+    static func wait(for command: RemoteCommand) -> Duration {
+        switch command.op {
+        case "create-project": .seconds(180)
+        case "clone-project": .seconds(30 * 60)
+        case "delete-project": .seconds(600)
+        default: .seconds(30)
         }
     }
 }

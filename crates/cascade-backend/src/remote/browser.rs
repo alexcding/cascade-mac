@@ -44,6 +44,9 @@ struct Input {
     /// What was typed since the last picture, in order. Nothing else goes with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     typed: Option<Vec<Stroke>>,
+    /// A tap's clicks, two for a double click: only to a Mac's screen (Remote Access), which knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clicks: Option<u8>,
 }
 
 /// One thing typed: words, or a key by its name with what was held down.

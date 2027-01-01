@@ -84,7 +84,11 @@ impl Thread {
 pub struct Pending { pub id: String, pub count: usize }
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Changes { pub rest: Option<u64>, pub pull: Pull, pub viewer: Person, pub can_write: bool, pub threads: Vec<Thread>, pub pending: Option<Pending>, pub patch: String, pub truncated: bool }
+pub struct Changes { pub rest: Option<u64>, pub pull: Pull, pub viewer: Person, pub can_write: bool, pub threads: Vec<Thread>, pub pending: Option<Pending>, pub patch: String, pub truncated: bool,
+    /// A worktree's own changes or one of its commits, read from git by the app: nothing on GitHub to view, comment on or link to.
+    pub local: bool,
+    /// Of a worktree's own changes, how many files of the patch git tracks: the untracked come after them, and have nothing to discard.
+    pub tracked: usize }
 /// What an answer to something written holds.
 #[derive(Deserialize, Default)]
 #[serde(default)]

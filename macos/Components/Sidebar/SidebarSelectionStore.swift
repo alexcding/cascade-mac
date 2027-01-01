@@ -61,15 +61,15 @@ struct SidebarOrder: Equatable {
     /// chats together. Pinning appends and unpinning forgets, so one pinned again comes last, not where it used to be.
     /// A paired Mac's rows are among them, pinned on this Mac only.
     var pinned: [String] = []
-    /// The headings closed with a click (Pinned, Tasks, Sessions, a paired Mac's), by heading id:
+    /// The headings closed with a click (Pinned, Projects, Sessions, a paired Mac's), by heading id:
     /// each hides its rows until opened again.
     var hiddenSections: Set<String> = []
-    /// How Tasks lists them: grouped, sorted, filtered, in one line or two.
+    /// How Projects lists them: grouped, sorted, filtered, in one line or two.
     var list = SidebarListOptions()
     /// The projects listed of each paired Mac, by its id, as `list.only` is for this one; none for all of them.
     var remoteOnly: [String: Set<String>] = [:]
 
-    /// How a paired Mac's section is listed, or Tasks for nil: the same but for the projects picked.
+    /// How a paired Mac's section is listed, or Projects for nil: the same but for the projects picked.
     func list(on peer: String?) -> SidebarListOptions {
         guard let peer else { return list }
         return list.with { $0.only = remoteOnly[peer] }

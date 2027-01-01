@@ -30,7 +30,8 @@ import Observation
             guard let self, let model, self.model === model, bindingID == binding else { return }
             switch action {
             case .discard(let proposal):
-                guard model.isActive, !isPresenting, canPresent() else { model.actions?.cancelDiscard(); return }
+                // Code's one view asks it while the diff reads behind it (`CodeController`).
+                guard model.isActive || model.peeking, !isPresenting, canPresent() else { model.actions?.cancelDiscard(); return }
                 discardProposal = proposal
             case .discardEnded:
                 if discardProposal != nil { discardProposal = nil; presentationEnded() }

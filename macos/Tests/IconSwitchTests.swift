@@ -4,7 +4,7 @@ import Testing
 
 /// The pane's icons, on the system's tabs or our own before macOS 27: each picks its kind, by the pointer, VoiceOver and voice control alike.
 @MainActor @Test func thePanesKindsArePickedByTheirIcons() async throws {
-    let kinds: [PaneKind] = [.diff, .files, .terminal, .web]
+    let kinds: [PaneKind] = [.code, .chat, .terminal, .web]
     let bar = IconSwitch(label: "Panel", identifier: "kinds"), root = NSView()
     root.addSubview(bar)
     let window = NSWindow.aside(root, width: 420, height: 60)
@@ -15,7 +15,7 @@ import Testing
     func show(_ kinds: [PaneKind], _ selection: PaneKind?) {
         bar.show(kinds.map { .init(id: $0.rawValue, title: $0.title, symbol: $0.symbol) }, selection: selection?.rawValue ?? "")
     }
-    show(kinds, .files)
+    show(kinds, .chat)
     #expect(bar.intrinsicContentSize.height == Theme.Size.toolbarControl, "in line with the toolbar's own")
     bar.frame = NSRect(origin: NSPoint(x: 12, y: 12), size: bar.intrinsicContentSize)
     bar.layoutSubtreeIfNeeded()
@@ -38,7 +38,7 @@ import Testing
     show(kinds, nil)
     #expect(tabs.selectedSegment == -1)
     // One more kind, and short of room, they share what there is.
-    show(PaneKind.allCases, .diff)
+    show(PaneKind.allCases, .code)
     bar.frame.size.width = 200
     bar.layoutSubtreeIfNeeded()
     #expect(tabs.segmentCount == PaneKind.allCases.count && tabs.fittingSize.width <= 201, "\(tabs.fittingSize.width)")

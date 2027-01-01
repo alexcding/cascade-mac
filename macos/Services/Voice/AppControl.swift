@@ -495,7 +495,8 @@ struct UIElement: Equatable, Sendable, Encodable {
         let identifier = Self.string(element, .identifier)
         if identifier == VoiceCard.identifier || identifier == VoiceMacControl.identifier || identifier?.hasPrefix("voice-privacy-") == true ||
             identifier?.hasPrefix("voice-call-") == true ||
-            identifier?.hasPrefix(DictationButton.name) == true || identifier == VoiceControl.footerIdentifier || identifier == VoiceControl.settingsIdentifier { return }
+            identifier?.hasPrefix(DictationButton.name) == true || identifier == VoiceControl.footerIdentifier || identifier == VoiceControl.settingsIdentifier ||
+            identifier == DesktopShare.switchIdentifier { return }
         // The window's own close, zoom and minimise buttons are not the app's.
         if let subrole = element.accessibilityAttributeValue(.subrole) as? String, Self.windowButtons.contains(subrole) { return }
         if let kind = Self.kinds[role], Self.enabled(element), Self.onScreen(element) {

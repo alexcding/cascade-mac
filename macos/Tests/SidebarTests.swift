@@ -1545,7 +1545,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     // With nothing yet, Tasks stands alone with its "+"; the chats' folder waits for a chat.
     let entries = SidebarEntry.make(projects: [], sessions: [])
     #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", SidebarEntry.projectsID])
-    #expect(entries.last?.title == "Tasks" && entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
+    #expect(entries.last?.title == "Projects" && entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
     let folder = try #require(SidebarEntry.make(projects: [sidebarProject], sessions: [], chats: [chat]).last)
     #expect(folder.id == SidebarEntry.chatsID && folder.symbol == "chat" && folder.children.map(\.id) == ["chat:c1"])

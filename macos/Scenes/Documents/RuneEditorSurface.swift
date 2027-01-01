@@ -5,6 +5,8 @@ import AppKit
 @MainActor final class RuneEditorSurface: EditorSurface {
     var changed: (Bool) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
+    var counted: (Int) -> Void = { _ in }
+    var asked: (EditorChange) -> Void = { _ in }
     var view: NSView? { frame }
 
     private var frame: EditorFrame?
@@ -18,6 +20,8 @@ import AppKit
         page.font = font
         page.style = style
         page.changed = { [weak self, weak page] in if let page { self?.changed(page.dirty) } }
+        page.counted = { [weak self] in self?.counted($0) }
+        page.asked = { [weak self] in self?.asked($0) }
         frame = EditorFrame(page: page)
     }
     private static var gone: Error { BackendError.operation(String(localized: "The editor is no longer available.")) }
@@ -45,6 +49,9 @@ import AppKit
         frame?.takeKeyboard()
     }
     func find() { frame?.find(.showFindInterface) }
+    func compare(patch: String, untracked: Bool) { page?.compare(patch: patch, untracked: untracked) }
+    func step(forward: Bool) { page?.step(forward: forward) }
+    func revert(_ change: EditorChange) -> Bool { page?.revert(change) ?? false }
 
     func dispose() {
         page?.close()
@@ -52,6 +59,8 @@ import AppKit
         frame = nil
         changed = { _ in }
         failed = { _ in }
+        counted = { _ in }
+        asked = { _ in }
     }
 }
 

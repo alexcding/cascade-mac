@@ -2020,9 +2020,61 @@ public final class AppViewModel {
         return nil
     }
 
+    /// Hand Over to … (`AppViewModel+Remote.swift`): the agent here stopped, the work sent, the task there started.
+    func handOver(_ id: String, to peer: String, project: String) async throws -> (task: String, warning: String?) {
+        guard let service = remotePeers.service, let record = sessions.first(where: { $0.id == id }) else {
+            throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
+        }
+        guard !forkingSessions.contains(id), !changingSessions.contains(id), startingUnseen[id] == nil else {
+            throw BackendError.operation(String(localized: "The task is being changed on this Mac. Try again."))
+        }
+        let key = "task:\(id)", name = record.agent.driver?.shortName ?? String(localized: "The agent")
+        guard terminals[key]?.agentBusy != true, terminals[key]?.agentTurns.needsInput != true else {
+            throw BackendError.operation(String(localized: "\(name) is still working. Wait for it to finish, or stop it, then hand the task over."))
+        }
+        changingSessions.insert(id); continuingSessions.insert(id)
+        defer { changingSessions.remove(id); continuingSessions.remove(id) }
+        // A shell that outlived a relaunch might be mid-turn.
+        if terminals[key]?.termID == nil || terminals[key]?.isLive == false, try await terminalControl.pairedShells()[id] != nil {
+            throw BackendError.operation(String(localized: "\(name) may still be working on this task. Check its terminal, then hand it over."))
+        }
+        // Stopped first, so that nothing more is written while its work is bundled, and its transcript is whole.
+        // No terminal until it has gone: one on screen would start its agent again.
+        let hadTerminal = terminals[key] != nil
+        if hadTerminal {
+            await terminals[key]?.stopConnecting()
+            do { try await terminalControl.stopPaired(keys: [id]) } catch {
+                terminals[key] = makeTerminal(record)
+                throw error
+            }
+            terminals[key] = nil
+        }
+        let answer: JSONValue
+        do { answer = try await service.handOver(peer: peer, task: id, project: project) } catch {
+            if hadTerminal, terminals[key] == nil { terminals[key] = makeTerminal(record) }
+            throw error
+        }
+        guard let task = answer["task"]?.string else {
+            if hadTerminal, terminals[key] == nil { terminals[key] = makeTerminal(record) }
+            throw BackendError.operation(String(localized: "The other Mac did not say which task it made."))
+        }
+        remotePeers.read(peer)
+        // The session there is shown before this one's terminal is made again, stopped.
+        selectWhenListed(peer: peer, session: task)
+        if hadTerminal, terminals[key] == nil { terminals[key] = makeTerminal(record) }
+        var warning = answer["warning"]?.string
+        do {
+            // Started there as a task a paired Mac makes: off its screen, told what was said here first.
+            _ = try await remotePeers.perform(peer: peer, RemoteCommand(op: "start", task: task), wait: .seconds(40))
+        } catch {
+            warning = [warning, String(localized: "Its agent did not start there: \(error.localizedDescription)")].compactMap(\.self).joined(separator: " ")
+        }
+        return (task, warning)
+    }
+
     /// Shows the session, with `problem` over it: its screen draws its own context's error, never `error`.
     /// `briefly` is for what is soon no longer so: that its agent is working.
-    private func showSession(_ id: String, saying problem: String?, briefly: Bool = false) {
+    func showSession(_ id: String, saying problem: String?, briefly: Bool = false) {
         select(.session(id))
         guard let problem else { return }
         guard let context = viewer.contexts["task:\(id)"] else { error = problem; return }
@@ -2214,6 +2266,8 @@ public final class AppViewModel {
                 throw BackendError.operation(String(localized: "Task unavailable."))
             }
             let request = try args.decode(RemoteBrowserRequest.self)
+            // Remote Access: this Mac's screen, which is no tab of the session's.
+            if request.tab == DesktopShare.tab { return try await JSONValue.from(DesktopShare.shared.frame(viewer: client, request: request)) }
             let id = "task:\(task)"
             let context = viewer.contexts[id] ?? viewer.restore(id: id, url: session.url, title: session.title)
             let frame = try await BrowserViewport.frame(in: context, viewer: client, request: request) { tab in
@@ -2303,11 +2357,36 @@ public final class AppViewModel {
         case "detect":
             guard let path = args["path"]?.string, let api else { break }
             return try await .from(backendFactory.projects(api: api).detect(path))
-        case "create-project":
+        case "create-project", "clone-project":
             guard let api else { break }
-            let made: Project = try await api.request(Routes.PROJECTS, method: "POST", body: (args.object ?? [:]).filter { RemoteProjectService.fields.contains($0.key) })
+            let clones = op == "clone-project"
+            let body = (args.object ?? [:]).filter { RemoteProjectService.fields.contains($0.key) && (clones || $0.key != "cloneRepo") }
+            guard !clones || !(body["cloneRepo"]?.string ?? "").isEmpty else { break }
+            // A clone takes as long as the repository is large.
+            let made: Project = try await api.request(Routes.PROJECTS, method: "POST", body: body, timeout: clones ? 30 * 60 : 120)
             applyProjectSave(made, source: .configuration)
             return try .from(made)
+        // A project's settings, read and changed from a paired Mac, and the project deleted, its sessions first, as
+        // its own Delete Project here does.
+        case "project":
+            guard let project, let record = projects.first(where: { $0.id == project }) else { break }
+            return try .from(record)
+        case "update-project":
+            guard let project, let api else { break }
+            let changed: Project = try await api.request(Routes.project(project), method: "PUT",
+                                                         body: (args.object ?? [:]).filter { RemoteProjectService.changed.contains($0.key) })
+            applyProjectSave(changed, source: .configuration)
+            return try .from(changed)
+        case "delete-project":
+            guard let project, let api else { break }
+            try await removeProjectSessions(project)
+            let _: OperationOK = try await api.request(Routes.project(project), method: "DELETE", body: [String: String]())
+            if selection == .project(project) { select(.overview) }
+            projects.removeAll { $0.id == project }
+            sidebarOrder = sidebarOrder.removing(project: project)
+            for model in coordinator.removeMissingProjects(Set(projects.map(\.id))) { retireProject(model) }
+            refresh()
+            return nil
         default: break
         }
         throw BackendError.operation(String(localized: "This Mac's Cascade cannot do that."))
@@ -2330,6 +2409,11 @@ public final class AppViewModel {
 
     private func startingUnseenNow(_ id: String, fresh: Bool) async throws {
         let key = "task:\(id)"
+        // A task a paired Mac's handover just made may be asked to start before its `tasks` event is read.
+        if !sessions.contains(where: { $0.id == id }), let api, let listed: [WorkspaceSession] = try? await api.get(Routes.TASKS),
+           let found = listed.first(where: { $0.id == id }), !sessions.contains(where: { $0.id == id }) {
+            sessions.append(found)
+        }
         guard sessions.contains(where: { $0.id == id }) else {
             throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
         }

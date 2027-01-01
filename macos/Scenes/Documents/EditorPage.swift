@@ -7,6 +7,8 @@ import AppKit
     private struct Look: Encodable {
         let dark: Bool, family: String, size: Float
         let background, text, selection, keyword, string, comment, number, function, type: UInt32
+        /// The gutter's marks of lines added, changed and taken out: the theme's success, accent and danger.
+        let added, changed, removed: UInt32
     }
     private struct Replacement: Encodable { let at: Int, length: Int, text: String }
 
@@ -33,13 +35,16 @@ import AppKit
         let theme = style.theme(dark: dark)
         let look = Look(dark: dark, family: font.family, size: Float(font.size), background: theme.background ?? Self.paper(dark: dark), text: theme.text,
                         selection: theme.selection, keyword: theme.keyword, string: theme.string, comment: theme.comment, number: theme.number,
-                        function: theme.function, type: theme.type)
+                        function: theme.function, type: theme.type,
+                        added: Self.rgb(Theme.palette.success, dark: dark), changed: Self.rgb(Theme.palette.accent, dark: dark),
+                        removed: Self.rgb(Theme.palette.danger, dark: dark))
         guard let json = try? JSONEncoder().encode(look) else { return }
         send(json) { library?.editorLook(id, $0, $1) }
     }
     private func send(_ data: Data, _ call: (ChatViewLibrary.Bytes?, Int) -> Void) {
         data.withUnsafeBytes { call($0.baseAddress?.assumingMemoryBound(to: UInt8.self), $0.count) }
     }
+    private static func rgb(_ color: ThemeColor, dark: Bool) -> UInt32 { dark ? color.dark : color.light }
     /// The system's own paper, for a theme that brings none.
     private static func paper(dark: Bool) -> UInt32 {
         var value: UInt32 = dark ? 0x1E1E1E : 0xFFFFFF
@@ -49,7 +54,34 @@ import AppKit
         }
         return value
     }
-    override func told(_ what: UInt8, _ said: String) { if what == 11 { changed() } }
+    override func told(_ what: UInt8, _ said: String) {
+        if what == 11 { changed() }
+        guard what == 12, let data = said.data(using: .utf8) else { return }
+        if let count = try? JSONDecoder().decode(EditorChangeCount.self, from: data), count.type == "count" { counted(count.count) }
+        else if let change = try? JSONDecoder().decode(EditorChange.self, from: data) { asked(change) }
+    }
+    private struct EditorChangeCount: Decodable { let type: String, count: Int }
+
+    // Where it differs from the file as committed, marked in its gutter
+    /// How many changes it marks, told as the number changes.
+    var counted: (Int) -> Void = { _ in }
+    /// A change's mark was clicked.
+    var asked: (EditorChange) -> Void = { _ in }
+    func compare(patch: String, untracked: Bool) {
+        guard view != nil else { return }
+        var patch = patch
+        patch.withUTF8 { library?.editorCompare(id, $0.baseAddress, $0.count, untracked) }
+        canvas?.refresh()
+    }
+    /// The caret to the next change, or the one before.
+    func step(forward: Bool) { if view != nil { library?.editorStep(id, forward); canvas?.refresh() } }
+    /// Puts back what the change took away, while it is where it was told.
+    @discardableResult func revert(_ change: EditorChange) -> Bool {
+        guard view != nil, library?.editorRevert(id, UInt32(change.index), UInt32(change.start)) == true else { return false }
+        textMoved()
+        canvas?.refresh()
+        return true
+    }
 
     // The text
     var version: Int { view == nil ? 0 : Int(library?.editorVersion(id) ?? 0) }
@@ -141,7 +173,19 @@ import AppKit
     override func close() {
         super.close()
         (changed, cancelled, textMoved) = ({}, {}, {})
+        (counted, asked) = ({ _ in }, { _ in })
     }
+}
+
+/// A run of lines that differ from the file as committed, its mark clicked: its place among the file's changes, the lines it
+/// covers (none before `start` for lines taken out), what they were, and where its last line ends in the editor's view.
+struct EditorChange: Decodable, Equatable {
+    let index, of, start, count: Int
+    /// `added`, `changed` or `removed`.
+    let kind: String
+    let old: [String]
+    /// The left of the text, the foot of the change and a line's height, from the view's top.
+    let place: [Double]?
 }
 
 /// The keyboard, the pointer and VoiceOver in a file. Keys come through AppKit's own bindings, a person's included.

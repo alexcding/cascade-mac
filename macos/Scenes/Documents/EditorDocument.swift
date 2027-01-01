@@ -54,10 +54,22 @@ struct EditorBuffer: Codable, Sendable {
     /// The code theme; a surface without one ignores it.
     func setStyle(_ value: EditorStyle)
     func dispose()
+    /// Marks where the text differs from the file as committed; a surface without a gutter ignores it.
+    func compare(patch: String, untracked: Bool)
+    func step(forward: Bool)
+    func revert(_ change: EditorChange) -> Bool
+    /// How many changes it marks, and a change's mark clicked.
+    var counted: (Int) -> Void { get set }
+    var asked: (EditorChange) -> Void { get set }
 }
 
 extension EditorSurface {
     func setStyle(_ value: EditorStyle) {}
+    func compare(patch: String, untracked: Bool) {}
+    func step(forward: Bool) {}
+    func revert(_ change: EditorChange) -> Bool { false }
+    var counted: (Int) -> Void { get { { _ in } } set {} }
+    var asked: (EditorChange) -> Void { get { { _ in } } set {} }
 }
 
 // Swift owns the document identity and revision; the editor owns its buffer and
@@ -85,6 +97,12 @@ extension EditorSurface {
     private(set) var loaded = false
     private(set) var error: String?
     private(set) var surface: (any EditorSurface)?
+    /// How many runs of lines differ from the file as committed, as its gutter marks them.
+    private(set) var changeCount = 0
+    /// The change whose mark was clicked, shown in a card under it.
+    private(set) var askedChange: EditorChange?
+    /// The file's part of the working changes, given to each editor it has.
+    @ObservationIgnored private var comparison: (patch: String, untracked: Bool)?
     var editorView: NSView? { surface?.view }
     @ObservationIgnored var changed: () -> Void = {}
     @ObservationIgnored private var service: (any FileDocumentService)?
@@ -142,6 +160,7 @@ extension EditorSurface {
                 editor.setAppearance(self.appearance)
                 editor.setFont(self.font)
                 editor.setStyle(self.style)
+                compareAgain(editor)
                 if visible, let location = pendingLocation { focus(line: location.line, column: location.column) }
             } catch {
                 if !Task.isCancelled, self.generation == generation {
@@ -155,7 +174,26 @@ extension EditorSurface {
     private func wire(_ editor: any EditorSurface) {
         editor.changed = { [weak self] dirty in self?.dirty = dirty; self?.changed() }
         editor.failed = { [weak self] message in self?.error = message }
+        editor.counted = { [weak self] count in
+            guard let self, changeCount != count else { return }
+            changeCount = count; askedChange = nil
+        }
+        editor.asked = { [weak self] change in self?.askedChange = change }
     }
+    /// Its part of the working changes, from what the Changes tab read: `patch` empty is no change, `untracked` a file new to git.
+    func compare(patch: String, untracked: Bool) {
+        guard comparison.map({ $0.patch != patch || $0.untracked != untracked }) ?? true else { return }
+        comparison = (patch, untracked)
+        if loaded { surface?.compare(patch: patch, untracked: untracked) }
+    }
+    private func compareAgain(_ editor: any EditorSurface) {
+        if let comparison { editor.compare(patch: comparison.patch, untracked: comparison.untracked) }
+    }
+    /// The caret to the next change, or the one before.
+    func stepChange(forward: Bool) { askedChange = nil; surface?.step(forward: forward) }
+    /// Puts back what the change took away, in the text: saved as any edit is, and undone with Undo.
+    func revert(_ change: EditorChange) { askedChange = nil; _ = surface?.revert(change) }
+    func dismissChange() { askedChange = nil }
     /// Off screen, the editor stays, so showing its tab or its session again is immediate. It
     /// can fall behind its file meanwhile, which `revalidate` settles when it comes back.
     func hide() {
@@ -202,6 +240,8 @@ extension EditorSurface {
             surface = editor; wire(editor); current.dispose()
             revision = value.revision; readOnly = value.readOnly; dirty = false
             editor.setAppearance(appearance); editor.setFont(font); editor.setStyle(style)
+            changeCount = 0; askedChange = nil
+            compareAgain(editor)
             if visible, let jump { editor.focus(line: jump.line, column: jump.column) }
         }
     }

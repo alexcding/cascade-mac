@@ -199,6 +199,10 @@ public enum Routes {
     public static func remotePeerSessionCommand(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-command"
     }
+    public static let REMOTE_PEER_HANDOVER = "/api/remote/peers/:id/handover"
+    public static func remotePeerHandover(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/handover"
+    }
     public static let REMOTE_PEER_SESSION_STEP = "/api/remote/peers/:id/session-step"
     public static func remotePeerSessionStep(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-step"

@@ -69,6 +69,16 @@ impl NewSession {
             prompt: String::new(),
         }
     }
+    /// The page it was started from: a pull request's, an issue's or a ticket's, with its title and Jira key.
+    pub fn from_page(mut self, url: &str, title: &str, kind: &str, jira_key: &str) -> Self {
+        if web_url(url.trim()) {
+            self.url = url.trim().into();
+            self.title = title.into();
+            if !kind.is_empty() { self.kind = kind.into() }
+            self.jira_key = jira_key.into();
+        }
+        self
+    }
 }
 
 pub async fn create_session(

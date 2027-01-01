@@ -167,6 +167,9 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
+        .route("/api/handover/basis", get(super::handover::basis))
+        .route("/api/handover/piece", post(super::handover::piece))
+        .route("/api/handover/adopt", post(super::handover::adopt))
         .route("/api/session-answer", post(session_answer))
         .route("/api/session-asks", get(session_asks))
         .route("/api/chat/rpc", post(chat_rpc))
@@ -678,7 +681,8 @@ async fn session_agent(State(state): State<AppState>, Query(asked): Query<Sessio
 /// repository or Jira.
 async fn projects(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let projects = state.db.projects().await?;
-    Ok(Json(projects.iter().map(|project| json!({ "id": project.id, "name": project.name, "icon": project.icon })).collect()))
+    // Its repository, so that a session handed over finds the project it goes to.
+    Ok(Json(projects.iter().map(|project| json!({ "id": project.id, "name": project.name, "icon": project.icon, "repo": project.repo })).collect()))
 }
 
 #[derive(serde::Deserialize)]

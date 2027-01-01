@@ -4,9 +4,15 @@ import Observation
 import WebKit
 
 enum ReviewSection: String, Codable, CaseIterable, Identifiable {
-    case changes = "Changes", history = "History"
+    case changes = "Changes", history = "History", files = "Files"
     var id: String { rawValue }
-    var title: String { self == .changes ? String(localized: "Changes") : String(localized: "History") }
+    var title: String {
+        switch self {
+        case .changes: String(localized: "Changes")
+        case .history: String(localized: "History")
+        case .files: String(localized: "Files")
+        }
+    }
 }
 
 /// What the pane shows, which its active tab decides: `term` for pages, files and the Files
@@ -60,27 +66,28 @@ enum WorkspaceTool: String, Codable, CaseIterable {
 }
 
 /// The kinds of thing the pane shows, each an icon in its strip, in this order. A kind may have several tabs of its own,
-/// which the row under the bars lists (`PaneTabRow`).
+/// which the row under the bars lists (`PaneTabRow`). Code is the worktree's changes and its files together: the Changes tab,
+/// pinned first, then a tab for each file open and the explorer to pick one.
 enum PaneKind: String, CaseIterable {
-    case diff, files, terminal, web, chat, simulator, output
+    case code, terminal, web, chat, simulator, output
     init(_ tab: WorkspaceTab) {
         switch tab {
         case .page: self = .web
-        case .file: self = .files
+        case .file: self = .code
         case .tool(let tab):
             self = switch tab.tool {
-            case .changes: .diff; case .simulator: .simulator; case .files: .files
+            case .changes, .files: .code; case .simulator: .simulator
             case .terminal: .terminal; case .chat: .chat; case .output: .output }
         }
     }
-    /// The tool it opens; a web page is none.
+    /// The tool it opens; a web page is none. Code's is its pinned Changes tab.
     var tool: WorkspaceTool? {
         switch self {
-        case .diff: .changes; case .files: .files; case .terminal: .terminal; case .web: nil
+        case .code: .changes; case .terminal: .terminal; case .web: nil
         case .chat: .chat; case .simulator: .simulator; case .output: .output }
     }
-    var title: String { self == .files ? String(localized: "Files") : tool?.title ?? String(localized: "Web Page") }
-    var symbol: String { self == .files ? "folder" : tool?.symbol ?? "globe" }
+    var title: String { self == .code ? String(localized: "Code") : tool?.title ?? String(localized: "Web Page") }
+    var symbol: String { self == .code ? "chevron.left.forwardslash.chevron.right" : tool?.symbol ?? "globe" }
 }
 
 /// One tab of a tool. A tool's first tab goes by the tool's name alone, which is all the tools with
@@ -306,7 +313,12 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     private var lastOfKind: [PaneKind: String] = [:]
     /// The kind on show.
     var kind: PaneKind? { activeID.flatMap(tab).map(PaneKind.init) }
-    func tabs(of kind: PaneKind) -> [WorkspaceTab] { tabs.filter { PaneKind($0) == kind } }
+    /// Code's Changes tab is pinned first, wherever it was moved.
+    func tabs(of kind: PaneKind) -> [WorkspaceTab] {
+        let open = tabs.filter { PaneKind($0) == kind }
+        guard kind == .code else { return open }
+        return open.filter(\.isChanges) + open.filter { !$0.isChanges }
+    }
     /// The tab the kind's icon shows: the one shown last, else its last. None when it has none open.
     func lastTab(of kind: PaneKind) -> WorkspaceTab? {
         let open = tabs(of: kind)
@@ -531,7 +543,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             return isOwned() && documents.contains { $0 === file }
         }, commit: { [weak self, weak file] in
             guard let self, let file else { return }
-            guard leavingFiles, activeID == file.id, tabs(of: .files).count == 1 else { return remove(file) }
+            // The last of Code's tabs leaves the explorer's empty page; with Changes open it gives way to it.
+            guard leavingFiles, activeID == file.id, tabs(of: .code).count == 1 else { return remove(file) }
             leaveEmpty(.files) { self.remove(file) }
         })
     }
@@ -566,7 +579,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     func remove(_ file: EditorDocumentViewModel) {
         guard documents.contains(where: { $0 === file }) else { return }
-        noteHistory(file.record); file.dispose(); documents.removeAll { $0 === file }; removeTab(file.id, of: .files)
+        noteHistory(file.record); file.dispose(); documents.removeAll { $0 === file }
+        removeTab(file.id, of: .code)
     }
     /// A tab closed while shown gives way to the last of its kind, else to the last tab there is. The
     /// last one gone leaves the tabs' pane, where the bar opens a blank page.

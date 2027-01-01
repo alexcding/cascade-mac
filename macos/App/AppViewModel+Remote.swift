@@ -55,15 +55,75 @@ extension AppViewModel {
     func newRemoteProject(on peer: String) {
         guard remotePeers.service != nil, let mac = remotePeers.peer(peer), mac.reach == .online else { return }
         let store = remotePeers
-        let service = RemoteProjectService(macName: mac.name, perform: { command in
-            // Setting git up in a folder commits all its files, which can take as long as it does here.
-            try await store.perform(peer: peer, command, wait: .seconds(command.op == "create-project" ? 180 : 30))
-        })
-        coordinator.presentNewRemoteProject(service: service) { [weak self] project in
-            store.made(RemoteProject(id: project.id, name: project.name, icon: project.icon), on: peer)
+        coordinator.presentNewRemoteProject(service: remoteProjects(on: peer, named: mac.name)) { [weak self] project in
+            store.made(RemoteProject(id: project.id, name: project.name, icon: project.icon, repo: project.repo), on: peer)
             self?.listRemoteProject(project.id, on: peer)
         }
     }
+
+    /// A paired Mac's projects, read, made, changed and deleted by its app.
+    private func remoteProjects(on peer: String, named name: String) -> RemoteProjectService {
+        let store = remotePeers
+        // Setting git up in a folder commits all its files, and a clone takes as long as the repository is large.
+        return RemoteProjectService(macName: name, perform: { command in
+            try await store.perform(peer: peer, command, wait: RemoteProjectService.wait(for: command))
+        })
+    }
+
+    /// Project Settings… for a paired Mac's folder: read from that Mac, shown here, saved or deleted there.
+    func openRemoteProjectSettings(_ key: String) {
+        guard let (peer, id) = Self.remoteRow(key, kind: "remote-project"), remotePeers.service != nil,
+              let mac = remotePeers.peer(peer), mac.reach == .online else { return }
+        let store = remotePeers, service = remoteProjects(on: peer, named: mac.name)
+        Task { [weak self] in
+            do {
+                let project = try await service.load(id)
+                guard let self else { return }
+                coordinator.presentRemoteProjectSettings(project: project, service: service) { action in
+                    switch action {
+                    case .saved(let project): store.changed(RemoteProject(id: project.id, name: project.name, icon: project.icon, repo: project.repo), on: peer)
+                    case .deleted(let id):
+                        store.removed(project: id, on: peer)
+                        if case .remoteSession(let shown, let session) = self.selection, shown == peer,
+                           store.sessions[peer]?.contains(where: { $0.id == session }) != true { self.select(.overview) }
+                    case .requestDeletion: break
+                    }
+                }
+            } catch {
+                self?.remoteFailed(String(localized: "Could not open the project’s settings: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    /// Where a session of this Mac's may go: each paired Mac that answers, with its projects of the same GitHub
+    /// repository; or all of them, for a project with none, as the person then picks which.
+    func handoverTargets(_ id: String) -> [HandoverTarget] {
+        guard remotePeers.service != nil, let session = sessions.first(where: { $0.id == id }),
+              let project = projects.first(where: { $0.id == session.projectId }) else { return [] }
+        let repo = project.repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return remotePeers.peers.filter { $0.reach == .online }.map { mac in
+            let listed = (remotePeers.projects[mac.id] ?? []).filter { other in
+                guard let theirs = other.repo else { return false }
+                return repo.isEmpty || theirs.lowercased() == repo
+            }
+            return HandoverTarget(peer: mac.id, macName: mac.name, projects: listed)
+        }
+    }
+
+    /// Hand Over to …, confirmed: the session's agent here stops, its branch and work go to a new session in that
+    /// Mac's project, started there with what was said here, and opened.
+    func handOverSession(_ id: String, to peer: String, project: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let (_, warning) = try await handOver(id, to: peer, project: project)
+                if let warning { remoteFailed(warning) }
+            } catch {
+                showSession(id, saying: String(localized: "Could not hand the task over: \(error.localizedDescription)"))
+            }
+        }
+    }
+
 
     func remoteLists() -> [String: SidebarRemoteList] {
         Dictionary(uniqueKeysWithValues: Set(remotePeers.peers.map(\.id)).map {
@@ -177,6 +237,7 @@ extension AppViewModel {
             states[id]?.hasTabs = sharedTabs[id] != nil
             states[id]?.tabs = sharedTabs[id]
             states[id]?.opens = kinds[id]
+            states[id]?.desktop = DesktopShare.allowed
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,

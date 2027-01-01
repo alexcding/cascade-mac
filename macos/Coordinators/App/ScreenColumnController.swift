@@ -161,6 +161,7 @@ private final class ConnectionBanner: NSView {
             let host: NSViewController = switch sheet.destination {
             case .welcome(let model): WelcomeController(model: model, cancel: cancel)
             case .newProject(let model): NewProjectController(model: model, cancel: cancel)
+            case .remoteProject(let model): RemoteProjectSettingsController(model: model, cancel: cancel)
             }
             owner.presentAsSheet(host)
             close = { [weak owner] in owner?.dismiss(host) }

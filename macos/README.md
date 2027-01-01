@@ -129,7 +129,7 @@ shows a chevron after its name, and a project a gear for its Settings
 and New Task, which its context menu also offers. Nothing in the sidebar is selected
 while a project's Settings page is open.
 
-**Pin** in a project's, session's or chat's menu moves its row to **Pinned**, a section over Tasks that is there
+**Pin** in a project's, session's or chat's menu moves its row to **Pinned**, a section over Projects that is there
 while anything is pinned. It is in the order you drag it into, whatever Tasks is sorted or filtered by. A pinned project brings
 its sessions along; a session pinned by itself says its project after its name. **Unpin** puts a row back. A paired
 Mac's rows go to the same **Pinned**, among this Mac's, with that Mac's name after theirs. They are pinned on this Mac only, and
@@ -141,7 +141,7 @@ finished something you have not looked at. With none of these, how long ago it w
 there. With Two Lines chosen the time is always beside the name and, under it with the dot, the last message
 of its conversation, or what its agent asks: never the commands it runs.
 
-Under the pointer, the Tasks heading shows New Project and a menu
+Under the pointer, the Projects heading shows New Project and a menu
 (`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
 or Chats folders, sorted manually, active first or by creation date, only some projects, one agent or
 the last days, without empty projects, and in one line, the default, or two. Rows are

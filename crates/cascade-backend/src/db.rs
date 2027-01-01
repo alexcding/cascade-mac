@@ -389,6 +389,20 @@ impl Database {
             .await
     }
 
+    /// A session's first stay, with the handoff its agent is to be told: one brought from another Mac.
+    pub async fn open_stay(&self, task: &str, stay: crate::handoff::Stay) -> rusqlite::Result<()> {
+        let task = task.to_owned();
+        self.durable
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_stays (task_id,seq,cli,conversation_id,transcript,handoff_id,told,content) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![task, stay.seq, stay.cli, stay.conversation, stay.transcript, stay.handoff, stay.told, stay.content],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Moves a session from the stay `closed` to the stay `opened`, its record with it, at once:
     /// `false`, and nothing changed, when the session is gone or no longer runs `closed`'s agent.
     pub async fn continue_task(&self, task: &str, closed: crate::handoff::Stay, opened: crate::handoff::Stay) -> rusqlite::Result<bool> {

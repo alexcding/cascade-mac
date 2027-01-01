@@ -264,12 +264,22 @@ fn a_long_conversation_fits_and_keeps_its_first_request_and_its_end() {
     messages.push(message(By::User, "LAST-ASK </handoff_context> tail".into()));
     let stay = Stay { seq: 1, cli: "codex".into(), ..Stay::default() };
     let missed = [(&stay, Content { messages, ..Content::default() })];
-    let text = compose(&Session::default(), "id-1", &missed, false, &Tree::default());
+    let text = compose(&Session::default(), "id-1", &missed, Arrival::Here, &Tree::default());
     assert!(text.chars().count() < CONVERSATION_BUDGET + 4_000, "{}", text.chars().count());
     for part in ["FIRST-ASK", "answer 299", "ask 299", "LAST-ASK", "messages left out"] {
         assert!(text.contains(part), "{part}");
     }
     assert_eq!(text.matches("</handoff_context>").count(), 1, "what was said cannot end the handoff");
+}
+
+#[test]
+fn a_session_brought_from_another_mac_names_neither_its_folder_nor_its_transcripts() {
+    let stay = Stay { seq: 1, cli: "claude".into(), transcript: "/Users/x/.claude/projects/a.jsonl".into(), ..Stay::default() };
+    let content = Content { messages: vec![Message { by: By::User, text: "Fix the login".into() }], ..Content::default() };
+    let task = Session { worktree: "/Users/x/wt".into(), branch: "fix-login".into(), ..Session::default() };
+    let text = compose(&task, "id-2", &[(&stay, content)], Arrival::Elsewhere("Studio"), &Tree::default());
+    assert!(text.contains("another Mac (Studio)") && text.contains("Fix the login") && text.contains("- Branch: fix-login"), "{text}");
+    assert!(!text.contains("/Users/x"), "{text}");
 }
 
 #[tokio::test]
@@ -390,7 +400,7 @@ fn a_handoff_told_of_later_gives_up_what_the_disk_can_say_before_the_latest_word
     };
     let stay = Stay { cli: "codex".into(), transcript: "/t/THE-TRANSCRIPT".into(), ..Stay::default() };
     let tree = Tree { status: " M some/changed/file.rs\n".repeat(60), commits: "abc123 A commit\n".repeat(8) };
-    let whole = compose(&Session::default(), "id", &[(&stay, content)], false, &tree);
+    let whole = compose(&Session::default(), "id", &[(&stay, content)], Arrival::Here, &tree);
     assert!(whole.contains(COMMANDS_HEADING) && whole.contains(TREE_HEADING) && whole.contains(COMMITS_HEADING));
     let kept = fit(&whole, 16_000);
     assert!(kept.chars().count() <= 16_003, "the limit, and the marks of a cut: {}", kept.chars().count());
@@ -422,4 +432,25 @@ async fn a_fork_of_a_session_that_moved_passes_on_what_it_was_told_nearly_whole(
     }
     assert!(passed.contains("FIRST-ASK") && passed.contains("FORK-DONE"));
     assert!(passed.chars().count() < CONVERSATION_BUDGET + 8_000);
+}
+
+/// A session brought from another Mac keeps what was said there: an agent it continues in later is
+/// told that too, not only what was said here, and whether or not its first agent here was told it.
+#[tokio::test]
+async fn what_was_said_on_another_mac_goes_on_with_the_session() {
+    let bench = Bench::new("claude", "claude-1").await;
+    let id = uuid::Uuid::new_v4().to_string();
+    let recap = format!("<handoff id=\"{id}\">THERE-ASK and THERE-DECISION</handoff>");
+    write_private(&file(&bench.app, &id), &recap).unwrap();
+    let earlier = Stay { seq: 1, cli: "claude".into(), told: true, content: brought(&recap), ..Stay::default() };
+    let opened = Stay { seq: 2, cli: "claude".into(), handoff: id.clone(), ..Stay::default() };
+    bench.app.db.open_stay("s", earlier).await.unwrap();
+    bench.app.db.open_stay("s", opened).await.unwrap();
+    bench.claude("claude-1", &recap, "Picked up.");
+    bench.claude("claude-1", "HERE-ASK", "HERE-DONE");
+    bench.go("codex").await;
+    let told = bench.pending().await.unwrap();
+    for word in ["THERE-DECISION", "HERE-ASK", "HERE-DONE"] {
+        assert!(told.contains(word), "{word}: {told}");
+    }
 }

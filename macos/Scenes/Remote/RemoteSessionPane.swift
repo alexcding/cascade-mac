@@ -9,7 +9,7 @@ final class RemoteSessionPane: NSViewController {
     private let row: RemoteTabRow
     private let rule = PaintedView(Theme.palette.border.nsColor)
     /// What is under the row: the picture, or word of why there is none.
-    private enum Body: Equatable { case picture, simulator, newPage, empty(PaneKind), nothing }
+    private enum Body: Equatable { case picture, simulator, desktop, newPage, empty(PaneKind), nothing }
     private var shown: Body?
     private var part: NSView?
     private var observing: [Observing] = []
@@ -29,7 +29,10 @@ final class RemoteSessionPane: NSViewController {
         view.setAccessibilityRole(.group)
         view.setAccessibilityIdentifier("remote-session-pane")
         [strip, row, rule].forEach(root.addSubview)
-        strip.select = { [model] in PaneKind(rawValue: $0).map(model.showKind) }
+        strip.select = { [model] id in
+            if id == DesktopShare.tab { return model.showDesktop() }
+            PaneKind(rawValue: id).map(model.showKind)
+        }
         observing = [
             // Before the picture is made: it reads the tab picked.
             Observing(changed: { [model] in Self.watches(model) }) { [model] in if $0 { model.checkTab() } },
@@ -40,12 +43,16 @@ final class RemoteSessionPane: NSViewController {
     }
 
     private func update() {
-        strip.show(model.kinds.map { .init(id: $0.rawValue, title: $0.title, symbol: $0.symbol) }, selection: model.kind?.rawValue ?? "", of: model.sessionID)
-        row.isHidden = !RemoteTabRow.shows(model)
+        let desktop = model.showsDesktop && model.offersDesktop
+        // Remote Access last, as it is no kind of that Mac's pane.
+        let items = model.kinds.map { PillBar.Segment(id: $0.rawValue, title: $0.title, symbol: $0.symbol) }
+            + (model.offersDesktop ? [PillBar.Segment(id: DesktopShare.tab, title: String(localized: "Remote Access"), symbol: "display")] : [])
+        strip.show(items, selection: desktop ? DesktopShare.tab : model.kind?.rawValue ?? "", of: model.sessionID)
+        row.isHidden = desktop || !RemoteTabRow.shows(model)
         rule.isHidden = row.isHidden
         view.needsLayout = true
         // Only while the pane is open: that Mac's panel is this viewer's for as long as it is watched.
-        let next: Body? = if !model.showsPane { nil } else if model.newPage { .newPage } else if let kind = model.asking { .empty(kind) } else if model.showsNoTab { .nothing }
+        let next: Body? = if !model.showsPane { nil } else if desktop { model.browserRead == nil ? nil : .desktop } else if model.newPage { .newPage } else if let kind = model.asking { .empty(kind) } else if model.showsNoTab { .nothing }
             else if model.browserRead == nil { nil } else { model.showsSimulator ? .simulator : .picture }
         guard next != shown else { return }
         shown = next
@@ -61,6 +68,9 @@ final class RemoteSessionPane: NSViewController {
             let page = { [model] in RemoteBrowserView(task: model.sessionID, model: model.browser, read: read) }
             guard body == .simulator, let open = model.simulator else { return page() }
             return RemoteSimulatorView(task: model.sessionID, open: open, panel: page)
+        case .desktop:
+            guard let read = model.browserRead else { return nil }
+            return RemoteBrowserView(task: model.sessionID, model: model.desktop, read: read)
         case .newPage: return PaneNote(symbol: PaneKind.web.symbol, title: String(localized: "No page open"), hint: String(localized: "Search, or enter an address above."))
         case .empty(.web): return PaneNote.web { [model] in model.newTab(.web) }
         case .empty(.simulator): return PaneNote.simulator { [model] in model.newTab(.simulator) }
@@ -71,7 +81,7 @@ final class RemoteSessionPane: NSViewController {
     }
 
     private static func watches(_ model: RemoteTerminalModel) -> Bool {
-        model.showsPane && model.browserRead != nil && !model.showsNoTab && !model.newPage && model.asking == nil
+        model.showsPane && model.browserRead != nil && !model.showsDesktop && !model.showsNoTab && !model.newPage && model.asking == nil
     }
 
     private func layout() {

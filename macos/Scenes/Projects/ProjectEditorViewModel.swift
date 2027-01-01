@@ -20,7 +20,7 @@ import Observation
     private var gitAnswer: (workspace: String, git: Bool?)?
     /// The chosen folder is no git repository: a new project, or one moved to another folder, needs
     /// `draft.initGit` to be saved. A project left in its folder is not asked again.
-    var needsGit: Bool { !draft.createFolder && movesFolder && gitAnswer?.workspace == draft.workspace && gitAnswer?.git == false }
+    var needsGit: Bool { source == .existing && movesFolder && gitAnswer?.workspace == draft.workspace && gitAnswer?.git == false }
     /// Whether saving sets the project's folder: a new project's, or a folder changed.
     private var movesFolder: Bool { id == nil || draft.workspace != baseline.workspace }
     /// The folder a new project's own is made in, when it is to be made (`draft.createFolder`).
@@ -64,19 +64,42 @@ import Observation
         active && service != nil && !busy && outgoing.map { $0.validationError == nil } == true && (id == nil || dirty)
             && (!needsGit || draft.initGit)
     }
-    /// Whether a new project's folder is made, rather than one already there chosen.
-    var createsFolder: Bool {
-        get { draft.createFolder }
+    /// Where a new project's folder comes from: one already there, one made, or a repository cloned.
+    enum FolderSource: Int { case existing, new, clone }
+    private var cloning = false
+    var source: FolderSource {
+        get { cloning ? .clone : draft.createFolder ? .new : .existing }
         set {
-            guard active, id == nil, !busy, newValue != draft.createFolder else { return }
-            draft.createFolder = newValue; error = nil
+            guard active, id == nil, !busy, newValue != source else { return }
+            cloning = newValue == .clone; draft.createFolder = newValue == .new; error = nil
         }
     }
-    /// The folder that will be made: in `location`, named after the project. nil until there is a
-    /// name and a place for it.
+    /// Whether a new project's folder is made, rather than one already there chosen.
+    var createsFolder: Bool {
+        get { source == .new }
+        set { source = newValue ? .new : .existing }
+    }
+    /// The repository to clone, as typed: a new project is named after it until a name is typed.
+    var cloneRepo: String {
+        get { draft.cloneRepo }
+        set {
+            guard active, id == nil, !busy else { return }
+            draft.cloneRepo = newValue; error = nil
+            guard draft.name.isEmpty || draft.name == suggestedName, let name = Self.repoName(newValue) else { return }
+            draft.name = name; suggestedName = name
+        }
+    }
+    /// A repository's own name, from `owner/repo` or its address.
+    static func repoName(_ repo: String) -> String? {
+        var name = repo.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { "/:".contains($0) }).last.map(String.init) ?? ""
+        if name.hasSuffix(".git") { name.removeLast(4) }
+        return name.isEmpty ? nil : name
+    }
+    /// The folder that will be made: in `location`, named after the project, or after the repository
+    /// cloned into it. nil until there is a name and a place for it.
     var newFolder: String? {
         let parent = expand(location.trimmingCharacters(in: .whitespacesAndNewlines))
-        let name = Self.folderName(for: draft.name)
+        let name = Self.folderName(for: source == .clone ? Self.repoName(draft.cloneRepo) ?? draft.name : draft.name)
         guard parent.hasPrefix("/"), !name.isEmpty else { return nil }
         return (parent as NSString).appendingPathComponent(name)
     }
@@ -98,11 +121,22 @@ import Observation
     /// What is saved: the draft, or, for a folder to be made, the draft with that folder and none of
     /// what was read from one chosen before. nil while the folder to be made has no name or place.
     private var outgoing: ProjectDraft? {
-        guard draft.createFolder else { return draft }
-        guard let newFolder else { return nil }
         var draft = draft
-        draft.workspace = newFolder; draft.repo = ""; draft.initGit = false
-        return draft
+        switch source {
+        case .existing:
+            draft.cloneRepo = ""
+            return draft
+        case .new:
+            guard let newFolder else { return nil }
+            draft.workspace = newFolder; draft.repo = ""; draft.initGit = false; draft.cloneRepo = ""
+            return draft
+        case .clone:
+            let repo = draft.cloneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let newFolder, !repo.isEmpty else { return nil }
+            // Its repository is read from the clone.
+            draft.workspace = newFolder; draft.repo = ""; draft.initGit = false; draft.createFolder = false; draft.cloneRepo = repo
+            return draft
+        }
     }
     var canDelete: Bool { active && id != nil && service != nil && !busy }
     func makeDeletionRequest() -> DeletionRequest? {
@@ -258,7 +292,7 @@ import Observation
         if let message = outgoing?.validationError { error = message; return }
         // A folder not yet detected is detected first: one without git waits for the box. A project
         // moved to another folder only asks about git: the repository it names is the person's.
-        if !draft.createFolder, movesFolder, !draft.workspace.isEmpty, gitAnswer?.workspace != draft.workspace {
+        if source == .existing, movesFolder, !draft.workspace.isEmpty, gitAnswer?.workspace != draft.workspace {
             let before = generation
             await detectRepository(git: id != nil)
             // A detection that failed keeps its error on screen rather than saving blind.

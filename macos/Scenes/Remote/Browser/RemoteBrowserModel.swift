@@ -58,10 +58,14 @@ import Network
     private var view = RemoteLiveWord.View(tab: nil, width: 0, height: 0, lowData: false)
     private var looking: Task<Void, Never>?
 
-    /// `tabs`: as they are known before the first picture tells them.
-    init(tab: String? = nil, tabs: [RemoteBrowserFrame.Tab] = []) {
+    /// The one tab it ever shows, which a failure does not let go of: Remote Access's screen, which that Mac would not pick again.
+    private let pinned: String?
+
+    /// `tabs`: as they are known before the first picture tells them. `pinned`: `tab` is all it shows.
+    init(tab: String? = nil, tabs: [RemoteBrowserFrame.Tab] = [], pinned: Bool = false) {
         self.tab = tab
         self.tabs = tabs
+        self.pinned = pinned ? tab : nil
     }
 
     func select(_ id: String) {
@@ -78,7 +82,7 @@ import Network
     func forgetTab() {
         reset()
         leave()
-        tab = nil
+        tab = pinned
     }
 
     /// What was for the tab before is not for the next.
@@ -160,7 +164,10 @@ import Network
         }
         if let pending {
             // The second of a double click is where the first was. One elsewhere is not made, and has no typing of its own.
-            if canType, hypot(pending.input.x * size.width - point.x, pending.input.y * size.height - point.y) > 6 { (missedTap, lostTap) = (cursor, true) }
+            let near = hypot(pending.input.x * size.width - point.x, pending.input.y * size.height - point.y) <= 6
+            if canType, !near { (missedTap, lostTap) = (cursor, true) }
+            // A Mac's screen is clicked twice there, as a double click (a page takes the one).
+            if near, tab == RemoteBrowserRequest.desktop { self.pending?.input.clicks = min(3, (pending.input.clicks ?? 1) + 1) }
             return
         }
         if let line {
@@ -364,7 +371,7 @@ import Network
                 losses += 1
                 reset()
                 guard losses < 6, !(error is RefusedByMac) else {
-                    tab = nil
+                    tab = pinned
                     self.error = error.localizedDescription
                     return true
                 }
@@ -498,7 +505,7 @@ import Network
         } catch {
             guard !Task.isCancelled, started == generation else { return }
             reset()
-            tab = nil
+            tab = pinned
             self.error = error.localizedDescription
         }
     }

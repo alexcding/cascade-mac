@@ -1,9 +1,10 @@
 //! A file as the Mac's pane edits it: Rune Kit's code editor with the app's colours and font. The app has the keyboard, the
 //! clipboard, the find bar and the file itself (`macos/Scenes/Documents/EditorPage.swift`); this has the text, its undo
 //! history and what was last saved.
+use crate::changes::{self, Change};
 use crate::native::Page;
 use rune::{Color, Cx, El, Family, Key, KeyEvent, Mods, Runtime, SelectionStyle, TextEdit, TextHighlight, TextStyle, Tx, col};
-use rune_kit::{CodeEditor, CodeLayoutHandle, IndentStyle, Kit, syntax::{Syntax, SyntaxTheme, lang_for_path}};
+use rune_kit::{CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, IndentStyle, Kit, syntax::{Syntax, SyntaxTheme, lang_for_path}};
 use std::{ops::Range, rc::Rc};
 
 /// More matches than this are not marked: each costs a little to draw, and nobody reads them all.
@@ -25,6 +26,13 @@ pub struct Look {
     pub function: u32,
     #[serde(rename = "type")]
     pub kind: u32,
+    /// The gutter's marks of lines added, changed and taken out: the app's success, accent and danger.
+    #[serde(default = "Look::added")]
+    pub added: u32,
+    #[serde(default = "Look::changed")]
+    pub changed: u32,
+    #[serde(default = "Look::removed")]
+    pub removed: u32,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -32,10 +40,14 @@ impl Default for Look {
         Self {
             dark: false, family: String::new(), size: 12., background: 0xffffff, text: ink, selection: 0xc9dcff,
             keyword: ink, string: ink, comment: 0x808080, number: ink, function: ink, kind: ink,
+            added: Self::added(), changed: Self::changed(), removed: Self::removed(),
         }
     }
 }
 impl Look {
+    fn added() -> u32 { 0x16a34a }
+    fn changed() -> u32 { 0x2563eb }
+    fn removed() -> u32 { 0xdc2626 }
     fn style(&self) -> TextStyle {
         let size = self.size.clamp(9., 24.);
         let mut style = TextStyle::new(size, 400.).lh((size * 1.4).round());
@@ -90,6 +102,12 @@ pub struct Editor {
     reveal: Option<(usize, bool)>,
     focus: Option<bool>,
     tell: Rc<dyn Fn()>,
+    /// The file as committed, when its part of the working changes could be undone on the saved text; nil marks nothing.
+    base: Option<String>,
+    /// Where the text differs from it, marked in the gutter.
+    changes: Vec<Change>,
+    /// What it says of its changes, as JSON: how many there are, and the one a click in the gutter asked about.
+    say: Rc<dyn Fn(&str)>,
 }
 impl Editor {
     /// `tell` is called whenever the text may have changed.
@@ -112,7 +130,83 @@ impl Editor {
             reveal: None,
             focus: None,
             tell: Rc::new(tell),
+            base: None,
+            changes: vec![],
+            say: Rc::new(|_| {}),
         }
+    }
+    /// Where what it says of its changes goes.
+    pub fn saying(mut self, say: impl Fn(&str) + 'static) -> Self { self.say = Rc::new(say); self }
+
+    /// Compares the text with the file as committed: the saved text with `patch` undone, the file's part of the working changes; no
+    /// patch is no change, and `untracked` a file new to git. A patch that does not fit the saved text keeps the last comparison.
+    pub fn compare(&mut self, patch: &str, untracked: bool) {
+        let base = if untracked { Some(String::new()) } else if patch.trim().is_empty() { Some(self.saved.clone()) } else { changes::base(&self.saved, patch) };
+        if base.is_none() && self.base.is_some() { return }
+        self.base = base;
+        self.recount(true);
+    }
+    pub fn changes(&self) -> &[Change] { &self.changes }
+    fn recount(&mut self, tell: bool) {
+        let before = self.changes.len();
+        self.changes = self.base.as_deref().map_or(vec![], |base| changes::changes(base, &self.edit.text));
+        if tell || self.changes.len() != before {
+            (self.say)(&serde_json::json!({"type": "count", "count": self.changes.len()}).to_string())
+        }
+    }
+    /// The caret to the next change after its line, or the one before; round past the last. Its place among them, from 1.
+    pub fn step(&mut self, forward: bool) -> usize {
+        if self.changes.is_empty() { return 0 }
+        let line = self.edit.text[..self.edit.focus].matches('\n').count();
+        let index = if forward {
+            self.changes.iter().position(|c| c.start > line).unwrap_or(0)
+        } else {
+            self.changes.iter().rposition(|c| c.start + c.count.max(1) <= line).unwrap_or(self.changes.len() - 1)
+        };
+        self.go(self.changes[index].start + 1, 1);
+        index + 1
+    }
+    /// Puts back what a change took away, as one step to undo: the change at `index`, while it still starts at `start`.
+    pub fn revert(&mut self, index: usize, start: usize) -> bool {
+        let Some(change) = self.changes.get(index).filter(|c| c.start == start).cloned() else { return false };
+        if !self.writable() { return false }
+        let text = &self.edit.text;
+        let offset = |line: usize| -> usize {
+            if line == 0 { return 0 }
+            text.match_indices('\n').nth(line - 1).map_or(text.len(), |(i, _)| i + 1)
+        };
+        let (from, to) = (offset(change.start), offset(change.start + change.count));
+        let mut old: String = change.old.iter().map(|l| format!("{l}\n")).collect();
+        // The text's last line has no end: neither does what replaces it.
+        if to == text.len() && !text.ends_with('\n') && !old.is_empty() && from < to { old.pop(); }
+        if to == text.len() && from == to && !text.is_empty() && !text.ends_with('\n') { old.insert(0, '\n'); old.pop(); }
+        self.edit.set_selection(from, to);
+        self.edit.insert(&old);
+        self.edit.set_caret(from);
+        self.reveal = Some((from, false));
+        self.edited();
+        true
+    }
+    /// A click on a change's mark: what it was, and where to show it, told to the app.
+    fn pressed(&mut self, event: GutterEvent) -> bool {
+        if event.phase != GutterPhase::Down { return false }
+        // A dot for lines taken out past the last line is drawn on the last line, and pressed there.
+        let last = self.edit.text.matches('\n').count();
+        let Some(index) = self.changes.iter().position(|c| {
+            c.covers(event.line) || (c.kind() == changes::Kind::Removed && c.start.min(last) == event.line)
+        }) else { return false };
+        let change = &self.changes[index];
+        let line = change.start.min(last);
+        let at = self.edit.line_range(line).start;
+        let place = self.layout.position_for_byte(at).zip(self.layout.text_rect()).map(|([x, y], [left, top, ..])| {
+            let row = self.look.style().line_px();
+            [left + x, top + y + row * change.count.max(1) as f32, row]
+        });
+        (self.say)(&serde_json::json!({
+            "type": "change", "index": index, "of": self.changes.len(), "start": change.start, "count": change.count,
+            "kind": change.kind(), "old": change.old, "place": place,
+        }).to_string());
+        true
     }
     pub fn look(&mut self, look: Look) {
         (self.kit, self.syntax) = (look.kit(), look.syntax());
@@ -191,6 +285,7 @@ impl Editor {
     }
     fn edited(&mut self) {
         self.marks.clear();
+        self.recount(false);
         (self.tell)()
     }
     /// UTF-16 ranges, in their order, as bytes; all in one walk of the text.
@@ -395,6 +490,20 @@ impl Page for Editor {
         let look = &self.look;
         let (ink, selection) = (Color::srgb(look.text), Color::srgb(look.selection));
         let marks = self.marks.iter().map(|r| TextHighlight::new(r.clone(), Color::srgb(0xffcc00).alpha(if look.dark { 0.35 } else { 0.45 })));
+        // Each change's bar beside its lines, as a Git client's editor has it: green for lines added, blue for lines changed, a red dot
+        // before lines taken out.
+        let last = self.edit.text.matches('\n').count();
+        let (added, changed, removed) = (look.added, look.changed, look.removed);
+        // A run that is longer than what it replaced is that many lines changed, and the rest added.
+        let bar = |from: usize, to: usize, color: u32| (to > from).then(|| GutterLineFill::new(from, to - 1).left_bar(3., Color::srgb(color)));
+        let bars = self.changes.iter().flat_map(|c| match c.kind() {
+            changes::Kind::Added => [bar(c.start, c.start + c.count, added), None],
+            changes::Kind::Changed => {
+                let edited = c.start + c.count.min(c.old.len());
+                [bar(c.start, edited, changed), bar(edited, c.start + c.count, added)]
+            }
+            changes::Kind::Removed => [Some(GutterLineFill::line(c.start.min(last)).dot(Color::srgb(removed))), None],
+        }).flatten();
         let editor = CodeEditor::new(&self.edit)
             .key("code")
             .language_opt(self.language.map(Into::into))
@@ -410,6 +519,8 @@ impl Page for Editor {
             .selection_style(SelectionStyle::new(selection).inactive(selection.alpha(0.7), None))
             .caret_color(ink)
             .text_highlights(marks)
+            .gutter_line_fills(bars)
+            .on_gutter_press(|s: &mut Self, event, _| s.pressed(event))
             .read_only(!self.writable())
             .without_field_menu()
             .on_edit(|s: &mut Self| &mut s.edit)

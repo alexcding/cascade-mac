@@ -256,13 +256,14 @@ import WebKit
     context.setPane(.diff)
     await diff.waitForRefresh()
     #expect(!file.presentation.active && file.dirty && file.surface === surface && !surface.disposed)
-    #expect(diff.presentation.active && diff.snapshot != nil && !history.presentation.active)
+    // Code's one view reads the changes and the commits itself: neither has a page of its own here.
+    #expect(diff.peeking && !diff.presentation.active && diff.snapshot != nil && !history.reading)
     context.setPane(.diff); workspace.reviewStateChanged()
     #expect(await diffService.calls == 1)
     context.setReviewSection(.history)
     await history.waitForList(); await history.waitForDetail()
-    #expect(!diff.presentation.active && history.presentation.active)
-    #expect(history.patch?.presentation.active == true && history.patch?.actions == nil)
+    #expect(history.reading && !history.presentation.active)
+    #expect(history.patch != nil && history.patch?.actions == nil)
     history.loadMore(); await history.waitForList()
     let selection = history.selectedSHA, patch = try #require(history.patch)
     let count = await historyService.calls.count
@@ -272,13 +273,13 @@ import WebKit
     #expect(await historyService.calls.count == count && history.selectedSHA == selection)
     #expect(surface.appearances.last == .dark && surface.fonts.last?.size == 19)
     viewer.deactivate()
-    #expect(!history.presentation.active && history.patch == nil && !patch.presentation.active)
+    #expect(!history.reading && history.patch == nil && !patch.presentation.active)
     #expect(file.loaded && file.surface === surface)
     _ = viewer.select(id: "task:documents", url: "", title: "Documents")
     await history.waitForList(); await history.waitForDetail()
-    #expect(history.commits.count == 3 && history.selectedSHA == selection && history.presentation.active)
+    #expect(history.commits.count == 3 && history.selectedSHA == selection && history.reading)
     context.select(.file(file)); await file.waitForLoad()
-    #expect(!history.presentation.active && file.presentation.active && file.surface === surface)
+    #expect(!history.reading && file.presentation.active && file.surface === surface)
     #expect(surface.content == "keep this unsaved buffer")
     #expect(await fileService.reads == 1)
     #expect(file.presentation.active && file.surface === surface)
@@ -299,13 +300,13 @@ import WebKit
     let fresh = DiffViewModel(worktree: "/tmp/fresh", baseURL: base, service: service)
     runtime.state.diff = fresh; model.documentStateChanged()
     await fresh.waitForRefresh()
-    #expect(!old.presentation.active && old.snapshot == nil)
-    #expect(fresh.presentation.active && fresh.snapshot?.diff == "diff for /tmp/fresh")
+    #expect(!old.peeking && !old.presentation.active)
+    #expect(fresh.peeking && fresh.snapshot?.diff == "diff for /tmp/fresh")
     // Offline, the diff stops refreshing but keeps showing the last changes it loaded.
     runtime.state.connected = false; model.reviewStateChanged()
-    #expect(!fresh.presentation.active && fresh.snapshot?.diff == "diff for /tmp/fresh")
+    #expect(!fresh.peeking && fresh.snapshot?.diff == "diff for /tmp/fresh")
     runtime.state.connected = true; model.reviewStateChanged(); await fresh.waitForRefresh()
-    #expect(fresh.presentation.active && fresh.snapshot != nil)
+    #expect(fresh.peeking && fresh.snapshot != nil)
     viewer.deactivate(); old.disconnect(); fresh.disconnect()
 }
 
@@ -406,7 +407,7 @@ import WebKit
     service.state.session = WorkspaceSession(id: "kinds", projectId: "p", workspace: "/tmp", worktree: "/tmp/kinds", title: "", branch: "kinds", url: "", createdAt: nil)
     service.state.connected = true; service.state.canPresent = true
     model.setActive(true)
-    #expect(model.paneKinds == [.diff, .files, .terminal, .web, .chat])
+    #expect(model.paneKinds == [.code, .terminal, .web, .chat])
     service.state.buildTerminal = TerminalSession()
     #expect(model.paneKinds.last == .output)
 
@@ -415,8 +416,11 @@ import WebKit
     let second = WorkspaceToolTab(.terminal, number: 2)
     #expect(context.activeID == second.id && PaneTabRow.shows(context))
     context.select(.tool(.terminal))
-    model.showKind(.files)
-    #expect(context.kind == .files && !PaneTabRow.shows(context), "the explorer alone has no row")
+    model.addTab(.code)
+    #expect(context.kind == .code && !PaneTabRow.shows(context), "Code draws its own row, in its view")
+    context.openTool(.changes)
+    #expect(context.tabs(of: .code).first?.isChanges == true && !model.offersClose(.tool(.changes)), "pinned first, with no Close")
+    context.close(.tool(.changes))
     model.showKind(.terminal)
     #expect(context.activeID == WorkspaceToolTab.terminal.id && context.tabs(of: .terminal).count == 2, "the one shown last")
     context.close(.tool(.terminal))
@@ -430,7 +434,7 @@ import WebKit
 
     context.tabs.forEach(context.close)
     #expect(context.openFile("/tmp/kinds/a.swift", line: 1) != nil)
-    #expect(PaneTabRow.shows(context), "a file alone has its tab, to close it by")
+    #expect(!PaneTabRow.shows(context), "a file's tab is in Code's own row, over the file")
     context.tabs.forEach(context.close)
     try await settle { context.tabs.isEmpty }
     context.fillerPageID = context.openBlankPage().id
@@ -836,14 +840,14 @@ import WebKit
         context.openTool(.files)
         context.setPane(.off)
         try await settle { names().count == 2 }
-        XCTAssertTrue(names() == ["session-quick-files", "session-quick-web"], "\(names())")
+        XCTAssertTrue(names() == ["session-quick-code", "session-quick-web"], "\(names())")
         page.layoutSubtreeIfNeeded()
         XCTAssertTrue(rows.allSatisfy { shown.bounds.contains($0.convert($0.bounds, to: shown)) }, "the strip is as tall as its icons")
         model.onAction = { [weak context] in if case .selectTab(let id) = $0, let tab = context?.tab(id) { context?.select(tab) } }
         window.picture("quick-menu-tabs")
         rows.last?.performClick(nil)
         XCTAssertTrue(context.activeID == web.id && context.pane == .term, "in the pane, brought in")
-        rows.first { $0.accessibilityIdentifier() == "session-quick-files" }?.performClick(nil)
+        rows.first { $0.accessibilityIdentifier() == "session-quick-code" }?.performClick(nil)
         XCTAssertTrue(context.activeDocument != nil, "the file, not the empty Files tab shown last")
 
         // The title's menu has the session's own items, and presses on the project's name drop it too.

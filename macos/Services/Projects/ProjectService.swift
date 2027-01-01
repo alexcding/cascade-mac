@@ -17,6 +17,8 @@ struct ProjectDraft: Encodable, Equatable, Sendable {
     var initGit = false
     /// A new project's folder, `workspace`, is made: always a git repository with a first commit.
     var createFolder = false
+    /// A new project's folder, `workspace`, is cloned from this repository (`owner/repo`, or its address).
+    var cloneRepo = ""
 
     /// The SF Symbol the sidebar draws the project with; empty is `defaultIcon`.
     var icon = ""
@@ -82,7 +84,9 @@ struct APIProjectService: ProjectService {
         try await api.get(APIClient.query(Routes.GIT_TRACKED, ["path": workspace, "rel": rel]))
     }
     func save(_ draft: ProjectDraft, id: String?) async throws -> Project {
-        try await api.request(id.map(Routes.project) ?? Routes.PROJECTS, method: id == nil ? "POST" : "PUT", body: draft)
+        // A clone takes as long as the repository is large.
+        try await api.request(id.map(Routes.project) ?? Routes.PROJECTS, method: id == nil ? "POST" : "PUT", body: draft,
+                              timeout: draft.cloneRepo.isEmpty ? 120 : 30 * 60)
     }
     func delete(_ id: String) async throws {
         let _: OperationOK = try await api.request(Routes.project(id), method: "DELETE", body: [String: String]())

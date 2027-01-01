@@ -28,9 +28,13 @@ final class NewProjectController: NSViewController {
         form.add(NSStackView(views: [icon, name]), after: 14)
 
         form.label(String(localized: "Project Folder"))
-        let source = ChoiceSegments([String(localized: "Existing Folder"), String(localized: "New Folder")], label: String(localized: "Project Folder"),
-                                    identifier: "project-folder-source") { model.createsFolder = $0 == 1 }
+        let source = ChoiceSegments([String(localized: "Existing Folder"), String(localized: "New Folder"), String(localized: "Clone Repository")],
+                                    label: String(localized: "Project Folder"), identifier: "project-folder-source") {
+            model.source = ProjectEditorViewModel.FolderSource(rawValue: $0) ?? .existing
+        }
         form.add(NSStackView.bar([source]), after: 8)
+        let repo = LineField(String(localized: "owner/repo, or its address"), label: String(localized: "Repository"), identifier: "project-clone-repo") { model.cloneRepo = $0 }
+        let repoRow = form.add(repo)
         let folder = LineField(label: String(localized: "Project Folder"), identifier: "project-workspace") { model.draft.workspace = $0 }
         folder.submitted = { Task { await model.detectRepository() } }
         let chooseFolder = PressButton(String(localized: "Choose…")) { Task { await model.chooseWorkspace() } }
@@ -76,15 +80,21 @@ final class NewProjectController: NSViewController {
 
         observing = Observing { [weak self] in
             guard let self else { return }
-            let draft = model.draft, busy = model.busy, makes = model.createsFolder
+            let draft = model.draft, busy = model.busy, from = model.source, makes = from != .existing
             name.text = draft.name
             icon.icon = draft.icon
-            source.selectedSegment = makes ? 1 : 0
+            source.selectedSegment = from.rawValue
+            repo.text = draft.cloneRepo
+            repoRow.isHidden = from != .clone
             folder.text = draft.workspace
             place.text = model.location
             folderRow.isHidden = makes
             placeRow.isHidden = !makes
-            if makes, let made = model.newFolder.map(model.abbreviate) {
+            if from == .clone, let made = model.newFolder.map(model.abbreviate) {
+                hint.show(String(localized: "Clones into \(made), with \(model.remote?.macName ?? String(localized: "this Mac"))’s git sign-in."), code: [made])
+            } else if from == .clone {
+                hint.show(String(localized: "Clones a GitHub repository, named as owner/repo, or any address git can clone."))
+            } else if makes, let made = model.newFolder.map(model.abbreviate) {
                 hint.show(String(localized: "Creates \(made) as a git repository with a first commit."), code: [made])
             } else if makes {
                 hint.show(String(localized: "Creates a folder named after the project, as a git repository with a first commit."))
@@ -101,7 +111,7 @@ final class NewProjectController: NSViewController {
             command.text = draft.ideCmd
             form.setCustomSpacing(draft.ide == "custom" ? 14 : 6, after: ideHint)
             for part in [commandLabel, command, commandHint] { part.isHidden = draft.ide != "custom" }
-            for control in [source, folder, chooseFolder, place, choosePlace, makeGit] as [NSControl] { control.isEnabled = !busy }
+            for control in [source, repo, folder, chooseFolder, place, choosePlace, makeGit] as [NSControl] { control.isEnabled = !busy }
             failure.show(model.error ?? "", bad: true)
             failure.isHidden = model.error == nil
             spinner.turn(busy)

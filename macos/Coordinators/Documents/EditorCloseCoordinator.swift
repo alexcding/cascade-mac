@@ -12,6 +12,8 @@ import Observation
         }
     }
     @MainActor var dirty: Bool { if case .file(let file) = self { file.dirty } else { false } }
+    /// Code's pinned first tab: the worktree's changes.
+    var isChanges: Bool { if case .tool(let tool) = self { tool.tool == .changes } else { false } }
 }
 
 enum WorkspaceVisit: Identifiable {

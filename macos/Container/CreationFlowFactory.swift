@@ -13,6 +13,10 @@ extension CreationFlowFactory {
         return ProjectEditorViewModel(project: nil, service: service, chooseFolder: { await folders.choose(from: "") },
                                       chooseLocation: { await folders.choose(from: $0) }, remote: folders)
     }
+    /// A paired Mac's project's settings: its folder is not changed from here.
+    func remoteProjectSettings(project: Project, service: RemoteProjectService) -> ProjectEditorViewModel {
+        ProjectEditorViewModel(project: project, service: service, chooseFolder: { nil }, remote: RemoteFolderPicker(service: service))
+    }
 }
 
 @MainActor struct NativeCreationFlowFactory: CreationFlowFactory {

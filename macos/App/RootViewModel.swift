@@ -42,12 +42,16 @@ import Observation
     /// The sidebar rows' second lines. Apart from `rootState`, which every root view reads, so an
     /// agent's tool call redraws the sidebar alone.
     var sidebarPreviews: [String: SidebarPreview] { get }
+    /// Where a session of this Mac's may be handed over to: each paired Mac that answers, with its projects
+    /// of the session's repository. Asked as its menu opens.
+    func handoverTargets(_ id: String) -> [HandoverTarget]
 }
 
 extension RootServing {
     func suggestSessionName(_ id: String) async throws -> String { throw SessionNameUnavailable() }
     func searchContent(_ query: String) async -> [ThreadSearchHit] { [] }
     var sidebarPreviews: [String: SidebarPreview] { [:] }
+    func handoverTargets(_ id: String) -> [HandoverTarget] { [] }
 }
 
 /// No name can be generated here: a paired Mac's session, or a service that cannot ask.
@@ -72,6 +76,10 @@ struct SessionNameUnavailable: LocalizedError {
         case reattachSession(String)
         /// A session row's Continue in …, with the agent's CLI.
         case continueSession(String, cli: String)
+        /// A session row's Hand Over to …, confirmed: the paired Mac and its project the session goes to.
+        case handOverSession(String, peer: String, project: String)
+        /// A paired Mac's folder's Project Settings…, by its row (`remote-project:<peer>:<project>`).
+        case remoteProjectSettings(String)
         /// A project row's hover New Task.
         case newTask(String)
         /// A paired Mac's folder's New Task, with what its form asked.
@@ -154,6 +162,9 @@ struct SessionNameUnavailable: LocalizedError {
     func forkSession(_ id: String) { onAction(.forkSession(id)) }
     /// A session row's right-click Continue in …: the same session, with the agent `cli`.
     func continueSession(_ id: String, in cli: String) { onAction(.continueSession(id, cli: cli)) }
+    func handoverTargets(_ id: String) -> [HandoverTarget] { service?.handoverTargets(id) ?? [] }
+    func handOver(_ id: String, to peer: String, project: String) { onAction(.handOverSession(id, peer: peer, project: project)) }
+    func remoteProjectSettings(_ key: String) { onAction(.remoteProjectSettings(key)) }
     /// A stopped session row's right-click Reattach Session.
     func reattachSession(_ id: String) { onAction(.reattachSession(id)) }
     /// A session row clicked: the keyboard goes to its terminal or chat.
@@ -172,7 +183,7 @@ struct SessionNameUnavailable: LocalizedError {
     func openSettings() { onAction(.command(.settings)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }
     func newChat() { if canCreateSession { onAction(.newChat) } }
-    /// The Tasks heading's hover New Project, or a paired Mac's, made there.
+    /// The Projects heading's hover New Project, or a paired Mac's, made there.
     func newProject(on peer: String?) {
         if let peer { onAction(.newRemoteProject(peer)); return }
         if state.canCreateProject { onAction(.command(.newProject)) }

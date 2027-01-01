@@ -11,6 +11,8 @@ pub mod sheet;
 pub mod native;
 #[cfg(feature = "editor")]
 pub mod editor;
+#[cfg(feature = "editor")]
+pub mod changes;
 mod icons;
 mod item;
 mod markup;

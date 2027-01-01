@@ -295,6 +295,14 @@ fn blocks(file: &Parsed) -> Vec<Block> {
     all
 }
 
+/// The block a line is in, as the backend names it to discard: the file's place in the patch, its hunk and its block. None for a
+/// binary file or a line no block has.
+pub(crate) fn block_at(patch: &str, path: &str, side: DiffSide, line: usize) -> Option<[usize; 3]> {
+    let parsed = parse(patch);
+    let ix = parsed.iter().position(|f| !f.binary && (if f.new.is_empty() { &f.old } else { &f.new }) == path)?;
+    blocks(&parsed[ix]).into_iter().find(|b| b.has(side, line)).map(|b| [ix, b.hunk, b.block])
+}
+
 /// The kit's reading of a file, under a name of ours: git lists a file whose type changed twice, and the kit goes by the path.
 pub(crate) fn lines_of(key: &str, file: Option<&Parsed>) -> Option<DiffFile> {
     let mut shown = DiffFile { path: key.into(), ..Default::default() };
@@ -413,6 +421,20 @@ mod tests {
         let expected: Vec<Value> =
             expected.iter().map(|e| json!({ "selection": e["selection"], "first": e["first"], "last": e["last"] })).collect();
         assert_eq!(found, expected);
+    }
+    #[test]
+    fn a_line_names_the_block_the_backend_discards() {
+        let expected: Vec<Value> = serde_json::from_str(include_str!("../../cascade-backend/src/local/discard-blocks.json")).unwrap();
+        let read = of(PATCH);
+        for e in &expected {
+            let ix = e["selection"][0].as_u64().unwrap() as usize;
+            let first = e["first"].as_str().unwrap();
+            let side = if first.starts_with('-') { DiffSide::Original } else { DiffSide::Modified };
+            let line: usize = first[1..].parse().unwrap();
+            let at = block_at(PATCH, &read.files[ix].path, side, line).map(|s| json!(s));
+            assert_eq!(at.as_ref(), Some(&e["selection"]), "{first}");
+        }
+        assert_eq!(block_at(PATCH, "App.swift", DiffSide::Modified, 1), None);
     }
     #[test]
     fn names_every_file_as_the_app_lists_it() {

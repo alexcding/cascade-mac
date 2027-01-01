@@ -279,11 +279,11 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
   else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
   only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
-- **Pinned stands over Tasks, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
-  and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Tasks is sorted by, and never
+- **Pinned stands over Projects, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
+  and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Projects is sorted by, and never
   filtered out. A pinned row is listed nowhere else; a pinned project takes its sessions with it, but for those pinned themselves. A pin is
   the window's, kept with the order: the backend is not told. A paired Mac's rows are pinned here alone, in the same section and order, with the Mac's name after theirs, and are there while it is.
-- **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
+- **Projects have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
   loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
   does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
 - **A session can go on in another agent, any number of times** (`handoff.rs`; a session's right-click
@@ -297,6 +297,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   commands and why one failed, git's status, and the transcripts' paths. Transcripts are never deleted. The
   app ends the session's shell before it asks, so the agent that leaves saves nothing over the move, and
   refuses while the agent is working. Not offered for a paired Mac's session.
+- **A session can be handed over to a paired Mac** (`remote/handover.rs`; a session's right-click Hand Over to …): to a
+  project there with the same repository, as a new session on its branch with its uncommitted work, sent as a git bundle
+  backend to backend, never through GitHub, and its agent told the session so far (`handoff::recap`). Only sessions
+  move, never projects. The session here stays, its agent stopped.
 - **CLI differences live in the agent adapters and drivers, nowhere else.** In the backend each
   CLI implements `AgentProbe` (`crates/cascade-backend/src/agents/`: its profile, hooks, tools,
   commands, usage, transcript), and `Agent::of(cli)` is the one place that tells them apart by
@@ -351,6 +355,11 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   never to the event queue. It is never sent twice. A chat, a file and a diff are only looked at. The
   Simulator's tab is the device's own video on the line a phone has (`RemoteSimulatorView`, `SimulatorModel` for both apps), touched with the mouse. A pinch or a drag on a tab,
   here or on the phone, is done to the page on its own Mac (`BrowserViewport`, `Input.zoom`), sent only where its pictures say `zooms`.
+- **Another Mac's screen is a tab here alone** (Remote Access; `DesktopShare`, `RemoteTerminalModel.showsDesktop`): the last icon of a paired Mac's
+  pane, where its states say `desktop`. It is a tab's picture (`browser-frame` with the tab `desktop`), of that Mac's main display, and what is done
+  to it goes to the system there as the person's own (`CGEvent`): the one remote input that is not given to a view. It is offered only once that Mac
+  allows it (Settings → Remote → Share this Mac's screen, off by default; `DesktopShare.allowed`), and needs its Screen
+  Recording and Accessibility permissions; without the second it is View only.
 - **A session's terminal is as large as the Mac using it has room for** (`TerminalSession.fit`): another Mac asks for its own grid (`fit-terminal`,
   `RemoteTerminalModel.fit`) when it attaches, is resized, or is clicked or typed in, and the Mac it runs on takes its size back when someone opens, clicks
   or types in it there, or brings the app forward with it on screen. A refusal is an older Cascade's: its terminal keeps that Mac's size. A phone asks for no size.
@@ -933,21 +942,19 @@ user collapses from the divider is told back to the workspace.
   through the workspace, which the column follows. Maximized, the screen's column is folded and its
   toolbar items go with it.
   The strip is an icon for each kind of thing the pane shows (`PaneKind`, `PaneTabStrip`), as Alma's side panel has, on the
-  system's own Liquid Glass tabs (`IconSwitch`: `NSSegmentedControl` in its `.tabs` role, which in a toolbar and an inspector column the system draws all in glass with a flat grey choice; before macOS 27 a `PillBar` whose chosen side is glass, with the icon in the glass's content: a toolbar draws glass over all else in an item): Diff, Files, Terminal, Web Page, Chat, Simulator, Output, in that order. Only what there is is
-  listed: Simulator for an Xcode project or an attached device, Output (the build's terminal) once something was built. An icon goes
-  back to its kind's tab shown last, or opens the first. Under the icons is one row and never two, one component for every kind (`TabRow`):
+  system's own Liquid Glass tabs (`IconSwitch`: `NSSegmentedControl` in its `.tabs` role, which in a toolbar and an inspector column the system draws all in glass with a flat grey choice; before macOS 27 a `PillBar` whose chosen side is glass, with the icon in the glass's content: a toolbar draws glass over all else in an item): Code, Terminal, Web Page, Chat, Simulator, Output, in that order. Code is the worktree's changes and files in one kind (`PaneKind.code`) and one view (`CodeController`): what is shown, and beside it a panel with Changes, History and Files on one switch over the changed files, the commits or the worktree's tree, and under Changes the commit box (Commit, and in its "…" menu Commit and Push and Push). Changes and a commit of History are drawn by the Pull Requests page's own Changes view in its local mode (`CodeReviewModel`, `review/mod.rs` `local`): no comments or viewed marks, the app answering its reads from the diff and the history it already has; a changed line's menu there has Discard change…, asked in the same sheet as before (`DiscardChangeController`), for a tracked file's block alone. Files shows the file picked, under one row of the files open as tabs that ends in Save; with none open it says so, and so does Changes with nothing changed, offering History. History lists the commits with a search field over them (Find, ⌘F) and Copy Commit SHA in a commit's right-click menu; a commit is shown as its patch alone, with no hidden lines to expand. Its Changes tab is pinned first with no Close, and listed before it is opened. A file tab is the editor with its changes in the gutter, as a Git client's is: a bar beside lines changed or added and a dot where lines were taken out, against the file as committed, which is the saved text with its part of what the Changes tab reads undone (`crates/cascade-chat-view/src/changes.rs`, `DiffSnapshot.sections`; no backend call), and kept up as it is typed. Its header counts them with Previous and Next Change; a click on a bar shows what the lines were, and Discard Change puts them back in the editor, unsaved, one step to undo (`ChangeCard`). While a Code tab of files is on screen the changes are read and watched behind it, as for the quick menu (`DiffViewModel.peeking`). Only what there is is
+  listed: Simulator once a Run on a simulator attached one (or a device is attached), as Output once something was built, Output (the build's terminal) once something was built. An icon goes
+  back to its kind's tab shown last, or opens the first. Under the icons is one row, one component for every kind (`TabRow`):
   the kind's tabs (`PaneTabRow`) in the address bar's outlined capsule, with a round "+" at the row's end for another. Web pages' selected tab is the address
-  (`AddressRow`); Files, Terminal and Chat have the row once something is open in one. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
-  kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' grey track) share it equally, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Diff's tab goes through the app, which loads the changes first, and over it
-  the pane's next row is its review controls (`ReviewBar`: Changes and History on the Pull Requests page's switch, Commit and Push, the
-  changed files' toggle); over a web page it is Back and Forward, then the pages' tabs (`AddressRow`),
+  (`AddressRow`); Code has its own, in its view; Terminal and Chat have it once something is open in one. There is no "+" in the toolbar. Every tab is still in one order (`WorkspaceContext.tabs`), and one closed gives way to another of its
+  kind first. The row's tabs (`TabTrack`, `flat`; a paired Mac's are the same on Raycast Agents' grey track) share it equally, the selected one on a plain plate; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; under 120 points each the others go to their icons, and where not even those fit the row scrolls sideways (`TabTrack.shelf`), the selected one brought into view, so no tab is out of reach. Code's Changes tab goes through the app, which loads the changes first. Over a web page the row is Back and Forward, then the pages' tabs (`AddressRow`),
   the address's suggestions hung under it. Bookmark is in the selected tab, at its end, as Safari's is. "+" always opens one more, empty ones open or not. Nothing under that switch is glass: the pane's other shapes are painted (`BarCapsule`, `RaisedThumb`, `RaisedSheet`). A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
   `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). With no page open Web Page shows its empty page too (`WorkspaceContext.emptyPage`), whose New Tab is the first tab. A new web page has its address row, and the favorites and this session's pages as quiet rows (`BrowserWebStart`). A pane brought in with no tab opens Diff, or a web page
-  where there are no changes to show, so it is never empty. Files opens on its empty page, whose
-  button shows the explorer; that stays open, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
+  where there are no changes to show, so it is never empty. Code's Files, with no file open, says so beside the worktree's
+  tree in its panel, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
   with as many tabs as are opened, as pages are (`WorkspaceToolTab`); the others have one each. Closing
   the last tab of a kind leaves the kind's empty page (`WorkspaceContext.closeByHand`), never another kind's tab (Diff and Output, which have none, give way to the tab before), and nothing closed shuts the pane. That page, there at first too, has no tab or address over it, and no Close. Maximize Panel, before the pane's toggle, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
   `MainToolbarController` edits the toolbar in place, taking out and putting in only the items

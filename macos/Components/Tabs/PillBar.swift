@@ -15,6 +15,8 @@ final class PillBar: NSView {
         var removed: Int?
     }
     var select: (String) -> Void = { _ in }
+    /// The parts share the bar's whole width, however wide it is (Code's panel).
+    var fills = false { didSet { needsLayout = true } }
     private(set) var segments: [Segment] = []
     private(set) var selection = ""
     private let name: String
@@ -113,7 +115,7 @@ final class PillBar: NSView {
         track.frame = bounds
         var x = inset, chosen = NSRect.zero
         // Short of room, the parts share what there is.
-        let shared = soft || bounds.width < intrinsicContentSize.width - 0.5
+        let shared = soft || fills || bounds.width < intrinsicContentSize.width - 0.5
         for (part, segment) in zip(parts, segments) {
             part.frame = NSRect(x: x, y: inset, width: shared ? max(0, bounds.width - inset * 2) / CGFloat(parts.count) : part.textWidth + padding * 2, height: bounds.height - inset * 2)
             if segment.id == selection { chosen = part.frame }

@@ -280,6 +280,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/remote/peers/{id}/session-chat", get(remote::sync::peer_session_chat))
         .route("/api/remote/peers/{id}/session-browser", post(remote::routes::peer_session_browser))
         .route("/api/remote/peers/{id}/session-command", post(remote::routes::peer_session_command))
+        .route("/api/remote/peers/{id}/handover", post(remote::handover::send))
         .route("/api/session-sync", post(remote::sync::session_sync))
         .route("/api/session-step", get(remote::sync::session_step))
         .route("/api/session-page", get(remote::sync::session_page))

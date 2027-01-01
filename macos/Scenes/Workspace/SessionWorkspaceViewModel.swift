@@ -196,6 +196,20 @@ extension WorkspaceServing {
     var build: BuildWorkspaceViewModel? { state.build }
     var history: GitHistoryViewModel? { state.history }
     var diff: DiffViewModel? { state.diff }
+    /// Code's one view of the changes and the history (`CodeController`), made with the diff it reads and gone with it.
+    var codeReview: CodeReviewModel? {
+        guard let diff = state.diff else { return nil }
+        if let review = shownReview, review.diff === diff, review.history === state.history { return review }
+        shownReview?.close()
+        let review = CodeReviewModel(diff: diff, history: state.history)
+        review.openFile = { [weak self, weak diff] path in
+            guard let self, let diff, !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return }
+            context?.openFile((diff.worktree as NSString).appendingPathComponent(path))
+        }
+        shownReview = review
+        return review
+    }
+    @ObservationIgnored private var shownReview: CodeReviewModel?
     var appearance: AppAppearance { state.appearance }
     var launchError: String? { state.launchError }
     var editorID: String? { state.editorID }
@@ -346,7 +360,8 @@ extension WorkspaceServing {
     var canOpenTab: Bool { active && state.canPresent }
     /// Whether a tab shows its close button. The only one of its kind with nothing in it is the kind's empty state: closing it would only make another.
     func offersClose(_ tab: WorkspaceTab) -> Bool {
-        guard let context else { return false }
+        // Code's Changes tab is pinned.
+        guard let context, !tab.isChanges else { return false }
         return context.tabs(of: PaneKind(tab)).count > 1 || !context.isBlank(tab)
     }
     func canBookmark(_ page: BrowserPage) -> Bool { context?.bookmarks?.canBookmark(page.url) == true }
@@ -377,14 +392,25 @@ extension WorkspaceServing {
         let visible = active && context != nil
         let reviewing = ((visible && showsChanges) || streamed == WorkspaceTool.changes.id) && state.connected
         if presentedDiff !== state.diff { presentedDiff?.presentation.active = false; presentedDiff?.reviewing = false; presentedDiff?.peeking = false }
-        if presentedHistory !== state.history { presentedHistory?.presentation.active = false }
+        if presentedHistory !== state.history { presentedHistory?.presentation.active = false; presentedHistory?.reading = false }
         presentedDiff = state.diff; presentedHistory = state.history
-        state.diff?.presentation = .init(active: reviewing && context?.reviewSection == .changes,
+        // Here Code's one view reads the changes and the commits itself (`CodeReviewModel`): only a paired device's view of
+        // the tab draws the diff's own page and the history's.
+        let remote = streamed == WorkspaceTool.changes.id && state.connected
+        let code = visible && showsChanges && state.connected
+        state.diff?.presentation = .init(active: remote && context?.reviewSection != .history,
                                          appearance: state.appearance, font: state.documentFont)
         state.diff?.reviewing = reviewing
-        state.diff?.peeking = quickMenuUp && visible && state.connected
-        state.history?.presentation = .init(active: reviewing && context?.reviewSection == .history,
+        // A file of Code's on screen reads the changes too, which its gutter marks.
+        let wantsChanges = visible && showsBrowser && context?.kind == .code && context?.activeDocument != nil
+        state.diff?.peeking = (quickMenuUp || wantsChanges || code) && visible && state.connected
+        if wantsChanges, state.diff == nil, canShowChanges, listsWorktree, !askingChanges {
+            askingChanges = true; perform(.prepareChanges); askingChanges = false
+        }
+        if wantsChanges { followFiles() }
+        state.history?.presentation = .init(active: remote && context?.reviewSection == .history,
                                             appearance: state.appearance, font: state.documentFont)
+        state.history?.reading = code && context?.reviewSection == .history
         // On any pane: the panel itself says whether it is shown, and a hidden session streams
         // nothing once the pane's short grace is over.
         state.simulator?.remoteCapture = streamed == WorkspaceTool.simulator.id
@@ -404,6 +430,35 @@ extension WorkspaceServing {
         }
     }
     func prepareChanges() { if active && showsChanges { perform(.prepareChanges) } }
+    /// Asking for the changes calls back here: asked once.
+    @ObservationIgnored private var askingChanges = false
+    /// A file's place in the worktree, when it is in it.
+    func relativePath(_ file: EditorDocumentViewModel) -> String? {
+        guard let root = session?.worktree, !root.isEmpty else { return nil }
+        let prefix = root.hasSuffix("/") ? root : root + "/", path = file.record.path
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
+    }
+    /// Each open file of the worktree is given its part of the changes as they are read, for its gutter; once the first is shown.
+    @ObservationIgnored private var filesFollow: Observing?
+    private func followFiles() {
+        guard filesFollow == nil else { return }
+        filesFollow = Observing(changed: { [weak self] in self?.comparisons ?? [:] }) { [weak self] now in
+            for document in self?.context?.documents ?? [] { if let part = now[document.id] { document.compare(patch: part.patch, untracked: part.untracked) } }
+        }
+    }
+    struct Comparison: Equatable { let patch: String, untracked: Bool }
+    /// By document: its section of the working changes; none until they are read.
+    var comparisons: [String: Comparison] {
+        guard let context, let snapshot = diff?.snapshot, snapshot.revision != nil else { return [:] }
+        var sections: [String: Substring] = [:]
+        for section in DiffSnapshot.sections(snapshot.diff) where sections[section.path] == nil { sections[section.path] = section.text }
+        var parts: [String: Comparison] = [:]
+        for document in context.documents {
+            guard let path = relativePath(document) else { continue }
+            parts[document.id] = Comparison(patch: sections[path].map(String.init) ?? "", untracked: snapshot.untracked.contains(path))
+        }
+        return parts
+    }
     /// The shell a pane Terminal tab shows.
     func shell(for tab: WorkspaceToolTab) -> TerminalSession? {
         guard let context else { return nil }
@@ -452,13 +507,14 @@ extension WorkspaceServing {
     /// the others while they have no tab.
     func startPageTools() -> [StartPageTool] {
         guard let context, listsWorktree else { return [] }
-        func offer(_ kind: PaneKind, _ perform: @escaping () -> Void) -> StartPageTool { .init(id: kind.rawValue, perform: perform) }
+        // By the tools' own names, which voice control knows them by.
+        func offer(_ tool: WorkspaceTool, _ perform: @escaping () -> Void) -> StartPageTool { .init(id: tool == .changes ? "diff" : tool.rawValue, perform: perform) }
         var tools = [offer(.files) { [weak context] in context?.openTool(.files, replacingBlank: true, another: true) },
                      offer(.terminal) { [weak self] in self?.openShell(replacingBlank: true) }]
-        if canShowChanges, !context.tools.contains(.changes) { tools.append(offer(.diff) { [weak self] in self?.toggleChanges() }) }
+        if canShowChanges, !context.tools.contains(.changes) { tools.append(offer(.changes) { [weak self] in self?.toggleChanges() }) }
         tools.append(offer(.chat) { [weak self] in self?.openNewChat(replacingBlank: true) })
         for kind in [PaneKind.simulator, .output] where paneKinds.contains(kind) && context.tabs(of: kind).isEmpty {
-            tools.append(offer(kind) { [weak self] in self?.showKind(kind) })
+            tools.append(offer(kind.tool!) { [weak self] in self?.showKind(kind) })
         }
         return tools
     }
@@ -473,8 +529,9 @@ extension WorkspaceServing {
             PaneKind.allCases.filter { kind in
                 switch kind {
                 case .web: true
-                case .diff, .files, .terminal, .chat: listsWorktree || open.contains(kind)
-                case .simulator: open.contains(kind) || simulator.map { state.project?.ide == "xcode" || $0.attachedDeviceUdid != nil } == true
+                case .code, .terminal, .chat: listsWorktree || open.contains(kind)
+                // As Output: there once a Run on a simulator attached one, never for a project only because it is Xcode's (a Mac app has none).
+                case .simulator: open.contains(kind) || simulator?.attachedDeviceUdid != nil
                 case .output: buildTerminal != nil
                 }
             }
@@ -486,10 +543,11 @@ extension WorkspaceServing {
         if context.kind == kind, showsPage { return }
         if let tab = context.lastTab(of: kind) { return selectTab(tab) }
         switch kind {
-        case .diff: toggleChanges()
+        // Its Changes tab, or with none to show the explorer.
+        case .code: if canShowChanges, listsWorktree { openChanges() } else { context.openTool(.files) }
         case .web: newBlankPage()
         case .chat: context.openChat()
-        case .files, .terminal, .simulator, .output: kind.tool.map { context.openTool($0) }
+        case .terminal, .simulator, .output: kind.tool.map { context.openTool($0) }
         }
     }
     /// Another tab of the kind, from the "+" beside its tabs.
@@ -501,10 +559,11 @@ extension WorkspaceServing {
             if context.emptyPage == nil { context.fillerPageID = nil }
             newTab()
             context.replaceableBlank?.controls.setEditingAddress(true)
-        case .files: context.openTool(.files, another: true)
+        // The explorer, to pick a file for the tab.
+        case .code: context.openTool(.files, another: true)
         case .terminal: openShell()
         case .chat: openNewChat()
-        case .diff, .simulator, .output: showKind(kind)
+        case .simulator, .output: showKind(kind)
         }
     }
     /// A pane brought in with no tab shows the changes, the strip's first, or where there are none a web page of the pane's own.
@@ -540,7 +599,7 @@ extension WorkspaceServing {
     /// The kinds the pane has something open of, by its strip's order: an empty tab is nothing to go to, and Changes has its own icon.
     var openKinds: [PaneKind] {
         guard let context else { return [] }
-        return PaneKind.allCases.filter { $0 != .diff && !filled(of: $0, in: context).isEmpty }
+        return PaneKind.allCases.filter { !filled(of: $0, in: context).isEmpty }
     }
     /// Shows the kind's tab shown last that has something in it, bringing in the pane.
     func showOpen(_ kind: PaneKind) {
@@ -552,6 +611,7 @@ extension WorkspaceServing {
         context.tabs(of: kind).filter { tab in
             switch tab {
             case .page(let page): !page.controls.isBlank
+            case .tool(let tool) where tool.tool == .changes: false
             case .tool(let tool) where tool.tool == .chat: context.chatThread(for: tool) != nil
             case .tool, .file: !context.isBlank(tab)
             }
@@ -894,7 +954,7 @@ extension WorkspaceServing {
     }
 
     /// The workspace owns its chat, so its chat goes with it.
-    isolated deinit { chatFollows?.end(); chat?.retire(); paneChats.values.forEach { $0.retire() } }
+    isolated deinit { chatFollows?.end(); filesFollow?.end(); chat?.retire(); paneChats.values.forEach { $0.retire() } }
 
     // MARK: The terminal's prompts
 

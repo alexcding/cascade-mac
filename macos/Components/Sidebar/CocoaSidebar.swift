@@ -9,7 +9,7 @@ import AppKit
 @MainActor struct CocoaSidebar {
     let entries: [SidebarEntry]
     let selection: SidebarDestination
-    /// How Tasks lists them, what its menu may leave out, and a choice made there.
+    /// How Projects lists them, what its menu may leave out, and a choice made there.
     var list = SidebarListOptions()
     var listProjects: [Project] = []
     /// The same of each paired Mac's section, by the Mac's id, which a choice made there comes with.
@@ -27,7 +27,7 @@ import AppKit
     let onSelect: (SidebarDestination) -> Void
     /// A heading clicked: its section shown or hidden, by the heading's id.
     var onToggleSection: (String) -> Void = { _ in }
-    /// The Tasks heading's hover New Project, or a paired Mac's, with the Mac's id.
+    /// The Projects heading's hover New Project, or a paired Mac's, with the Mac's id.
     var onNewProject: (String?) -> Void = { _ in }
     /// The Chats folder's hover New Chat.
     var onNewChat: () -> Void = {}
@@ -48,6 +48,11 @@ import AppKit
     var onForkSession: (String) -> Void = { _ in }
     /// A session moved to another agent, by its CLI.
     var onContinueSession: (String, String) -> Void = { _, _ in }
+    /// Where a session may be handed over to, asked as its menu opens; and one confirmed: session, Mac, project.
+    var handoverTargets: (String) -> [HandoverTarget] = { _ in [] }
+    var onHandOver: (String, String, String) -> Void = { _, _, _ in }
+    /// A paired Mac's folder's Project Settings…, by its row's id.
+    var onRemoteProjectSettings: (String) -> Void = { _ in }
     var onReattachSession: (String) -> Void = { _ in }
     /// A session clicked in the sidebar hands the keyboard to its agent; the arrow keys leave it here.
     var onFocusSession: (String) -> Void = { _ in }
@@ -98,6 +103,14 @@ import AppKit
         coordinator.outline = outline
         coordinator.update(self)
         return scroll
+    }
+
+    /// What a Hand Over menu item stands for.
+    @MainActor final class HandOverChoice: NSObject {
+        let node: Node, session: String, target: HandoverTarget, project: RemoteProject
+        init(node: Node, session: String, target: HandoverTarget, project: RemoteProject) {
+            self.node = node; self.session = session; self.target = target; self.project = project
+        }
     }
 
     @MainActor final class Node: NSObject {
@@ -233,7 +246,7 @@ import AppKit
                     // One run of rows came or went (a section opened or closed): slid in or out.
                 } else {
                     let scrollPosition = outline.enclosingScrollView?.contentView.bounds.origin
-                    // Rows that come or go, a choice in Tasks' menu, or an order that follows the agents, move to their places;
+                    // Rows that come or go, a choice in Projects' menu, or an order that follows the agents, move to their places;
                     // a drop is in its own already.
                     let moving = listed != value.list || value.list.sort != .manual || value.list.projectsByActivity || Self.places(snapshot) != Self.places(value.entries)
                     let before = moving ? rowsOnScreen() : [:]
@@ -490,7 +503,7 @@ import AppKit
         /// stood further off the row above it than Projects did from Automation.
         func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { false }
 
-        // Drag to reorder, always among siblings: a project within Tasks, a session within its own project,
+        // Drag to reorder, always among siblings: a project within Projects, a session within its own project,
         // only where the order is the person's (`SidebarListOptions`); a pinned row within Pinned, whose order always is. The pasteboard carries the row's placement id.
         private enum Drag: Equatable { case project, session, pinned }
         private func drag(for node: Node) -> Drag? {
@@ -625,7 +638,7 @@ import AppKit
         private func showListMenu(on peer: String?, under button: NSView) {
             listMenu(on: peer).popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 4 : -4), in: button)
         }
-        /// Tasks' menu, or a paired Mac's section's.
+        /// Projects' menu, or a paired Mac's section's.
         func listMenu(on peer: String?) -> NSMenu {
             let remote = peer.map { parent.remoteLists[$0] ?? .init() }
             return SidebarListMenu(remote?.options ?? parent.list) { [weak self] in self?.parent.onList($0, peer) }
@@ -729,6 +742,24 @@ import AppKit
             func pin() {
                 if node.entry.pinKey != nil { add(node.entry.pinned ? "Unpin" : "Pin", action: #selector(togglePin(_:))) }
             }
+            // A session of this Mac's, to each paired Mac that has a project of its repository: one item per project.
+            func handOver(_ id: String) {
+                let targets = parent.handoverTargets(id).filter { !$0.projects.isEmpty }
+                guard !targets.isEmpty else { return }
+                menu.addItem(.separator())
+                for target in targets {
+                    let item = NSMenuItem(title: String(localized: "Hand Over to \(target.macName)"), action: nil, keyEquivalent: "")
+                    let projects = NSMenu()
+                    for project in target.projects {
+                        let choice = NSMenuItem(title: project.name, action: #selector(handOverSession(_:)), keyEquivalent: "")
+                        choice.target = self
+                        choice.representedObject = HandOverChoice(node: node, session: id, target: target, project: project)
+                        projects.addItem(choice)
+                    }
+                    item.submenu = projects
+                    menu.addItem(item)
+                }
+            }
             func agentActions(_ cli: String) {
                 menu.addItem(.separator())
                 add("Fork", action: #selector(forkSession(_:)))
@@ -740,6 +771,7 @@ import AppKit
             // A paired Mac's folder, which opens nothing.
             if node.entry.isRemoteProject {
                 add("New Task…", action: #selector(newRemoteTask(_:)))
+                add("Project Settings…", action: #selector(remoteProjectSettings(_:)))
                 pin()
                 return menu
             }
@@ -782,6 +814,7 @@ import AppKit
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
                 if let cli = parent.agentCLIs[id] { agentActions(cli) }
+                handOver(id)
             }
             if case .chat = destination {
                 menu.addItem(.separator())
@@ -853,6 +886,26 @@ import AppKit
         @objc private func continueSession(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey, let cli = sender.identifier?.rawValue else { return }
             parent.onContinueSession(id, cli)
+        }
+        /// Asks first: the agent here stops, and the work goes on there.
+        @objc private func handOverSession(_ sender: NSMenuItem) {
+            guard let choice = sender.representedObject as? HandOverChoice else { return }
+            let alert = NSAlert()
+            alert.window.setAccessibilityIdentifier("hand-over-dialog")
+            alert.messageText = String(localized: "Hand “\(choice.node.entry.title)” over to \(choice.target.macName)?")
+            alert.informativeText = String(localized: "Its branch and uncommitted changes go to a new session in \(choice.project.name) on \(choice.target.macName), whose agent is told what was said here. The agent here stops; the session here stays until you remove it.")
+            alert.addButton(withTitle: String(localized: "Hand Over"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            let answer = { [weak self] (response: NSApplication.ModalResponse) in
+                guard response == .alertFirstButtonReturn else { return }
+                self?.parent.onHandOver(choice.session, choice.target.peer, choice.project.id)
+            }
+            if let window = outline?.window { alert.beginSheetModal(for: window, completionHandler: answer) }
+            else { answer(alert.runModal()) }
+        }
+        @objc private func remoteProjectSettings(_ sender: NSMenuItem) {
+            guard let node = sender.representedObject as? Node, node.entry.isRemoteProject else { return }
+            parent.onRemoteProjectSettings(node.entry.id)
         }
         @objc private func reattachSession(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey else { return }
@@ -1105,7 +1158,7 @@ enum SidebarMetrics {
     static let lineGap: CGFloat = 3          // between the two, each label's own leading apart
     static let labelHeight: CGFloat = 34     // a section header, at `headingFont`, with Finder's air above it
     static let headingMiddle: CGFloat = 11   // its middle over its row's bottom edge
-    /// The toolbar's New Task button's centre from the sidebar's trailing edge, where the Tasks heading's New Project stands.
+    /// The toolbar's New Task button's centre from the sidebar's trailing edge, where the Projects heading's New Project stands.
     static let composeCenterInset: CGFloat = 25
     static let nameSize: CGFloat = 14        // a menu row's name
     static let folderSize: CGFloat = 13      // a folder's name
@@ -1342,7 +1395,7 @@ final class SidebarRowIcon: NSImageView {
     var onToggleExpanded: () -> Void = {}
     /// Opens or closes a heading's section, as a click on it does.
     var onToggleDisclosure: () -> Void = {}
-    /// The Tasks heading's New Project, or a paired Mac's.
+    /// The Projects heading's New Project, or a paired Mac's.
     var onNewProject: () -> Void = {}
     /// The Chats folder's New Chat.
     var onNewChat: () -> Void = {}
@@ -1382,7 +1435,7 @@ final class SidebarRowIcon: NSImageView {
     /// After a forked session's name.
     private let forkMark = NSImageView()
     private let accessory = SidebarAccessoryButton()
-    /// A folder's gear, before its New Task under the pointer: the project's Settings. The Tasks heading's menu, before its New Project.
+    /// A folder's gear, before its New Task under the pointer: the project's Settings. The Projects heading's menu, before its New Project.
     private let settings = SidebarAccessoryButton()
     private var entry = SidebarEntry(id: "", title: "", symbol: "")
 
@@ -1589,13 +1642,13 @@ final class SidebarRowIcon: NSImageView {
         // settings being that Mac's; the chats' has no Settings, and starts a chat, which a paired Mac's does not.
         case .project:
             accessory.isHidden = !hovered || !entry.starts; settings.isHidden = !hovered || entry.projectID == nil; dot.isHidden = true
-            // With a chevron after its name, as Tasks has, when it has something to open.
+            // With a chevron after its name, as Projects has, when it has something to open.
             chevron.isHidden = !hovered || expanded == nil
         // The status dot ends the row, under the pointer too. A session has no buttons.
         case .session, .chat:
             accessory.isHidden = true
             dot.isHidden = !showsDot || keyReplacesDot
-        // Tasks, and a paired Mac's section, offers its menu and New Project under the pointer, at its trailing edge. The menu's button
+        // Projects, and a paired Mac's section, offers its menu and New Project under the pointer, at its trailing edge. The menu's button
         // is in the accent colour while its filters may leave some out.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
@@ -1713,7 +1766,7 @@ final class SidebarRowIcon: NSImageView {
                 return
             }
             // Its chevron just after its name, as the system's own disclosure follows a section's title.
-            // The Tasks heading's New Project stands under the toolbar's New Task button, centred on it: as far from the
+            // The Projects heading's New Project stands under the toolbar's New Task button, centred on it: as far from the
             // sidebar's edge, measured on the row rather than the cell the list insets.
             let addSlot: CGFloat = 18
             let rowWidth = superview?.bounds.width ?? bounds.width

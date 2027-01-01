@@ -12,10 +12,10 @@ import AppKit
     /// Which view is up. A page and a file are one view each for every tab of their kind: another identity would move
     /// the web views to another host, or lose the tree's place.
     private enum Content: Hashable {
-        case remote(ObjectIdentifier), review, file, page, simulator(ObjectIdentifier), files(String), device, shell(String, ObjectIdentifier?), prompt(String), chat(String), output(ObjectIdentifier?), blank
+        case remote(ObjectIdentifier), code, review, file, page, simulator(ObjectIdentifier), files(String), device, shell(String, ObjectIdentifier?), prompt(String), chat(String), output(ObjectIdentifier?), blank
         /// Its view costs more to make than to keep.
         var stays: Bool {
-            switch self { case .review, .file, .page, .files: true; default: false }
+            switch self { case .code, .review, .file, .page, .files: true; default: false }
         }
     }
     private var shown: Content?
@@ -48,15 +48,17 @@ import AppKit
 
     private var content: Content {
         if pinned == nil, let viewport = context.remotePanel, viewport.tab == context.activeID { return .remote(ObjectIdentifier(viewport)) }
-        if pinned == nil, model.showsChanges { return .review }
+        // Code is one view here, its changes, history and files alike; a paired device's view keeps a tab's own.
+        if pinned == nil, model.showsChanges { return .code }
         switch selected {
-        case .file: return .file
+        case .file: return pinned == nil ? .code : .file
         case .page: return .page
         case .tool(let tab):
             switch tab.tool {
             case .changes: return pinned == nil ? .blank : .review
             case .simulator: return model.simulator.map { $0.isEmpty ? .device : .simulator(ObjectIdentifier($0)) } ?? .blank
-            case .files: return .files(tab.id)
+            // The explorer is Code's too: its files in the panel, with Changes and History on the switch over them.
+            case .files: return pinned == nil ? .code : .files(tab.id)
             case .terminal:
                 let shell = model.shell(for: tab)
                 return shell == nil && !model.startsShell(tab) ? .prompt(tab.id) : .shell(tab.id, shell.map(ObjectIdentifier.init))
@@ -75,6 +77,8 @@ import AppKit
         if next != shown { let last = shown; shown = next; replace(with: next, last: watched ? nil : last) }
         let tabs = Set(context.tabOrder)
         drop { if case .files(let id) = $0 { !tabs.contains(id) } else { false } }
+        // Code's view goes with the last of its tabs, as a Files tab's did.
+        if context.tabs(of: .code).isEmpty { drop { $0 == .code } }
         prepareShell(for: next)
     }
 
@@ -101,6 +105,7 @@ import AppKit
         partView = nil
         switch (next, selected) {
         case (.remote, _): partView = context.remotePanel.map(LockedPanelView.init)
+        case (.code, _): part = CodeController(context: context, model: model)
         case (.review, _): part = ReviewBody(context: context, model: model)
         case (.file, _):
             // Kept while another tab is shown, it stays on its file.

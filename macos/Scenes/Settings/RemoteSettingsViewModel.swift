@@ -30,6 +30,8 @@ import Observation
     private(set) var keepsAwake: Bool
     /// Nor does its screen turn off, so it does not lock by itself. Only while it is kept awake.
     private(set) var keepsScreenOn: Bool
+    /// Paired devices may see this Mac's screen and work it (Remote Access, `DesktopShare`): off until someone here turns it on.
+    private(set) var sharesScreen: Bool
     /// What meets devices on other networks; nil in a build with no iCloud, where nothing offers it.
     var meeting: RemoteMeeting?
     /// Connect from anywhere was turned on or off.
@@ -68,6 +70,7 @@ import Observation
         self.makeBrowser = makeBrowser; self.name = name; self.defaults = defaults
         keepsAwake = defaults.bool(forKey: RemoteKeepAwake.key)
         keepsScreenOn = defaults.bool(forKey: RemoteKeepAwake.screenKey)
+        sharesScreen = defaults.bool(forKey: DesktopShare.enabledKey)
     }
 
     var enabled: Bool { status?.enabled == true }
@@ -156,6 +159,14 @@ import Observation
         guard !retired, keepsScreenOn != value else { return }
         keepsScreenOn = value
         defaults.set(value, forKey: RemoteKeepAwake.screenKey)
+        if let status { onStatus(status) }
+    }
+
+    func setSharesScreen(_ value: Bool) {
+        guard !retired, sharesScreen != value else { return }
+        sharesScreen = value
+        defaults.set(value, forKey: DesktopShare.enabledKey)
+        if !value { DesktopShare.shared.end() }
         if let status { onStatus(status) }
     }
 

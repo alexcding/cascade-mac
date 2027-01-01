@@ -48,6 +48,8 @@ pub async fn diff(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
             "ls-files".into(),
             "--others".into(),
             "--exclude-standard".into(),
+            // As they are: git quotes a name with a byte outside ASCII otherwise, and nothing here unquotes it.
+            "-z".into(),
         ],
         15,
     );
@@ -62,7 +64,8 @@ pub async fn diff(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
     }
     let untracked = untracked
         .unwrap_or_default()
-        .lines()
+        .split('\0')
+        .filter(|name| !name.is_empty())
         .map(String::from)
         .collect::<Vec<_>>();
     let revision = format!("{:x}", Sha256::digest(patch.as_bytes()));

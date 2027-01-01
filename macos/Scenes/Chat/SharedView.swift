@@ -53,13 +53,17 @@ import AppKit
     let editorMark: @convention(c) (UInt32, UnsafePointer<Int>?, Int) -> Void
     let editorReplace: @convention(c) (UInt32, Bytes?, Int) -> Void
     let editorPlace: @convention(c) (UInt32, Int, Int, UnsafeMutablePointer<Float>) -> Bool
+    let editorCompare: @convention(c) (UInt32, Bytes?, Int, Bool) -> Void
+    let editorStep: @convention(c) (UInt32, Bool) -> UInt32
+    let editorRevert: @convention(c) (UInt32, UInt32, UInt32) -> Bool
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
         let names = ["start", "create", "frame", "pointer", "detach", "close", "caret", "review_files", "folder", "look", "cover", "end", "land", "hold", "older", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
                      "review_open", "review_load", "review_tab", "review_reply", "review_picture", "review_look", "review_go", "review_key",
                      "cursor", "editor_open", "editor_look", "editor_text", "editor_version", "editor_dirty", "editor_saved", "editor_freeze", "editor_writable", "editor_go", "editor_focus",
-                     "editor_key", "editor_selection", "editor_select", "editor_reveal", "editor_mark", "editor_replace", "editor_place"]
+                     "editor_key", "editor_selection", "editor_select", "editor_reveal", "editor_mark", "editor_replace", "editor_place",
+                     "editor_compare", "editor_step", "editor_revert"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
@@ -75,6 +79,7 @@ import AppKit
         editorDirty = function("editor_dirty"); editorSaved = function("editor_saved"); editorFreeze = function("editor_freeze"); editorWritable = function("editor_writable")
         editorGo = function("editor_go"); editorFocus = function("editor_focus"); editorKey = function("editor_key"); editorSelection = function("editor_selection")
         editorSelect = function("editor_select"); editorReveal = function("editor_reveal"); editorMark = function("editor_mark"); editorReplace = function("editor_replace"); editorPlace = function("editor_place")
+        editorCompare = function("editor_compare"); editorStep = function("editor_step"); editorRevert = function("editor_revert")
         let start: @convention(c) (@convention(c) (UInt32, UInt8, Bytes?, Int) -> Void) -> Void = function("start")
         start { id, what, bytes, count in
             let said = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)

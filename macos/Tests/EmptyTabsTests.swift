@@ -50,24 +50,17 @@ private final class Changes: DiffService, @unchecked Sendable {
         return note().map(all) ?? []
     }
 
+    // The explorer is Code's one view: the worktree's files in its panel, Changes and History on the switch over them.
     context.openTool(.files)
     try await settle { words().first == "No file open" }
-    let files = context.worktreeFiles
-    #expect(!files.treeShown, "the tree is not there until it is asked for")
-    #expect(words() == ["No file open", "Pick one from the worktree.", "Browse Files"])
+    #expect(words() == ["No file open", "Pick one from the files beside this."])
+    let panel = try #require(body.view.first(CodePanel.self))
+    #expect(panel.sections.selection == CodeSection.files.rawValue)
     try await Task.sleep(for: .milliseconds(300))
     window.picture("empty-files")
-    // Shown and hidden again, the page has the whole of its room back.
-    files.treeShown = true
-    try await settle { note()?.button("browse-files") == nil }
-    files.treeShown = false
-    try await settle { note()?.button("browse-files") != nil }
-    body.view.layoutSubtreeIfNeeded()
-    let standing = try #require(note())
-    #expect(abs(standing.convert(standing.bounds, to: body.view).midX - body.view.bounds.midX) < 1, "in the middle, not where the tree left it")
-    note()?.button("browse-files")?.performClick(nil)
-    try await settle { note()?.button("browse-files") == nil }
-    #expect(files.treeShown && words() == ["No file open", "Pick one from the worktree."], "nothing left to press beside the tree")
+    panel.sections.select(CodeSection.history.rawValue)
+    #expect(context.reviewSection == .history, "History, a switch away from the files")
+    context.setReviewSection(.changes)
 
     // Coming to Chat makes no form; its button does, and so does "+".
     model.showKind(.chat)
@@ -110,7 +103,7 @@ private final class Changes: DiffService, @unchecked Sendable {
     window.picture("empty-diff")
     changes.diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
     diff.reload()
-    try await settle { body.view.first(DiffPane.self) != nil }
+    try await settle { note() == nil }
     #expect(note() == nil && !diff.hasNoChanges, "the changes as they come")
     changes.diff = ""
     diff.reload()
@@ -260,15 +253,16 @@ private final class Changes: DiffService, @unchecked Sendable {
     #expect(empty(.terminal))
 
     #expect(context.openFile("/tmp/close/a.swift", line: 1) != nil)
-    #expect(PaneTabRow.shows(context))
+    #expect(context.kind == .code && !PaneTabRow.shows(context), "a file's row is in Code's own view, over the file")
     try model.closeTab(#require(context.activeID.flatMap(context.tab)))
-    try await settle { empty(.files) }
-    #expect(empty(.files))
+    // Code's own empty page is the explorer's, in its one view, where Changes and History are a switch away.
+    try await settle { context.kind == .code && context.tabs(of: .code).count == 1 && context.isBlank(context.tabs(of: .code)[0]) }
+    #expect(!PaneTabRow.shows(context) && model.showsInspector)
 
     // One closed while another kind is on show leaves that on show.
     context.bindChat(.chat, thread: "t")
     context.closeByHand(.tool(.chat))
-    #expect(context.kind == .files && context.tabs(of: .chat).isEmpty)
+    #expect(context.kind == .code && context.tabs(of: .chat).isEmpty)
 }
 
 /// Closing the last of a kind goes through no other tab: the page seen last is still the one gone back to.

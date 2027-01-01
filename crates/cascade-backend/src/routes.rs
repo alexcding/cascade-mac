@@ -269,13 +269,31 @@ pub async fn create_project(
     {
         return Err(ApiError::bad_request("name required"));
     }
-    let workspace = patch.get("workspace").and_then(Value::as_str).unwrap_or_default();
-    if body.get("createFolder") == Some(&Value::Bool(true)) {
-        make_project_folder(workspace).await?;
+    let mut patch = patch;
+    let workspace = patch.get("workspace").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let cloned = body.get("cloneRepo").and_then(Value::as_str).map(str::trim).filter(|repo| !repo.is_empty());
+    if let Some(repo) = cloned {
+        clone_project(repo, &workspace).await?;
+        // What it was cloned from is its repository, whatever was typed for it.
+        if let Some(repo) = crate::github::remote_repo(&workspace).await {
+            patch.insert("repo".into(), Value::String(repo));
+        }
+    } else if body.get("createFolder") == Some(&Value::Bool(true)) {
+        make_project_folder(&workspace).await?;
     } else {
-        ensure_git(workspace, &body).await?;
+        ensure_git(&workspace, &body).await?;
     }
-    let project = state.db.add_project(&patch).await?;
+    let project = match state.db.add_project(&patch).await {
+        Ok(project) => project,
+        Err(error) => {
+            // The clone was made for this project alone.
+            if cloned.is_some() {
+                let made = std::path::PathBuf::from(&workspace);
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(made)).await;
+            }
+            return Err(error.into());
+        }
+    };
     state.publish(crate::Event::Sync { scope: None, project_id: Some(project.id.clone()) });
     Ok(Json(project))
 }
@@ -306,6 +324,83 @@ async fn make_project_folder(workspace: &str) -> Result<(), ApiError> {
         let made = folder.to_owned();
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir(made)).await;
         return Err(refused(error));
+    }
+    Ok(())
+}
+
+/// Where `git clone` reads `repo` from: an address as typed (`https://…`, `git@host:…`), or a GitHub
+/// `owner/repo` (or its page's address) over HTTPS, which `gh auth setup-git` signs in. None for
+/// anything else, an option a command would read included.
+pub(crate) fn clone_url(repo: &str) -> Option<String> {
+    let repo = repo.trim();
+    if repo.is_empty() || repo.starts_with('-') || repo.chars().any(char::is_whitespace) {
+        return None;
+    }
+    // SSH's short form, `user@host:path`, as git reads it: a colon before any slash, with a user before the host.
+    let scp = repo.split_once(':').is_some_and(|(before, _)| !before.contains('/') && before.split_once('@').is_some_and(|(u, h)| !u.is_empty() && !h.is_empty()));
+    let address = repo.contains("://") || scp;
+    // GitHub's own host, exactly: a host whose name only holds it is another's.
+    let host = repo.split_once("://").map_or(repo, |(_, rest)| rest);
+    let host = host.rsplit_once('@').filter(|(user, _)| !user.contains('/')).map_or(host, |(_, rest)| rest);
+    let host = host.split(['/', ':']).next().unwrap_or_default().to_ascii_lowercase();
+    if address && host != "github.com" && host != "www.github.com" {
+        return Some(repo.to_owned());
+    }
+    // SSH stays SSH: its keys sign in, not `gh`.
+    if repo.starts_with("ssh://") {
+        return Some(repo.to_owned());
+    }
+    if scp {
+        return crate::github::parse_repo(repo).map(|_| repo.to_owned());
+    }
+    crate::github::parse_repo(repo).map(|name| format!("https://github.com/{name}.git"))
+}
+
+/// Clones `repo` into `workspace`, a folder not there yet in one that is (New Project's Clone
+/// Repository). Git asks nothing on a terminal nobody sees: a sign-in it lacks fails the clone. A
+/// repository with no commit is given its first, as a session starts from one. A failure leaves no
+/// folder behind.
+async fn clone_project(repo: &str, workspace: &str) -> Result<(), ApiError> {
+    let refused = |message: String| ApiError::status(axum::http::StatusCode::UNPROCESSABLE_ENTITY, message);
+    let url = clone_url(repo).ok_or_else(|| ApiError::bad_request("Enter a repository as owner/repo, or its address."))?;
+    let folder = std::path::Path::new(workspace);
+    let (true, Some(name), Some(parent)) = (folder.is_absolute(), folder.file_name(), folder.parent()) else {
+        return Err(ApiError::bad_request("Choose where to clone the repository."));
+    };
+    // Claimed first, so that two clones into one folder cannot take each other's away: only what this made is removed.
+    let made = folder.to_owned();
+    let created = tokio::task::spawn_blocking(move || std::fs::create_dir(made)).await;
+    created.unwrap_or_else(|error| Err(std::io::Error::other(error))).map_err(|error| {
+        refused(match error.kind() {
+            std::io::ErrorKind::AlreadyExists => format!(
+                "\u{201c}{}\u{201d} is already in that folder. To use it, choose Existing Folder.",
+                name.to_string_lossy()
+            ),
+            std::io::ErrorKind::NotFound => format!("The folder {} doesn\u{2019}t exist.", parent.display()),
+            _ => format!("The project folder couldn\u{2019}t be created: {error}"),
+        })
+    })?;
+    let remove = || {
+        let made = folder.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::remove_dir_all(made))
+    };
+    let cloned = crate::cli::run_in_env(
+        "git",
+        ["clone", "--quiet", "--", url.as_str(), workspace],
+        std::time::Duration::from_secs(30 * 60),
+        None,
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )
+    .await;
+    if let Err(error) = cloned {
+        let _ = remove().await;
+        return Err(refused(format!("{url} couldn\u{2019}t be cloned: {}", crate::local::error_line(&error.to_string()))));
+    }
+    if !crate::local::is_git(workspace).await {
+        if let Err(error) = crate::local::init_git(workspace).await {
+            let _ = remove().await;
+            return Err(refused(error));
+        }
     }
     Ok(())
 }
@@ -970,8 +1065,23 @@ fn summarize_snapshots(value: Value, count_key: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{poll_targets, sanitize_project_patch};
+    use super::{clone_url, poll_targets, sanitize_project_patch};
     use serde_json::json;
+
+    #[test]
+    fn a_clone_reads_github_names_and_addresses() {
+        assert_eq!(clone_url("acme/app").as_deref(), Some("https://github.com/acme/app.git"));
+        assert_eq!(clone_url(" https://github.com/acme/app ").as_deref(), Some("https://github.com/acme/app.git"));
+        assert_eq!(clone_url("git@github.com:acme/app.git").as_deref(), Some("git@github.com:acme/app.git"));
+        assert_eq!(clone_url("https://gitlab.com/acme/app.git").as_deref(), Some("https://gitlab.com/acme/app.git"));
+        assert_eq!(clone_url("ssh://git@github.com/acme/app.git").as_deref(), Some("ssh://git@github.com/acme/app.git"));
+        assert_eq!(clone_url("https://enterprise-github.com/team/app").as_deref(), Some("https://enterprise-github.com/team/app"));
+        assert_eq!(clone_url("https://github.com.evil.io/team/app").as_deref(), Some("https://github.com.evil.io/team/app"));
+        assert_eq!(clone_url("deploy@git.example.com:team/app.git").as_deref(), Some("deploy@git.example.com:team/app.git"));
+        for bad in ["", "acme", "-acme/app", "--upload-pack=x", "acme/app extra", "git@github.com:nothing"] {
+            assert_eq!(clone_url(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_project_icon_must_be_a_symbol_name() {

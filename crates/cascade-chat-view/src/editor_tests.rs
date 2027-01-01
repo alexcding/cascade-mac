@@ -226,3 +226,30 @@ fn knows_the_common_files() {
         assert!(lang_for_path(path).is_some_and(rune_kit::syntax::known), "{path}: {:?}", lang_for_path(path));
     }
 }
+
+#[test]
+fn marks_its_changes_and_puts_one_back() {
+    let said = Rc::new(std::cell::RefCell::new(vec![]));
+    let heard = said.clone();
+    let now = "a\nB\nc\nnew\nd\n";
+    let page = Editor::new(now, "f.txt", false, Look::default(), || {}).saying(move |s| heard.borrow_mut().push(s.to_string()));
+    let mut rt = shown(page);
+    let patch = "@@ -1,4 +1,5 @@\n a\n-b\n+B\n c\n+new\n d\n";
+    edit(&mut rt, |e| e.compare(patch, false));
+    assert_eq!(rt.state.changes().len(), 2);
+    assert!(said.borrow().last().unwrap().contains("\"count\":2"));
+    // The caret goes from change to change, round past the last.
+    edit(&mut rt, |e| { e.go(1, 1); assert_eq!(e.step(true), 1); assert_eq!(e.step(true), 2); assert_eq!(e.step(true), 1); });
+    // Putting the changed line back leaves the added one, and is one step to undo.
+    edit(&mut rt, |e| assert!(e.revert(0, 1)));
+    assert_eq!(rt.state.text(), "a\nb\nc\nnew\nd\n");
+    assert_eq!(rt.state.changes().len(), 1);
+    edit(&mut rt, |e| assert!(!e.revert(0, 1), "it starts elsewhere now"));
+    keys(&mut rt, &["cmd-z"]);
+    assert_eq!(rt.state.text(), now);
+    // A new file is all added; no patch is no change.
+    edit(&mut rt, |e| e.compare("", true));
+    assert_eq!(rt.state.changes().len(), 1);
+    edit(&mut rt, |e| e.compare("", false));
+    assert!(rt.state.changes().is_empty());
+}

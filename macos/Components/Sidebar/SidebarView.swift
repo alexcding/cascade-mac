@@ -62,6 +62,8 @@ final class SidebarView: NSView {
                      onRenameSession: viewModel.renameSession, onSuggestSessionName: viewModel.suggestSessionName,
                      onForkSession: viewModel.forkSession,
                      onContinueSession: viewModel.continueSession,
+                     handoverTargets: viewModel.handoverTargets, onHandOver: viewModel.handOver(_:to:project:),
+                     onRemoteProjectSettings: viewModel.remoteProjectSettings,
                      onReattachSession: viewModel.reattachSession,
                      onFocusSession: viewModel.focusSession,
                      gitClientLabel: viewModel.gitClientLabel, onOpenGitClient: viewModel.openGitClient,

@@ -18,6 +18,9 @@ import Observation
         let screenTitle = String(localized: "Keep the screen on too")
         let screen = SwitchButton(label: screenTitle, identifier: "settings-remote-keep-screen-on") { [weak model] in model?.setKeepsScreenOn($0) }
         let anywhere = SwitchButton(label: titles[2], identifier: "settings-remote-anywhere") { [weak model] in model?.setAnywhere($0) }
+        let shareTitle = String(localized: "Share this Mac’s screen")
+        let shareScreen = SwitchButton(label: shareTitle, identifier: DesktopShare.switchIdentifier) { [weak model] in model?.setSharesScreen($0) }
+        let shareRow = FormRow(shareTitle, about: String(localized: "Paired devices can see this Mac’s screen in Remote Access, and once Cascade may control the computer, use its mouse and keyboard as you would."), [shareScreen])
         let allowRow = FormRow(titles[0], about: String(localized: "Paired devices can work in sessions, view task tabs and interact with signed-in web pages, read chats, browse folders and create projects."), [allow])
         let awakeRow = FormRow(titles[1], about: String(localized: "Keeps it reachable while you are away, on battery too. Closing the lid still puts it to sleep."), [awake])
         let screenRow = FormRow(screenTitle, about: String(localized: "This Mac does not lock by itself while the screen is on, so anyone near it can use it."), [screen])
@@ -77,11 +80,13 @@ import Observation
             allow.isEnabled = !model.saving && model.status != nil
             awake.isOn = model.keepsAwake
             screen.isOn = model.keepsScreenOn
+            shareScreen.isOn = model.sharesScreen
             anywhere.isOn = model.anywhere
             var next: [NSView] = [allowRow]
             if model.enabled {
                 next.append(awakeRow)
                 if model.keepsAwake { next.append(screenRow) }
+                next.append(shareRow)
                 if let digits = model.pairingCode, model.pairingCloses != nil {
                     if let link = model.pairingLink { picture.text = link; next.append(phone) }
                     code.stringValue = digits.prefix(3) + " " + digits.suffix(3)

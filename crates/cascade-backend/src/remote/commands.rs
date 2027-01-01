@@ -11,15 +11,18 @@ use crate::{error::ApiError, AppState};
 
 /// What this Mac's app does when a paired Mac asks: start a stopped session's agent (off screen),
 /// say what removing one would lose (`removal`), remove it, fork it, change its agent or that agent's model, stop its agent's turn, open, close and move about in the tabs of its
-/// panel, create one in a project, and make a project (`PROJECT_OPS`).
-pub(crate) const APP_OPS: &[&str] = &["agent-prompt", "start", "removal", "remove", "fork", "handoff", "switch-model", "interrupt", "open-tab", "close-tab", "go-tab", "fit-terminal", "create", "folders", "detect", "create-project"];
+/// panel, create one in a project, make a project (`PROJECT_OPS`), and read, change or delete one
+/// (`OF_A_PROJECT`).
+pub(crate) const APP_OPS: &[&str] = &["agent-prompt", "start", "removal", "remove", "fork", "handoff", "switch-model", "interrupt", "open-tab", "close-tab", "go-tab", "fit-terminal", "create", "folders", "detect", "create-project", "clone-project", "project", "update-project", "delete-project"];
 
 /// Of those, the ones about no session or project here yet: New Project on this Mac, which lists its
 /// folders, reads what one holds and makes the project.
-const PROJECT_OPS: &[&str] = &["folders", "detect", "create-project"];
+const PROJECT_OPS: &[&str] = &["folders", "detect", "create-project", "clone-project"];
+/// Of those, the ones about a project here: New Task in it, its settings, and deleting it with its sessions.
+const OF_A_PROJECT: &[&str] = &["create", "project", "update-project", "delete-project"];
 const NAME: usize = 200;
-/// Longer than a paired Mac waits for an answer (`RemotePeersStore.perform`).
-const FORGET: std::time::Duration = std::time::Duration::from_secs(240);
+/// Longer than a paired Mac waits for an answer (`RemotePeersStore.perform`): a clone may take long.
+const FORGET: std::time::Duration = std::time::Duration::from_secs(40 * 60);
 
 #[derive(Deserialize)]
 pub struct Command {
@@ -40,7 +43,7 @@ pub async fn run(state: &AppState, client: &str, command: Command) -> Response {
     }
     let known = if PROJECT_OPS.contains(&command.op.as_str()) {
         Ok(true)
-    } else if command.op == "create" {
+    } else if OF_A_PROJECT.contains(&command.op.as_str()) {
         let Some(project) = &command.project else { return ApiError::bad_request("A project to create the session in").into_response() };
         state.db.project(project).await.map(|found| found.is_some())
     } else {

@@ -1,6 +1,6 @@
 import AppKit
 
-/// How Tasks and each paired Mac's section list their sessions and chats, chosen in the menu beside a heading.
+/// How Projects and each paired Mac's section list their sessions and chats, chosen in the menu beside a heading.
 /// One for them all, but for the projects picked, which are each Mac's own (`SidebarOrder.remoteOnly`). The window's own
 /// preferences stay in `SidebarOrder`. The backend receives the resulting row IDs for paired devices.
 struct SidebarListOptions: Codable, Equatable {
@@ -57,7 +57,7 @@ struct SidebarListOptions: Codable, Equatable {
     func with(_ change: (inout Self) -> Void) -> Self { var next = self; change(&next); return next }
 }
 
-/// The menu beside the Tasks heading, or a paired Mac's. Each item holds the options as they are once it is chosen.
+/// The menu beside the Projects heading, or a paired Mac's. Each item holds the options as they are once it is chosen.
 @MainActor final class SidebarListMenu: NSObject {
     private let options: SidebarListOptions
     private let onChoose: (SidebarListOptions) -> Void
