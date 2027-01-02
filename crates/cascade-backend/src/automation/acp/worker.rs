@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema as acp;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use cascade_chat::{
     contracts::{
-        base::ThreadId,
+        base::{ThreadId, TurnId},
         orchestration::RuntimeMode,
         provider::{ProviderSendTurnInput, ProviderSessionStartInput},
         provider_runtime::{ProviderRuntimeEventBody, RuntimeTurnState},
@@ -18,8 +18,6 @@ use cascade_chat::{
             AcpAgent,
         },
         adapter::ProviderAdapter,
-        claude::ClaudeAdapter,
-        codex::CodexAdapter,
         process::Spawner,
     },
 };
@@ -41,11 +39,28 @@ pub(super) trait Endpoint: Send {
     fn close(&mut self) -> impl std::future::Future<Output = ()> + Send;
 }
 
+/// How a turn ended.
+enum Outcome {
+    Ended(acp::StopReason),
+    Failed(String),
+}
+
+impl Outcome {
+    fn into_result(self, tools: usize) -> Result<(acp::StopReason, usize)> {
+        match self {
+            Outcome::Ended(stop) => Ok((stop, tools)),
+            Outcome::Failed(reason) => bail!("The agent's turn failed: {reason}"),
+        }
+    }
+}
+
 /// The built-in ACP session of one run.
 pub(super) struct Native {
     session: Session,
     thread: ThreadId,
     started: bool,
+    /// How long the first prompt waits for the CLI to show it has it.
+    pub(super) startup: Duration,
 }
 
 impl Native {
@@ -68,7 +83,7 @@ impl Native {
             // Codex writes in the worktree's sandbox and Claude runs on its own classifier; what they still ask about is refused.
             runtime_mode: RuntimeMode::Auto,
         };
-        Self { session: Session::open(agent, transport, input, spawner), thread, started: false }
+        Self { session: Session::open(agent, transport, input, spawner), thread, started: false, startup: STARTUP }
     }
 }
 
@@ -91,8 +106,9 @@ impl Endpoint for Native {
         };
         self.session.prompt(request, options, false, reply);
         let mut taken = Some(taken);
-        // Only the first prompt waits for the CLI to start.
-        let startup = tokio::time::sleep(STARTUP);
+        // Only the first prompt waits for the CLI to start: until it shows it took the prompt, not until the reply, which
+        // Claude's transport gives as soon as the prompt is written.
+        let startup = tokio::time::sleep(self.startup);
         tokio::pin!(startup);
         let mut tools = 0;
         // What the CLI last said went wrong, for a session that then ends (signed out, a thread it could not start).
@@ -101,41 +117,73 @@ impl Endpoint for Native {
             Some(error) => anyhow!("Agent exited before the run finished: {error}"),
             None => anyhow!("Agent exited before the run finished. Check its installation and sign-in."),
         };
+        // This prompt's turn, once the reply names it, and the turns that ended before it did: one the CLI started by
+        // itself (a background task reporting back) is not this prompt's answer.
+        let mut mine: Option<TurnId> = None;
+        let mut early: Vec<(TurnId, Outcome)> = Vec::new();
+        let mut turn_started = false;
         loop {
             // Frames first: an error the CLI told comes before the reply its exit drops.
-            tokio::select! {
+            let outcome = tokio::select! {
                 biased;
                 frame = self.session.next() => {
                     let Some(frame) = frame else { return Err(gone(&error)) };
+                    let turn = frame.runtime().turn_id.clone();
+                    match (&frame.runtime().body, frame.message()) {
+                        (ProviderRuntimeEventBody::TurnStarted(_), _) => turn_started = true,
+                        // The CLI's own `init`, after the turn was begun here: it has the prompt.
+                        (ProviderRuntimeEventBody::SessionConfigured(_), _) if turn_started => self.started = true,
+                        (_, Message::Extension) => {}
+                        // Anything else is the agent at work.
+                        _ => self.started = true,
+                    }
+                    if turn.is_some() && turn == mine {
+                        self.started = true;
+                    }
                     match frame.message() {
                         Message::Update(update) => {
                             if matches!(update.update, acp::SessionUpdate::ToolCall(_)) {
                                 tools += 1;
                             }
+                            None
                         }
                         // A subagent's asking ends the run too.
                         Message::Permission(_) | Message::Question(_) => bail!(DENIED),
                         // A subagent's own turn ending, or failing, is not the run's.
-                        _ if frame.is_child() => {}
-                        Message::Finished(result) => return Ok((result.stop_reason, tools)),
+                        _ if frame.is_child() => None,
+                        Message::Finished(result) => Some((turn, Outcome::Ended(result.stop_reason))),
                         Message::Extension => match frame.into_runtime().body {
                             ProviderRuntimeEventBody::TurnCompleted(end) if end.state == RuntimeTurnState::Failed => {
-                                bail!("The agent's turn failed: {}", end.error_message.or(error).unwrap_or_else(|| "no reason given".into()))
+                                let reason = end.error_message.or_else(|| error.clone()).unwrap_or_else(|| "no reason given".into());
+                                Some((turn, Outcome::Failed(reason)))
                             }
-                            ProviderRuntimeEventBody::RuntimeError(payload) => error = Some(payload.message),
+                            ProviderRuntimeEventBody::RuntimeError(payload) => {
+                                error = Some(payload.message);
+                                None
+                            }
                             ProviderRuntimeEventBody::SessionExited(_) => return Err(gone(&error)),
-                            _ => {}
+                            _ => None,
                         },
                     }
                 }
                 answer = async { taken.as_mut().expect("guarded").await }, if taken.is_some() => {
                     taken = None;
-                    self.started = true;
-                    answer
+                    let started = answer
                         .map_err(|_| gone(&error))?
                         .context("The agent could not process the prompt. Check its installation and sign-in.")?;
+                    let ended = early.drain(..).find(|(turn, _)| *turn == started.turn_id).map(|(_, outcome)| outcome);
+                    mine = Some(started.turn_id);
+                    ended.map(|outcome| (mine.clone(), outcome))
                 }
-                _ = &mut startup, if taken.is_some() && !self.started => bail!("Agent session startup timed out."),
+                _ = &mut startup, if !self.started => bail!("Agent session startup timed out."),
+            };
+            let Some((turn, outcome)) = outcome else { continue };
+            match (turn, &mine) {
+                // Not this prompt's turn.
+                (Some(turn), Some(mine)) if turn != *mine => continue,
+                // Before the reply names this prompt's turn: kept until it does.
+                (Some(turn), None) => early.push((turn, outcome)),
+                _ => return outcome.into_result(tools),
             }
         }
     }
@@ -151,10 +199,7 @@ pub(super) async fn drive(run: &mut Run<'_>, spawner: Arc<dyn Spawner>, prompt: 
     let worker = crate::agents::Agent::of(&run.automation.schedule.cli).context("Unknown worker")?;
     let cwd = worktree(run)?;
     run.checkpoint("", "connecting", 0).await?;
-    let (agent, transport): (AcpAgent, Box<dyn ProviderAdapter>) = match worker {
-        crate::agents::Agent::Claude => (AcpAgent::Claude, Box::new(ClaudeAdapter::new(std::env::temp_dir()))),
-        crate::agents::Agent::Codex => (AcpAgent::Codex, Box::new(CodexAdapter::new())),
-    };
+    let (agent, transport) = worker.acp();
     let mut endpoint = Native::open(agent, transport.as_ref(), &cwd, spawner);
     let result = turns(&mut endpoint, run, prompt, check, cwd).await;
     endpoint.close().await;

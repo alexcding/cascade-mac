@@ -113,6 +113,8 @@ enum Scenario {
     Denied,
     Cancelled,
     Changed,
+    /// The turn before ends again while a repair runs: a turn the CLI started by itself.
+    Stale,
 }
 
 async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
@@ -135,6 +137,7 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
     store::record_run(&app.db, &trace).await.unwrap();
     let checks = Arc::new(AtomicUsize::new(0));
     let count = checks.clone();
+    let seen = checks.clone();
     let revisions = AtomicUsize::new(0);
     let runner = cli::ScriptedRunner::new()
         .on("git", move |args| {
@@ -187,20 +190,31 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
                 assert!(!prompt.contains("private log"));
             }
             prompts += 1;
-            cli.answer(&request, json!({"turn":turn("inProgress")})).await;
-            cli.tell("turn/started", json!({"threadId":"codex-thread","turn":turn("inProgress")})).await;
+            let stale = matches!(case, Scenario::Stale) && prompts > 1;
+            let before = json!({"threadId":"codex-thread","turn":turn(prompts - 1, "completed")});
+            if stale {
+                // Before the reply names this prompt's turn, and after.
+                cli.tell("turn/completed", before.clone()).await;
+            }
+            cli.answer(&request, json!({"turn":turn(prompts, "inProgress")})).await;
+            cli.tell("turn/started", json!({"threadId":"codex-thread","turn":turn(prompts, "inProgress")})).await;
+            if stale {
+                cli.tell("turn/completed", before).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 1, "the tests ran on the stale turn's word");
+            }
             let command = json!({"type":"commandExecution","id":format!("exec-{prompts}"),"command":"ls","cwd":path,"status":"inProgress",
                                  "commandActions":[],"source":"agent"});
-            cli.tell("item/started", json!({"threadId":"codex-thread","turnId":"codex-turn","item":command})).await;
+            cli.tell("item/started", json!({"threadId":"codex-thread","turnId":format!("codex-turn-{prompts}"),"item":command})).await;
             if matches!(case, Scenario::Denied) {
-                cli.send(&json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":"codex-thread","turnId":"codex-turn",
+                cli.send(&json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":"codex-thread","turnId":format!("codex-turn-{prompts}"),
                     "itemId":format!("exec-{prompts}"),"command":"rm -rf build","cwd":path}})).await;
                 // Never answered: the run ends the agent, which closes its input.
                 while cli.read().await.is_some() {}
                 break;
             }
             let status = if matches!(case, Scenario::Cancelled) { "interrupted" } else { "completed" };
-            cli.tell("turn/completed", json!({"threadId":"codex-thread","turn":turn(status)})).await;
+            cli.tell("turn/completed", json!({"threadId":"codex-thread","turn":turn(prompts, status)})).await;
         }
         let _ = child.exit.send(Some(0));
         prompts
@@ -229,8 +243,8 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
     (result, trace, prompts)
 }
 
-fn turn(status: &str) -> Value {
-    json!({"id":"codex-turn","items":[],"status":status,"error":null})
+fn turn(n: usize, status: &str) -> Value {
+    json!({"id":format!("codex-turn-{n}"),"items":[],"status":status,"error":null})
 }
 
 /// The CLI's side of the pipes: reads what the adapter writes, and answers.
@@ -313,6 +327,40 @@ async fn denies_permissions_and_never_checks_cancelled_turns() {
         }
         assert_eq!(prompts, 1);
     }
+}
+
+#[tokio::test]
+async fn a_turn_the_cli_started_itself_is_not_the_repairs_answer() {
+    let (result, _, prompts) = simulate(Scenario::Stale).await;
+    result.unwrap();
+    assert_eq!(prompts, 2);
+}
+
+/// Claude's transport answers a prompt once it is written: a CLI that then says nothing times out, rather than holding the
+/// project for the run's whole limit.
+#[tokio::test]
+async fn a_cli_that_never_takes_the_prompt_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let server = spawner.clone();
+    let quiet = tokio::spawn(async move {
+        let child = server.next().await;
+        // Reads what it is sent and says nothing, until it is ended.
+        let mut from = BufReader::new(child.stdin).lines();
+        while let Ok(Some(_)) = from.next_line().await {}
+        let _ = child.exit.send(Some(0));
+    });
+    let (agent, transport) = crate::agents::Agent::Claude.acp();
+    let mut endpoint = worker::Native::open(agent, transport.as_ref(), dir.path(), Arc::new(spawner));
+    endpoint.startup = Duration::from_millis(300);
+    let reason = tokio::time::timeout(Duration::from_secs(5), worker::Endpoint::prompt(&mut endpoint, "fix it".into()))
+        .await
+        .expect("held past its startup limit")
+        .unwrap_err()
+        .to_string();
+    assert!(reason.contains("startup timed out"), "{reason}");
+    worker::Endpoint::close(&mut endpoint).await;
+    quiet.await.unwrap();
 }
 
 #[tokio::test]

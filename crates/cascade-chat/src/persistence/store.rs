@@ -621,6 +621,19 @@ mod tests {
         connection.total_changes() - written
     }
 
+    /// After a save that failed the engine has no copy of what is stored: emptied children must still go.
+    #[test]
+    fn a_save_with_no_copy_before_still_removes_what_is_gone() {
+        let mut connection = connection();
+        let mut before = thread();
+        before.activities = (0..3).map(activity).collect();
+        save(&mut connection, None, &before);
+        let mut after = before.clone();
+        after.activities.clear();
+        save(&mut connection, None, &after);
+        assert!(load_thread(&connection, "thread-1").unwrap().unwrap().activities.is_empty());
+    }
+
     #[test]
     fn a_capped_insert_writes_one_row_not_every_row() {
         let mut connection = connection();

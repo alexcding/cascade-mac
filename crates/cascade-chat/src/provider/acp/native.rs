@@ -52,6 +52,12 @@ impl Frame {
         is_child(&self.metadata)
     }
 
+    /// The runtime event as it came. A payload the ACP message carries may have been moved into it: read it for its kind and
+    /// its ids, and `into_runtime` for the whole.
+    pub fn runtime(&self) -> &ProviderRuntimeEvent {
+        &self.metadata
+    }
+
     pub fn request_id(&self) -> Option<ApprovalRequestId> {
         self.metadata.request_id.as_ref().map(|id| ApprovalRequestId::new(id.as_str()))
     }

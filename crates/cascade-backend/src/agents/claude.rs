@@ -21,6 +21,11 @@ const STATUS_DIR: &str = "Library/Application Support/Cascade/statusline";
 const UPKEEP: [&str; 2] = ["dream", "memory"];
 
 impl AgentProbe for Claude {
+    /// Over `claude -p`'s stream-json. A headless run is sent no pictures, so they have nowhere of their own.
+    fn acp() -> (cascade_chat::provider::acp::AcpAgent, Box<dyn cascade_chat::provider::adapter::ProviderAdapter>) {
+        (cascade_chat::provider::acp::AcpAgent::Claude, Box::new(cascade_chat::provider::claude::ClaudeAdapter::new(std::env::temp_dir())))
+    }
+
     /// Claude Code keeps what is typed while it works (`queue-operation` in its transcript) and
     /// takes it in mid-turn, as a `queued_command` attachment, or when the turn ends.
     const PROFILE: Profile = Profile {

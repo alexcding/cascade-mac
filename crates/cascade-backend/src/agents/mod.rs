@@ -13,6 +13,7 @@ pub(crate) mod transcript;
 pub(crate) mod usage;
 
 use axum::{extract::Query, Json};
+use cascade_chat::provider::{acp::AcpAgent, adapter::ProviderAdapter};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -34,6 +35,8 @@ pub trait AgentProbe {
     /// `{"models":[{"id","alias","name","efforts":[{"id","name"}],"defaultEffort"}]}`. `alias` is
     /// what the CLI accepts when asked to switch; `id` is what `status` reports back.
     async fn catalog(home: &Path) -> Value;
+    /// How the built-in ACP drives it headless: its kind, and the chat engine's transport for its JSON protocol.
+    fn acp() -> (AcpAgent, Box<dyn ProviderAdapter>);
     /// `{"model","effort","tokens","window","percent"}`, each null when the CLI has not said.
     fn status(home: &Path, worktree: &str, task: &str) -> Option<Value>;
     /// The file the conversation in `worktree` is written to: `conversation`, when the app knows it
@@ -203,6 +206,13 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::status(home, worktree, task),
             Agent::Codex => codex::Codex::status(home, worktree, task),
+        }
+    }
+
+    pub(crate) fn acp(self) -> (AcpAgent, Box<dyn ProviderAdapter>) {
+        match self {
+            Agent::Claude => claude::Claude::acp(),
+            Agent::Codex => codex::Codex::acp(),
         }
     }
 

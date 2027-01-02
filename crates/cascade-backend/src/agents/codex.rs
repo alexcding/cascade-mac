@@ -11,6 +11,11 @@ use std::{
 pub struct Codex;
 
 impl AgentProbe for Codex {
+    /// Over `codex app-server`'s JSON-RPC.
+    fn acp() -> (cascade_chat::provider::acp::AcpAgent, Box<dyn cascade_chat::provider::adapter::ProviderAdapter>) {
+        (cascade_chat::provider::acp::AcpAgent::Codex, Box::new(cascade_chat::provider::codex::CodexAdapter::new()))
+    }
+
     /// Codex takes a message entered mid-turn into the running turn at once, as its own composer
     /// does, but refuses most commands then; Tab queues those until the turn ends (checked against
     /// 0.179.0). Its approvals go through the hook, and a question that holds its turn up shows in
