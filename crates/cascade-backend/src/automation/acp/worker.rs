@@ -102,15 +102,9 @@ impl Endpoint for Native {
             None => anyhow!("Agent exited before the run finished. Check its installation and sign-in."),
         };
         loop {
+            // Frames first: an error the CLI told comes before the reply its exit drops.
             tokio::select! {
-                answer = async { taken.as_mut().expect("guarded").await }, if taken.is_some() => {
-                    taken = None;
-                    self.started = true;
-                    answer
-                        .map_err(|_| gone(&error))?
-                        .context("The agent could not process the prompt. Check its installation and sign-in.")?;
-                }
-                _ = &mut startup, if taken.is_some() && !self.started => bail!("Agent session startup timed out."),
+                biased;
                 frame = self.session.next() => {
                     let Some(frame) = frame else { return Err(gone(&error)) };
                     match frame.message() {
@@ -134,6 +128,14 @@ impl Endpoint for Native {
                         },
                     }
                 }
+                answer = async { taken.as_mut().expect("guarded").await }, if taken.is_some() => {
+                    taken = None;
+                    self.started = true;
+                    answer
+                        .map_err(|_| gone(&error))?
+                        .context("The agent could not process the prompt. Check its installation and sign-in.")?;
+                }
+                _ = &mut startup, if taken.is_some() && !self.started => bail!("Agent session startup timed out."),
             }
         }
     }

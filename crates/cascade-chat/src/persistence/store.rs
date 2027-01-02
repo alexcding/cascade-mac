@@ -482,10 +482,13 @@ where
     T: Serialize + DeserializeOwned + PartialEq,
     F: Fn(&T) -> &str,
 {
-    let before = before.unwrap_or(&[]);
-    if before.len() == after.len() && before.iter().zip(after).all(|(old, new)| key(old) == key(new) && old == new) {
-        return Ok(());
+    // No copy before (a first save, or one after a save that failed) says nothing of what is stored: always look.
+    if let Some(before) = before {
+        if before.len() == after.len() && before.iter().zip(after).all(|(old, new)| key(old) == key(new) && old == new) {
+            return Ok(());
+        }
     }
+    let before = before.unwrap_or(&[]);
     let previous: std::collections::HashMap<&str, &T> = before.iter().map(|item| (key(item), item)).collect();
     let stored: std::collections::HashMap<String, i64> = tx
         .prepare_cached(&format!("SELECT id, ordinal FROM {table} WHERE thread_id = ?1"))?
