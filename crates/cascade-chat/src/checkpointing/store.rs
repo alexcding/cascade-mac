@@ -760,6 +760,16 @@ impl CheckpointStore {
         Ok(())
     }
 
+    /// Cascade: every checkpoint ref `thread` wrote in `cwd`, for a chat deleted. A fork starts with none of its source's, so
+    /// no other chat reads them.
+    pub async fn delete_thread_checkpoint_refs(&self, cwd: &Path, thread: &ThreadId) -> Result<usize> {
+        let family = format!("{CHECKPOINT_REFS_PREFIX}/{}/", encode_base64_url(thread.as_str()));
+        let listed = self.git_ok(cwd, &["for-each-ref", "--format=%(refname)", &family], &[]).await?;
+        let references: Vec<CheckpointRef> = listed.stdout.lines().filter(|r| r.starts_with(&family)).map(CheckpointRef::new).collect();
+        self.delete_checkpoint_refs(cwd, &references).await?;
+        Ok(references.len())
+    }
+
     /// Synara `deleteCheckpointRefs`
     pub async fn delete_checkpoint_refs(&self, cwd: &Path, references: &[CheckpointRef]) -> Result<()> {
         for reference in references {

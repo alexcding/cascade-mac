@@ -30,16 +30,6 @@ struct DashboardPR: Decodable, Equatable, Sendable {
     var assignedToMe: Bool? = nil
     /// Every ticket the PR stands for: its Jira keys and the issues it closes.
     var ticketKeys: [String] { (jiraKeys ?? []) + (issueKeys ?? []) }
-    /// The same tickets as a row's chips show them: a Jira key as it is, an issue in the PR's own
-    /// repo as `#12`, and one elsewhere as `repo#12`.
-    var ticketLabels: [String] {
-        let own = (repo ?? "").lowercased()
-        return (jiraKeys ?? []) + (issueKeys ?? []).map { key in
-            guard let hash = key.lastIndex(of: "#") else { return key }
-            let issueRepo = String(key[..<hash])
-            return issueRepo == own ? String(key[hash...]) : "\(issueRepo.split(separator: "/").last ?? "")\(key[hash...])"
-        }
-    }
 }
 
 struct DashboardProject: Decodable, Equatable, Identifiable, Sendable {

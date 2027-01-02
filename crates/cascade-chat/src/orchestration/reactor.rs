@@ -365,7 +365,7 @@ impl Actor {
     }
 
     /// `interrupt` is reported with the stop's failure, and dropped once the session stopped.
-    fn stop_in_background(&self, thread_id: &ThreadId, handle: ProviderSessionHandle, report: bool, interrupt: Option<InterruptFailure>) {
+    pub(super) fn stop_in_background(&self, thread_id: &ThreadId, handle: ProviderSessionHandle, report: bool, interrupt: Option<InterruptFailure>) {
         let internal = self.internal.clone();
         let thread_id = thread_id.clone();
         tokio::spawn(async move {
@@ -713,6 +713,16 @@ impl Actor {
             self.stop_in_background(&ctx.thread_id, live.handle, false, None);
         }
         self.generations.remove(&ctx.thread_id);
+        // Cascade: its checkpoints go with it, behind the delete and never failing it.
+        if let Some(cwd) = self.thread(&ctx.thread_id).and_then(|thread| resolve_cwd(thread).ok()) {
+            let checkpoints = self.checkpoints.clone();
+            let thread_id = ctx.thread_id.clone();
+            tokio::spawn(async move {
+                if let Err(error) = checkpoints.delete_thread_checkpoint_refs(std::path::Path::new(&cwd), &thread_id).await {
+                    tracing::debug!(thread = %thread_id, "chat: a deleted chat's checkpoints were left: {error:#}");
+                }
+            });
+        }
     }
 
     // --- turns (PCR:4118-4510, 2756-3766) ---

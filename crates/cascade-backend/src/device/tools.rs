@@ -555,17 +555,22 @@ pub async fn owner_of(state: &AppState, caller: &Caller) -> String {
         Caller::Terminal { cwd: Some(cwd), .. } => checkout_of(&normalize_owner(cwd)),
         Caller::Terminal { run_id, cwd: None } => format!("run:{run_id}"),
         Caller::Chat { thread_id } => {
-            let thread = match state.chat.engine() {
-                Some(engine) => engine.thread(ThreadId::new(thread_id.clone())).await.ok().flatten(),
+            let folder = match state.chat.engine() {
+                Some(engine) => engine
+                    .read_thread(ThreadId::new(thread_id.clone()), |thread| {
+                        [&thread.worktree_path, &thread.working_directory]
+                            .into_iter()
+                            .flatten()
+                            .find(|folder| !folder.trim().is_empty())
+                            .cloned()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten(),
                 None => None,
             };
-            let owner = thread
-                .and_then(|thread| {
-                    [thread.worktree_path, thread.working_directory]
-                        .into_iter()
-                        .flatten()
-                        .find(|folder| !folder.trim().is_empty())
-                })
+            let owner = folder
                 .map(|folder| normalize_owner(&folder))
                 .unwrap_or_else(|| format!("chat:{thread_id}"));
             state.device.remember_chat_owner(thread_id, &owner);

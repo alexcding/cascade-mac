@@ -71,6 +71,15 @@ tokio = { version = "1.47", features = ["test-util"] }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+# Built for size: the backend's __TEXT is a quarter smaller than at opt-level 3. What parses and stores in bulk keeps full speed.
+opt-level = "s"
+
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+[profile.release.package.rusqlite]
+opt-level = 3
 
 # What a Debug app links (macos/scripts/bootstrap.sh): an edit here builds in seconds, where release takes minutes on one core.
 [profile.quick]

@@ -634,3 +634,28 @@ private actor RefreshTransport: BackendTransport {
     terminal.layoutSubtreeIfNeeded()
     #expect(terminal.grid?.cols == standing, "\(terminal.grid?.cols ?? 0) of \(standing)")
 }
+
+/// Going through many sessions' changes keeps the diffs of the last few, the one on screen among them, and a session whose
+/// diff went makes it again when it asks.
+@MainActor @Test func onlyTheLastSessionsChangesAreKept() async throws {
+    let runtime = RefreshRuntime()
+    let model = refreshApp(runtime, preferences: TestDefaults.store("changes-kept"))
+    await model.start()
+    let records = (0...AppViewModel.mostChanges + 2).map { index in
+        WorkspaceSession(id: "changes-\(index)", projectId: "p", workspace: "/fixture", worktree: "/fixture/work-\(index)",
+                         title: "Session \(index)", branch: "", url: "", createdAt: nil)
+    }
+    for record in records {
+        model.createdSession(record)
+        let context = try #require(model.viewer.contexts["task:\(record.id)"])
+        model.prepareChanges(for: record, context: context)
+    }
+    #expect(model.diffModels.count == AppViewModel.mostChanges)
+    #expect(model.diffModels["task:\(records[0].id)"] == nil, "the first asked for went")
+    #expect(model.diffModels["task:\(records.last!.id)"] != nil, "the one on screen stays")
+    let first = try #require(model.viewer.contexts["task:\(records[0].id)"])
+    model.prepareChanges(for: records[0], context: first)
+    #expect(model.diffModels["task:\(records[0].id)"] != nil, "made again when asked")
+    #expect(model.diffModels.count == AppViewModel.mostChanges)
+    await model.stop()
+}

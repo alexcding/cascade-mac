@@ -925,3 +925,41 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     try await eventually { fixture.entered.count == messages.count }
     #expect(fixture.entered == messages, "\(fixture.entered)")
 }
+
+/// A session's chat off the screen reads nothing until it is shown again, and keeps watching for an approval meanwhile.
+@MainActor @Test func aRestingChatReadsNothingUntilItIsShownAgain() async throws {
+    let fixture = ChatFixture()
+    let chat = fixture.model()
+    defer { chat.retire() }
+    fixture.show(chat)
+    try await eventually { !fixture.threadSinces.isEmpty }
+    chat.rest()
+    let reads = fixture.threadSinces.count
+    try await Task.sleep(for: .milliseconds(2500))
+    #expect(fixture.threadSinces.count == reads, "no read while resting")
+    #expect(fixture.unwatched.isEmpty, "an approval waiting is still watched for")
+    #expect(chat.native != nil, "drawn still, for coming back at once")
+    fixture.show(chat)
+    try await eventually { fixture.threadSinces.count > reads }
+    #expect(fixture.threadSinces.count > reads)
+}
+
+/// Past the last twelve left, a resting chat lets its drawn conversation go, and draws it again when shown.
+@MainActor @Test func onlyTheLastChatsLeftStayDrawn() async throws {
+    let fixtures = (0...DrawnChats.most).map { _ in ChatFixture() }
+    let chats = fixtures.map { $0.model() }
+    // A list of its own: the app's is shared with the tests beside it.
+    let drawn = DrawnChats()
+    chats.forEach { $0.drawn = drawn }
+    defer { chats.forEach { $0.retire() } }
+    for (fixture, chat) in zip(fixtures, chats) {
+        fixture.show(chat)
+        chat.rest()
+    }
+    #expect(chats.first?.native == nil, "the one left longest ago")
+    #expect(chats.dropFirst().allSatisfy { $0.native != nil })
+    let whole = fixtures[0].threadSinces.filter { $0 == nil }.count
+    fixtures[0].show(chats[0])
+    #expect(chats[0].native != nil)
+    try await eventually { fixtures[0].threadSinces.filter { $0 == nil }.count > whole }
+}

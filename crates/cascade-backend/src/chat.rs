@@ -969,8 +969,8 @@ fn composer_capabilities(raw: Value) -> RpcResult {
 /// new chat).
 async fn working_folder(app: &AppState, thread_id: Option<&str>, cwd: Option<&str>) -> Result<String, RpcError> {
     if let (Some(thread_id), Some(engine)) = (thread_id.filter(|id| !id.is_empty()), app.chat.engine()) {
-        if let Some(thread) = engine.thread(ThreadId::new(thread_id)).await.map_err(RpcError::internal)? {
-            return folder_of(&thread).ok_or_else(|| RpcError::invalid("This chat has no folder."));
+        if let Some(folder) = engine.read_thread(ThreadId::new(thread_id), folder_of).await.map_err(RpcError::internal)? {
+            return folder.ok_or_else(|| RpcError::invalid("This chat has no folder."));
         }
     }
     cwd.filter(|cwd| !cwd.trim().is_empty())
@@ -1015,15 +1015,14 @@ async fn list_commands(app: &AppState, raw: Value) -> RpcResult {
 async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
     let ThreadParams { thread_id, .. } = params(raw)?;
     let engine = engine(app)?;
-    let thread = engine
-        .thread(ThreadId::new(thread_id.clone()))
+    let (selection, runtime_mode, interaction_mode) = engine
+        .read_thread(ThreadId::new(thread_id.clone()), |thread| {
+            (serde_json::to_value(&thread.model_selection), thread.runtime_mode.clone(), thread.interaction_mode.clone())
+        })
         .await
         .map_err(RpcError::internal)?
         .ok_or_else(|| RpcError::not_found("no such chat"))?;
-    let provider = serde_json::to_value(&thread.model_selection).map_err(RpcError::internal)?["provider"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let provider = selection.map_err(RpcError::internal)?["provider"].as_str().unwrap_or_default().to_owned();
     let profile = Agent::of_chat_provider(&provider).map(|agent| agent.profile());
     let prompt = profile.and_then(|profile| profile.compact_prompt)
         .ok_or_else(|| RpcError::unavailable("This provider cannot compact a conversation."))?;
@@ -1033,8 +1032,8 @@ async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
         "threadId": thread_id,
         "message": { "messageId": uuid::Uuid::new_v4().to_string(), "role": "user", "text": prompt, "attachments": [] },
         "dispatchMode": "queue",
-        "runtimeMode": thread.runtime_mode,
-        "interactionMode": thread.interaction_mode,
+        "runtimeMode": runtime_mode,
+        "interactionMode": interaction_mode,
         "createdAt": now_iso(),
     }))
     .map_err(RpcError::internal)?;

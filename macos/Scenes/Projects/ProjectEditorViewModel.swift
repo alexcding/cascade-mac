@@ -74,11 +74,6 @@ import Observation
             cloning = newValue == .clone; draft.createFolder = newValue == .new; error = nil
         }
     }
-    /// Whether a new project's folder is made, rather than one already there chosen.
-    var createsFolder: Bool {
-        get { source == .new }
-        set { source = newValue ? .new : .existing }
-    }
     /// The repository to clone, as typed: a new project is named after it until a name is typed.
     var cloneRepo: String {
         get { draft.cloneRepo }

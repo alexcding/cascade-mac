@@ -296,9 +296,6 @@ import UniformTypeIdentifiers
         modelsLoad = Task { await loadModels() }
     }
 
-    /// A project chat works in its project's folder: one with none set cannot start a chat.
-    var missingFolder: Bool { !standalone && folder.isEmpty }
-
     /// Makes the chat and, when something is typed, sends it as the first message. The form gives way
     /// to the chat only once both are done; a message that could not be sent stays in the field, and
     /// Start sends it again to the chat already made.

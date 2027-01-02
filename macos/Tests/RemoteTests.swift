@@ -709,7 +709,7 @@ private func event(_ json: String) throws -> ServerEvent {
     await model.prepareRemote()
     #expect(model.location == "/Users/other/Developer")
     model.location = "~/Code"
-    model.createsFolder = true
+    model.source = .new
     model.draft.name = "My Site"
     #expect(model.newFolder == "/Users/other/Code/My-Site", "that Mac's home, not this one's")
 

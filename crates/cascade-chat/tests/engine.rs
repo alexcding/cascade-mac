@@ -189,6 +189,34 @@ fn published_sequences(published: &Published, thread: &str) -> Vec<u64> {
         .collect()
 }
 
+/// A deleted chat's checkpoints go with it, and no other chat's.
+#[tokio::test]
+async fn deleting_a_thread_removes_its_checkpoint_refs() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-delete-refs";
+    let (_cli, _exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), thread).await;
+    let refs = || {
+        let out = std::process::Command::new("git").args(["for-each-ref", "--format=%(refname)"]).current_dir(workspace.path()).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let other = "refs/cascade/checkpoints/b3RoZXI/turn/0";
+    let head = std::process::Command::new("git").args(["rev-parse", refs()[0].as_str()]).current_dir(workspace.path()).output().unwrap();
+    let head = String::from_utf8(head.stdout).unwrap();
+    assert!(std::process::Command::new("git").args(["update-ref", other, head.trim()]).current_dir(workspace.path()).status().unwrap().success());
+    assert!(refs().len() > 1, "{:?}", refs());
+
+    engine.dispatch(command(json!({ "type": "thread.delete", "commandId": "delete-it", "threadId": thread }))).await.unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while refs() != [other.to_owned()] {
+        assert!(std::time::Instant::now() < deadline, "left: {:?}", refs());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine.shutdown().await;
+}
+
 fn git_init(dir: &Path) {
     let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(dir).status().unwrap();
     assert!(status.success());
@@ -1900,6 +1928,43 @@ async fn an_access_change_resumes_the_conversation() {
     cli.expect_closed().await;
     let _ = exit.send(Some(0));
     let child = timeout(WAIT, spawner.next()).await.expect("the change started no CLI");
+    assert_eq!(arg_value(&child.spec.args, "--resume"), Some(conversation.as_str()), "{:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    assert_eq!(sent_text(&cli.read_user_message().await), "Go on");
+    engine.shutdown().await;
+}
+
+/// A chat's CLI left alone is stopped, as Stop does, while one that is read stays; the next message resumes the same
+/// conversation.
+#[tokio::test]
+async fn an_idle_chats_cli_is_stopped_and_its_next_message_resumes_it() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-idle";
+    let (mut cli, exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), thread).await;
+    let conversation = keep_transcripts(&engine, data.path()).await.pop().expect("the chat's conversation");
+
+    engine.stop_idle_sessions_after(Duration::from_millis(400));
+    // Read as a device with it open does: kept.
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        engine.thread_sequence(ThreadId::new(thread)).await.unwrap();
+    }
+    let kept = engine.thread(ThreadId::new(thread)).await.unwrap().unwrap();
+    assert_ne!(kept.session.unwrap().status, OrchestrationSessionStatus::Stopped, "stopped while it was read");
+
+    // Left alone: stopped.
+    cli.expect_closed().await;
+    let _ = exit.send(Some(0));
+    wait_for(&engine, thread, "the stopped session", |t| {
+        t.session.as_ref().is_some_and(|s| s.status == OrchestrationSessionStatus::Stopped)
+    })
+    .await;
+
+    engine.dispatch(turn_start(thread, "msg-2", "Go on", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("the next message started no CLI");
     assert_eq!(arg_value(&child.spec.args, "--resume"), Some(conversation.as_str()), "{:?}", child.spec.args);
     let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
     assert_eq!(sent_text(&cli.read_user_message().await), "Go on");

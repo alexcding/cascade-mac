@@ -72,6 +72,9 @@ pub const STREAMING_SAVE_INTERVAL: Duration = Duration::from_millis(250);
 /// How many threads the engine keeps in memory beyond those with work in flight; the least
 /// recently used idle one is let go past it, and read again from `chat.db` when next needed.
 pub const MAX_IDLE_THREADS_IN_MEMORY: usize = 32;
+/// How long a chat's CLI is kept with nothing asked of the chat: no turn at work, nothing queued, and no read or command
+/// from any device. It is then stopped as Stop does, and the next message resumes its conversation.
+pub const IDLE_SESSION_STOP: Duration = Duration::from_secs(30 * 60);
 
 /// What the engine needs from its host.
 pub struct ChatEngineConfig {
@@ -163,6 +166,8 @@ pub struct ProviderInfo {
 enum Request {
     Dispatch { command: ClientThreadCommand, reply: oneshot::Sender<Result<DispatchResult, ChatError>> },
     Thread { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<OrchestrationThread>>> },
+    /// Reads what it needs of a thread (`None` for one never made or deleted) where it is, rather than a copy of it all.
+    ReadThread { thread_id: ThreadId, read: Box<dyn FnOnce(Result<Option<&OrchestrationThread>>) + Send> },
     ThreadSequence { thread_id: ThreadId, reply: oneshot::Sender<Result<u64>> },
     ThreadDetail { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<(OrchestrationThread, u64)>>> },
     Shells { project: Option<String>, reply: oneshot::Sender<Result<Vec<OrchestrationThreadShell>>> },
@@ -182,6 +187,7 @@ enum Request {
         activity: OrchestrationThreadActivity,
         reply: oneshot::Sender<Result<(), ChatError>>,
     },
+    IdleSessionStop { after: Duration },
     Shutdown { reply: oneshot::Sender<()> },
 }
 
@@ -235,6 +241,7 @@ impl ChatEngine {
             generations: HashMap::new(),
             text_generation: config.text_generation,
             agent_gateway: config.agent_gateway,
+            idle_stop: IDLE_SESSION_STOP,
         };
         actor.settle_after_restart().await.context("settle the sessions of the last run")?;
         tokio::spawn(actor.run(inbox, internal_inbox, runtime));
@@ -268,6 +275,22 @@ impl ChatEngine {
         self.ask(|reply| Request::Thread { thread_id, reply }).await?
     }
 
+    /// What `read` takes from the thread, or `None` for one never made or deleted: a field or two without copying the whole
+    /// conversation.
+    pub async fn read_thread<R: Send + 'static>(
+        &self,
+        thread_id: ThreadId,
+        read: impl FnOnce(&OrchestrationThread) -> R + Send + 'static,
+    ) -> Result<Option<R>> {
+        self.ask(|reply: oneshot::Sender<Result<Option<R>>>| Request::ReadThread {
+            thread_id,
+            read: Box::new(move |thread| {
+                let _ = reply.send(thread.map(|thread| thread.map(read)));
+            }),
+        })
+        .await?
+    }
+
     /// Check a client's cursor without cloning or loading a conversation.
     pub async fn thread_sequence(&self, thread_id: ThreadId) -> Result<u64> {
         self.ask(|reply| Request::ThreadSequence { thread_id, reply }).await?
@@ -277,6 +300,11 @@ impl ChatEngine {
     /// made or deleted: what a client applies before the events that follow it.
     pub async fn thread_detail(&self, thread_id: ThreadId) -> Result<Option<(OrchestrationThread, u64)>> {
         self.ask(|reply| Request::ThreadDetail { thread_id, reply }).await?
+    }
+
+    /// How long an idle chat's CLI is kept ([`IDLE_SESSION_STOP`] unless told otherwise).
+    pub fn stop_idle_sessions_after(&self, after: Duration) {
+        let _ = self.requests.send(Request::IdleSessionStop { after });
     }
 
     /// Threads not deleted, newest first; `project` as [`ChatStore::list_shells`] takes it.
@@ -661,6 +689,8 @@ pub(super) struct Actor {
     pub generations: HashMap<ThreadId, String>,
     pub text_generation: Option<Arc<dyn TextGeneration>>,
     pub agent_gateway: Option<Arc<dyn crate::agent_gateway::AgentGateway>>,
+    /// How long a chat's CLI is kept with nothing asked of the chat.
+    pub idle_stop: Duration,
 }
 
 impl Actor {
@@ -678,6 +708,14 @@ impl Actor {
                     None => std::future::pending().await,
                 }
             };
+            // One timer for every CLI: the one left alone longest.
+            let idle = self.sessions.keys().filter_map(|id| self.entries.get(id)).map(|e| e.last_used + self.idle_stop).min();
+            let idle = async move {
+                match idle {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 request = requests.recv() => match request {
                     None => break None,
@@ -687,6 +725,7 @@ impl Actor {
                 Some(message) = internal.recv() => self.on_internal(message).await,
                 Some(event) = runtime.recv() => self.on_runtime(event).await,
                 _ = flush => self.flush_due().await,
+                _ = idle => self.stop_idle_sessions().await,
             }
             self.evict_idle();
         };
@@ -703,13 +742,25 @@ impl Actor {
                 let _ = reply.send(self.dispatch(command).await);
             }
             Request::Thread { thread_id, reply } => {
+                self.touch(&thread_id);
                 let answer = match self.entries.get(&thread_id) {
                     Some(entry) => Ok(entry.thread.clone().filter(|t| t.deleted_at.is_none())),
                     None => self.store.load_thread(thread_id).await,
                 };
                 let _ = reply.send(answer);
             }
+            Request::ReadThread { thread_id, read } => {
+                self.touch(&thread_id);
+                match self.entries.get(&thread_id) {
+                    Some(entry) => read(Ok(entry.thread.as_ref().filter(|t| t.deleted_at.is_none()))),
+                    None => match self.store.load_thread(thread_id).await {
+                        Ok(thread) => read(Ok(thread.as_ref())),
+                        Err(error) => read(Err(error)),
+                    },
+                }
+            }
             Request::ThreadSequence { thread_id, reply } => {
+                self.touch(&thread_id);
                 let sequence = match self.entries.get(&thread_id) {
                     Some(entry) => Ok(entry.sequence),
                     None => self.store.thread_sequence(thread_id).await,
@@ -717,6 +768,7 @@ impl Actor {
                 let _ = reply.send(sequence);
             }
             Request::ThreadDetail { thread_id, reply } => {
+                self.touch(&thread_id);
                 let answer = match self.entries.get(&thread_id) {
                     Some(entry) => Ok(entry.thread.clone().filter(|t| t.deleted_at.is_none()).map(|t| (t, entry.sequence))),
                     None => self.load_detail(thread_id).await,
@@ -774,6 +826,7 @@ impl Actor {
             Request::AppendTurnActivity { thread_id, turn_id, command_id, activity, reply } => {
                 let _ = reply.send(self.append_turn_activity(thread_id, turn_id, command_id, activity).await);
             }
+            Request::IdleSessionStop { after } => self.idle_stop = after,
             Request::Shutdown { .. } => unreachable!("handled by the loop"),
         }
     }
@@ -1456,6 +1509,55 @@ impl Actor {
     fn forget_if_absent(&mut self, thread_id: &ThreadId) {
         if self.entries.get(thread_id).is_some_and(|e| e.thread.is_none() && !e.dirty) {
             self.entries.remove(thread_id);
+        }
+    }
+
+    /// A read of a chat, by any device: someone has it open, so its CLI is kept.
+    fn touch(&mut self, thread_id: &ThreadId) {
+        if let Some(entry) = self.entries.get_mut(thread_id) {
+            entry.last_used = Instant::now();
+        }
+    }
+
+    /// Stops, as Stop does, each chat's CLI left alone for [`Self::idle_stop`]; one still at work (a turn running, which an
+    /// approval or a question waits in, something queued, an edit or a checkpoint under way) counts as used now.
+    async fn stop_idle_sessions(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ThreadId> =
+            self.sessions.keys().filter(|id| self.entries.get(*id).is_some_and(|e| e.last_used + self.idle_stop <= now)).cloned().collect();
+        for thread_id in due {
+            let Some(entry) = self.entries.get_mut(&thread_id) else { continue };
+            let busy = entry.thread.as_ref().is_none_or(|thread| {
+                thread.parent_thread_id.is_some()
+                    || thread.latest_turn.as_ref().is_some_and(|turn| turn.state == OrchestrationLatestTurnState::Running)
+                    || thread.session.as_ref().is_some_and(|s| {
+                        matches!(s.status, OrchestrationSessionStatus::Starting | OrchestrationSessionStatus::Running)
+                    })
+                    || !thread.queued_message_ids.is_empty()
+            }) || !entry.queue.is_empty()
+                || entry.reservation.is_some()
+                || entry.edit_in_flight
+                || !entry.deferred_turn_starts.is_empty()
+                || Arc::strong_count(&entry.lease) > 1;
+            if busy {
+                entry.last_used = now;
+                continue;
+            }
+            tracing::info!(thread = %thread_id, "chat: its CLI was idle for {:?} and is stopped", self.idle_stop);
+            let mut ctx = Ctx::new(thread_id.clone());
+            self.run_logged(
+                &mut ctx,
+                OrchestrationCommand::Client(ClientThreadCommand::SessionStop(ThreadSessionStopCommand {
+                    command_id: server_command_id("session-stop-idle"),
+                    thread_id: thread_id.clone(),
+                    created_at: now_iso(),
+                })),
+            );
+            self.commit(ctx).await;
+            // Whatever the stop left (a session with nothing to stop), the timer is not set for it again.
+            if let Some(live) = self.sessions.remove(&thread_id) {
+                self.stop_in_background(&thread_id, live.handle, false, None);
+            }
         }
     }
 

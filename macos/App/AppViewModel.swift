@@ -158,6 +158,10 @@ public final class AppViewModel {
     private(set) var simulatorModels: [String: DevicePageModel] = [:]
     private(set) var historyModels: [String: GitHistoryViewModel] = [:]
     private(set) var diffModels: [String: DiffViewModel] = [:]
+    /// The contexts whose changes were asked for, the last first: past `mostChanges` the others' diff and history go, made
+    /// again when their session asks for them.
+    @ObservationIgnored private var changesAsked: [String] = []
+    static let mostChanges = 8
     /// New Task is on screen because a project row's New Task opened it (`newTask(in:)`).
     private var composingFromProject = false
     /// Observed, not ignored: `isRemoving(_:)` is read from a view body, so a lock taken or
@@ -637,6 +641,7 @@ public final class AppViewModel {
 
     func prepareChanges(for session: WorkspaceSession, context: WorkspaceContext) {
         defer { context.workspaceViewModel?.documentStateChanged() }
+        defer { keepChanges(of: context.id) }
         if context.reviewSection == .history, let api {
             let base = dashboard?.prs.projects.flatMap(\.prs).first(where: { $0.url == session.url })?.baseRefName
             if let history = historyModels[context.id] { if let base { history.updateBase(base) } }
@@ -656,6 +661,23 @@ public final class AppViewModel {
                 return viewer.active === context && coordinator.canPresent
             }
             diffModels[context.id]?.coordinator.presentationEnded = { [weak coordinator] in coordinator?.schedulePendingDeepLink() }
+        }
+    }
+
+    /// Keeps the diff and history of the contexts that asked for them last. One on screen, streamed to a paired device, in a
+    /// Git operation or with a sheet up keeps its own whatever its place.
+    func keepChanges(of id: String) {
+        changesAsked.removeAll { $0 == id }
+        changesAsked.insert(id, at: 0)
+        changesAsked.removeAll { diffModels[$0] == nil && historyModels[$0] == nil && $0 != id }
+        for old in changesAsked.dropFirst(Self.mostChanges) {
+            let context = viewer.contexts[old]
+            if viewer.active?.id == old || context?.remotePanel?.tab == WorkspaceTool.changes.id { continue }
+            if let diff = diffModels[old], diff.actions?.busy == true || diff.coordinator.isPresenting { continue }
+            diffModels.removeValue(forKey: old)?.disconnect()
+            historyModels.removeValue(forKey: old)?.hide()
+            changesAsked.removeAll { $0 == old }
+            context?.workspaceViewModel?.documentStateChanged()
         }
     }
 
@@ -1266,6 +1288,7 @@ public final class AppViewModel {
                     simulatorModels.removeValue(forKey: key)?.retire()
                     diffModels.removeValue(forKey: key)?.disconnect()
                     historyModels.removeValue(forKey: key)?.hide()
+                    changesAsked.removeAll { $0 == key }
                     terminals.removeValue(forKey: "build:\(record.url)")?.disconnect()
                     terminals.removeValue(forKey: key)?.disconnect()
                     for shellKey in terminals.keys where shellKey.hasPrefix(Self.shellPrefix(contextID: key)) {
@@ -2996,6 +3019,7 @@ public final class AppViewModel {
         diffModels.removeAll()
         for model in historyModels.values { model.hide() }
         historyModels.removeAll()
+        changesAsked.removeAll()
         await backendRuntime.stop()
         api = nil
     }

@@ -79,12 +79,13 @@ final class TranscriptChatOverlay: PaintedView {
     }
 
     /// Taken off the screen. Another session on screen takes this view down, not the chat: it goes on in its model, a message
-    /// being typed and an approval waiting on it included. Over the terminal again, or another agent's, it ends.
+    /// being typed and an approval waiting on it included, and rests, reading nothing until it is shown again. Over the
+    /// terminal again, or another agent's, it ends.
     func leave() {
         guard !gone else { return }
         gone = true
         observing.forEach { $0.end() }
-        if workspace?.showsChat != true || workspace?.chat !== chat { chat.disappear() }
+        if workspace?.showsChat != true || workspace?.chat !== chat { chat.disappear() } else { chat.rest() }
     }
 
     private func show(_ native: TerminalChat?) {

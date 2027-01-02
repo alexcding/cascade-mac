@@ -144,13 +144,13 @@ import WebKit
     service.state.project = Project(id: "p", name: "Project", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     // A session with no page of its own opens on its terminal alone; the pane is one toggle away.
     #expect(model.showsTerminal && !model.showsPage && model.canToggleContext && !model.canRun)
-    model.toggleContext(); #expect(context.pane == .term && model.showsPage)
-    model.toggleContext(); #expect(context.pane == .off && !model.showsPage)
+    model.setContextPresented(!model.showsPage); #expect(context.pane == .term && model.showsPage)
+    model.setContextPresented(!model.showsPage); #expect(context.pane == .off && !model.showsPage)
     _ = try #require(context.open("https://example.test/context"))
     // Opening a page brings the pane back with it.
     #expect(context.pane == .term && model.showsPage && model.canToggleContext)
-    model.toggleContext(); #expect(context.pane == .off && !model.showsPage)
-    model.toggleContext(); #expect(context.pane == .term && model.showsPage)
+    model.setContextPresented(!model.showsPage); #expect(context.pane == .off && !model.showsPage)
+    model.setContextPresented(!model.showsPage); #expect(context.pane == .term && model.showsPage)
     context.setPane(.diff)
     #expect(model.showsTerminal && model.showsChanges && model.showsPage)
     service.state.connected = true; service.state.canPresent = true
@@ -205,7 +205,7 @@ import WebKit
     var context: WorkspaceContext? = WorkspaceContext(id: "scratch", sourceURL: "", title: "")
     var service: WorkspaceFixture? = WorkspaceFixture()
     let model = SessionWorkspaceViewModel(context: context!, service: service!)
-    #expect(model.workspaceTitle == "Terminal" && model.showsTerminal)
+    #expect(model.showsTerminal)
     context = nil; service = nil
     #expect(!model.showsTerminal && !model.canRestart)
     model.openTerminal(); model.setActive(true)
@@ -697,7 +697,7 @@ import WebKit
     func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async { asked.append(tab) }
 }
 
-/// A session's chat goes on while another session is on screen, and ends when it is left for the terminal, its page there to end it or not.
+/// A session's chat goes on while another session is on screen, resting, and ends when it is left for the terminal, its page there to end it or not.
 @MainActor @Test func aChatLeftOffScreenEndsAndARestartedSessionsTerminalIsCovered() async throws {
     _ = NSApplication.shared
     let context = WorkspaceContext(id: "task:chat-off", sourceURL: "", title: "Chat")
@@ -713,8 +713,9 @@ import WebKit
     try await settle { service.chatReads > 0 }
     page.leave()
     let left = service.chatReads
-    try await settle { service.chatReads > left }
-    #expect(service.chatReads > left, "another session on screen does not end it")
+    try await Task.sleep(for: .milliseconds(1500))
+    #expect(model.chat === chat && chat.native != nil, "another session on screen does not end it")
+    #expect(service.chatReads == left, "it rests: nothing reads for it off the screen")
 
     // Its terminal is another once restarted, and is covered too.
     let next = TerminalSession()
@@ -730,7 +731,7 @@ import WebKit
     #expect(service.chatReads == ended, "nothing reads for a chat nobody shows")
 }
 
-/// From one session in Chat to another the chat's page stays, the last one's chat goes on, and it is gone over a session in Terminal.
+/// From one session in Chat to another the chat's page stays, the last one's chat goes on resting, and it is gone over a session in Terminal.
 @MainActor @Test func oneChatPageShowsEachSessionsChat() async throws {
     _ = NSApplication.shared
     let names = ["chat-a", "chat-b", "chat-c"]
@@ -753,12 +754,15 @@ import WebKit
     #expect(pages == [page] && page.chat === models[1].chat && views(ChatBox.self, in: page) == [box])
     #expect(views(TerminalChatPage.self, in: page).first?.chat === models[1].chat?.native)
     let left = services[0].chatReads
-    try await settle { services[0].chatReads > left }
-    #expect(services[0].chatReads > left, "the one before goes on")
+    try await Task.sleep(for: .milliseconds(1500))
+    #expect(models[0].chat?.native != nil, "the one before goes on")
+    #expect(services[0].chatReads == left, "resting, reading nothing")
     screen.show(context: contexts[2], model: models[2])
     #expect(pages.isEmpty)
     screen.show(context: contexts[0], model: models[0])
     #expect(pages.count == 1 && pages.first?.chat === models[0].chat)
+    try await settle { services[0].chatReads > left }
+    #expect(services[0].chatReads > left, "shown again, it reads what changed")
     models.forEach { $0.setChatShown(false) }
     try await settle { pages.isEmpty }
     #expect(pages.isEmpty)

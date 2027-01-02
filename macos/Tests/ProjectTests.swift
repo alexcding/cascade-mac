@@ -231,7 +231,7 @@ private actor GitlessFixture: ProjectService {
     await editor.chooseWorkspace()
     #expect(editor.needsGit && !editor.canSave)
     editor.draft.name = ""
-    editor.createsFolder = true
+    editor.source = .new
     #expect(editor.newFolder == nil && !editor.needsGit && !editor.canSave, "a folder needs a name")
     editor.draft.name = "My App"
     #expect(!editor.canSave, "and a place")
@@ -248,7 +248,7 @@ private actor GitlessFixture: ProjectService {
     // Back on Existing Folder, the one chosen is as it was, and is still asked about.
     let back = ProjectEditorViewModel(project: nil, service: service, chooseFolder: { "/tmp/notes" })
     await back.chooseWorkspace()
-    back.createsFolder = true; back.createsFolder = false
+    back.source = .new; back.source = .existing
     #expect(back.draft.workspace == "/tmp/notes" && back.needsGit && !back.canSave)
 }
 

@@ -224,10 +224,6 @@ extension WorkspaceServing {
         guard let url = context?.activePage?.url, FaviconStore.host(of: url) != nil else { return nil }
         return url
     }
-    var workspaceTitle: String {
-        if context?.id == "scratch" { return String(localized: "Terminal") }
-        return context?.activeDocument?.title ?? context?.activePage?.title ?? String(localized: "Workspace")
-    }
     var terminalPrompt: String {
         context?.id == "scratch" ? String(localized: "Open an interactive shell.") : String(localized: "Opens a shell in \(shellFolder).")
     }
@@ -809,7 +805,6 @@ extension WorkspaceServing {
         agentCommandError = nil
     }
     func stopBuild() async { await build?.stop() }
-    func toggleContext() { setContextPresented(!showsPage) }
 
     // MARK: Chat overlay (prototype)
 

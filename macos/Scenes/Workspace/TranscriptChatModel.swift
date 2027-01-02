@@ -322,6 +322,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Polls only while shown. An unchanged transcript answers with its revision alone.
     func appear() {
         guard !retired, polling == nil else { return }
+        drawn.forget(self)
         if native == nil {
             native = makeNative()
             composerChanged()
@@ -332,8 +333,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 try? await Task.sleep(for: self?.pollDelay ?? .seconds(1))
             }
         }
-        if let share { sharing = Task { [weak native] in await share { native?.composer.box.text ?? "" } } }
-        guard menus != nil else { return }
+        if let share, sharing == nil { sharing = Task { [weak native] in await share { native?.composer.box.text ?? "" } } }
+        guard menus != nil, watchingMenus == nil else { return }
         watchingMenus = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.lookForMenu() { try? await Task.sleep(for: delay) }
         }
@@ -636,7 +637,36 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// before its first message, or a command that started no turn.
     var atPrompt: Bool { ready && (idle || returnedToPrompt || !busy && menus?.prompt == .idle) }
 
+    /// Off the screen while its session goes on: another session shown, or another screen. It reads nothing until it is
+    /// shown again, when it reads what changed meanwhile. What it does still goes on, a message being typed and an approval
+    /// waiting on it included. Its conversation stays drawn, so coming back is at once, for the last `DrawnChats.most` only.
+    func rest() {
+        guard !retired, polling != nil else { return }
+        polling?.cancel()
+        polling = nil
+        watchingMenus?.cancel()
+        watchingMenus = nil
+        threadStale = true
+        for old in drawn.keep(self) { old.letGoOfDrawing() }
+    }
+
+    /// The chats resting with their conversation drawn, the app's one list unless a test gives one of its own.
+    @ObservationIgnored var drawn = DrawnChats.shared
+
+    /// Lets go of the drawn conversation of a chat resting long, unless something of it is not in its thread yet: a message
+    /// on its way, a file in the box, an approval up. Shown again, it is drawn again from the thread, at its end.
+    fileprivate func letGoOfDrawing() {
+        guard !retired, polling == nil, native != nil, !hasUnsent, permission == nil, pending.isEmpty else { return }
+        native?.close()
+        native = nil
+        (threadRevision, threadFrom, threadEarlier, threadPartial, wantsOlder) = (nil, nil, false, false, false)
+        shownSequence = -1
+        threadStale = true
+        appearing = true
+    }
+
     func disappear() {
+        drawn.forget(self)
         // Never finished into a terminal the person may be typing in now.
         if sending { stopTyping = true }
         appearing = true
@@ -1016,6 +1046,25 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         menus?.retire()
         native?.close()
         native = nil
+    }
+}
+
+/// The session chats resting with their conversation drawn, the last left first: past `most`, the oldest let theirs go.
+@MainActor final class DrawnChats {
+    static let shared = DrawnChats()
+    static let most = 12
+    private struct Kept { weak var chat: TranscriptChatModel? }
+    private var kept: [Kept] = []
+
+    func forget(_ chat: TranscriptChatModel) { kept.removeAll { $0.chat == nil || $0.chat === chat } }
+
+    /// Puts `chat` first, and answers those now past the limit.
+    func keep(_ chat: TranscriptChatModel) -> [TranscriptChatModel] {
+        forget(chat)
+        kept.insert(Kept(chat: chat), at: 0)
+        let over = kept.dropFirst(Self.most).compactMap(\.chat)
+        kept = Array(kept.prefix(Self.most))
+        return over
     }
 }
 
