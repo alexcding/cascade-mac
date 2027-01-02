@@ -515,33 +515,6 @@ pub async fn lookup_pr(Query(query): Query<PathQuery>) -> ApiResult<Value> {
     }))
 }
 
-#[derive(Default, Deserialize)]
-pub struct PollQuery {
-    scope: Option<String>,
-}
-
-pub async fn poll(
-    State(app): State<AppState>,
-    Query(query): Query<PollQuery>,
-) -> ApiResult<Value> {
-    let (prs, jira) = poll_targets(query.scope.as_deref());
-    if prs {
-        app.identity.invalidate();
-        app.poller.sync_all(&app).await;
-    }
-    if jira {
-        app.poller.sync_all_jira(&app).await;
-    }
-    Ok(Json(json!({"ok":true})))
-}
-
-/// Which syncs a poll runs, as (pull requests, Jira): `prs` or `jira` narrows it to one, and no
-/// scope (or any other value) runs both, as a poll always did.
-fn poll_targets(scope: Option<&str>) -> (bool, bool) {
-    let scope = scope.unwrap_or_default();
-    (scope != "jira", scope != "prs")
-}
-
 /// The services that are failing, by name, each with the seconds until a background sync may
 /// ask it again; one that answers is not listed. What the `upstream` event says changed.
 pub async fn upstreams(State(app): State<AppState>) -> ApiResult<Value> {
@@ -1065,7 +1038,7 @@ fn summarize_snapshots(value: Value, count_key: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{clone_url, poll_targets, sanitize_project_patch};
+    use super::{clone_url, sanitize_project_patch};
     use serde_json::json;
 
     #[test]
@@ -1094,13 +1067,5 @@ mod tests {
         for bad in [json!(null), json!(42), json!(["hammer"])] {
             assert!(sanitize_project_patch(&json!({"icon": bad})).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn poll_scope_narrows_to_one_sync_and_defaults_to_both() {
-        assert_eq!(poll_targets(Some("prs")), (true, false));
-        assert_eq!(poll_targets(Some("jira")), (false, true));
-        assert_eq!(poll_targets(None), (true, true));
-        assert_eq!(poll_targets(Some("")), (true, true));
     }
 }

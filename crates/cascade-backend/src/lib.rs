@@ -244,7 +244,6 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/logs/categories", get(routes::log_categories))
         .route("/api/logs/clear", post(routes::clear_logs))
         .route("/api/db", get(routes::inspect_db))
-        .route("/api/poll", post(routes::poll))
         .route("/api/upstreams", get(routes::upstreams))
         .route("/api/jira/search", post(routes::jira_search))
         .route("/api/jira/site", get(integrations::jira_site))

@@ -1165,13 +1165,15 @@ impl Actor {
     async fn save(&mut self, thread_id: &ThreadId) {
         let Some(entry) = self.entries.get_mut(thread_id) else { return };
         entry.flush_at = None;
-        let Some(thread) = entry.thread.clone() else { return };
         if !entry.dirty {
             return;
         }
-        match self.store.save_thread_at(entry.saved.clone(), thread.clone(), entry.sequence).await {
-            Ok(()) => {
-                entry.saved = Some(thread);
+        let Some(thread) = entry.thread.clone() else { return };
+        // The copy saved last is handed over, not cloned, and the one saved now comes back: one copy of the thread a save.
+        // A save that fails leaves none, and the next compares with what the database holds.
+        match self.store.save_thread_at(entry.saved.take(), thread, entry.sequence).await {
+            Ok(saved) => {
+                entry.saved = Some(saved);
                 entry.dirty = false;
             }
             Err(error) => tracing::error!(thread = %thread_id, "chat: could not save the thread: {error:#}"),
@@ -1748,47 +1750,47 @@ pub(super) fn is_inside_git_work_tree(path: &Path) -> bool {
 
 /// A thread's list-level fields.
 pub fn shell_of(thread: &OrchestrationThread) -> OrchestrationThreadShell {
-    let t = thread.clone();
+    let t = thread;
     OrchestrationThreadShell {
-        is_project_import: t.is_project_import,
-        id: t.id,
-        project_id: t.project_id,
-        title: t.title,
-        model_selection: t.model_selection,
-        runtime_mode: t.runtime_mode,
-        interaction_mode: t.interaction_mode,
-        env_mode: t.env_mode,
-        branch: t.branch,
-        worktree_path: t.worktree_path,
-        working_directory: t.working_directory,
-        associated_worktree_path: t.associated_worktree_path,
-        associated_worktree_branch: t.associated_worktree_branch,
-        associated_worktree_ref: t.associated_worktree_ref,
-        create_branch_flow_completed: t.create_branch_flow_completed,
-        is_pinned: t.is_pinned,
-        parent_thread_id: t.parent_thread_id,
-        creation_source: t.creation_source,
-        source_thread_id: t.source_thread_id,
-        source_turn_id: t.source_turn_id,
-        gateway_operation_id: t.gateway_operation_id,
-        gateway_operation_index: t.gateway_operation_index,
-        subagent_agent_id: t.subagent_agent_id,
-        subagent_nickname: t.subagent_nickname,
-        subagent_role: t.subagent_role,
-        fork_source_thread_id: t.fork_source_thread_id,
-        latest_turn: t.latest_turn,
-        latest_user_message_at: t.latest_user_message_at,
-        latest_human_message_at: t.latest_human_message_at,
-        has_pending_approvals: t.has_pending_approvals,
-        has_pending_user_input: t.has_pending_user_input,
-        has_actionable_proposed_plan: t.has_actionable_proposed_plan,
-        created_at: t.created_at,
-        updated_at: t.updated_at,
-        archived_at: t.archived_at,
-        settled_at: t.settled_at,
-        snoozed_until: t.snoozed_until,
-        snooze_reminder_at: t.snooze_reminder_at,
-        session: t.session,
+        is_project_import: t.is_project_import.clone(),
+        id: t.id.clone(),
+        project_id: t.project_id.clone(),
+        title: t.title.clone(),
+        model_selection: t.model_selection.clone(),
+        runtime_mode: t.runtime_mode.clone(),
+        interaction_mode: t.interaction_mode.clone(),
+        env_mode: t.env_mode.clone(),
+        branch: t.branch.clone(),
+        worktree_path: t.worktree_path.clone(),
+        working_directory: t.working_directory.clone(),
+        associated_worktree_path: t.associated_worktree_path.clone(),
+        associated_worktree_branch: t.associated_worktree_branch.clone(),
+        associated_worktree_ref: t.associated_worktree_ref.clone(),
+        create_branch_flow_completed: t.create_branch_flow_completed.clone(),
+        is_pinned: t.is_pinned.clone(),
+        parent_thread_id: t.parent_thread_id.clone(),
+        creation_source: t.creation_source.clone(),
+        source_thread_id: t.source_thread_id.clone(),
+        source_turn_id: t.source_turn_id.clone(),
+        gateway_operation_id: t.gateway_operation_id.clone(),
+        gateway_operation_index: t.gateway_operation_index.clone(),
+        subagent_agent_id: t.subagent_agent_id.clone(),
+        subagent_nickname: t.subagent_nickname.clone(),
+        subagent_role: t.subagent_role.clone(),
+        fork_source_thread_id: t.fork_source_thread_id.clone(),
+        latest_turn: t.latest_turn.clone(),
+        latest_user_message_at: t.latest_user_message_at.clone(),
+        latest_human_message_at: t.latest_human_message_at.clone(),
+        has_pending_approvals: t.has_pending_approvals.clone(),
+        has_pending_user_input: t.has_pending_user_input.clone(),
+        has_actionable_proposed_plan: t.has_actionable_proposed_plan.clone(),
+        created_at: t.created_at.clone(),
+        updated_at: t.updated_at.clone(),
+        archived_at: t.archived_at.clone(),
+        settled_at: t.settled_at.clone(),
+        snoozed_until: t.snoozed_until.clone(),
+        snooze_reminder_at: t.snooze_reminder_at.clone(),
+        session: t.session.clone(),
     }
 }
 

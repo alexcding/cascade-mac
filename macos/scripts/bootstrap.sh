@@ -91,12 +91,11 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   fi
 fi
 
-# 4a. Optional Codex ACP helper for external sessions and automation.
-#     Built-in chat sessions launch the user's CLI directly.
+# 4a. Chats and Project Automations run on the built-in ACP: drop the codex-acp an earlier build bundled.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
-  # One left by an earlier build may be another version than the app was written for.
-  "$MACOS/scripts/build-codex-acp.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" \
-    || { rm -f "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/codex-acp"; log "warning: codex-acp was not bundled"; }
+  rm -f "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/codex-acp" \
+    "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/Licenses/codex-acp-LICENSE" \
+    "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/Licenses/codex-acp-NOTICES"
 fi
 
 # 4b. The shared chat view, which draws every chat: a build without it would show each one blank.

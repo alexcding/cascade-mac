@@ -49,6 +49,13 @@ use super::subagents::{
 };
 use super::decider::{model_selection_instance_id, model_selection_provider, provider_supports_native_turn_steering};
 
+fn fingerprint_hash(fingerprint: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    fingerprint.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn provider_turn_key(thread_id: &ThreadId, turn_id: &TurnId) -> String {
     format!("{thread_id}:{turn_id}")
 }
@@ -153,7 +160,8 @@ pub struct ProviderRuntimeIngestion {
     stable_activity_by_id: HashMap<EventId, OrchestrationThreadActivity>,
     stable_activity_order: VecDeque<EventId>,
     pending_generated_images_by_turn_key: HashMap<String, Vec<String>>,
-    latest_activity_update_fingerprint_by_key: HashMap<String, String>,
+    /// A hash of the fingerprint, not the fingerprint: that is the activity's whole payload, kept for every tool call of the launch.
+    latest_activity_update_fingerprint_by_key: HashMap<String, u64>,
     provider_diff_placeholders: HashMap<String, ProviderDiffPlaceholder>,
     segment_state_by_thread: HashMap<ThreadId, HashMap<MessageId, SegmentState>>,
     buffered_text_segments_by_message_key: HashMap<String, Vec<BufferedTextSegment>>,
@@ -1235,6 +1243,10 @@ impl ProviderRuntimeIngestion {
         self.buffered_proposed_plan_by_id.retain(|key, _| !key.starts_with(&plan_prefix));
         self.pending_generated_images_by_turn_key.retain(|key, _| !key.starts_with(&prefix));
         self.native_child_ids_by_source_turn.retain(|key, _| !key.starts_with(&prefix));
+        // Cascade's: these are keyed by turn or item too, and no turn of a session that ended gets another event.
+        self.assistant_delivery_mode_by_turn_key.retain(|key, _| !key.starts_with(&prefix));
+        self.buffered_tool_output_by_key.retain(|key, _| !key.starts_with(&prefix));
+        self.latest_activity_update_fingerprint_by_key.retain(|key, _| !key.starts_with(&prefix));
     }
 
     fn settle_unanswerable_pending_interactions(
@@ -1305,7 +1317,7 @@ impl ProviderRuntimeIngestion {
             }
         }
         let key = provider_activity_update_dedupe_key(event, &thread.id, &activity);
-        let fingerprint = key.as_ref().map(|_| provider_activity_update_fingerprint(&activity));
+        let fingerprint = key.as_ref().map(|_| fingerprint_hash(&provider_activity_update_fingerprint(&activity)));
         if let (Some(key), Some(fingerprint)) = (&key, &fingerprint) {
             if self.latest_activity_update_fingerprint_by_key.get(key) == Some(fingerprint) {
                 return;

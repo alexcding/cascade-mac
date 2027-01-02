@@ -18,7 +18,7 @@ host = []
 
 [dependencies]
 agent-client-protocol = "5.10.0"
-tokio-util = { version = "0.7", features = ["codec", "compat", "rt"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
 anyhow = "1.0"
 base64 = "0.22"
 percent-encoding = "2"

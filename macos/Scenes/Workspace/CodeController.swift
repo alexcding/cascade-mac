@@ -331,8 +331,7 @@ enum CodeSection: String, CaseIterable {
             middle.subviews.forEach { $0.removeFromSuperview() }
             switch section {
             case .changes where key == "no-changes":
-                PaneNote(symbol: WorkspaceTool.changes.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here."),
-                         step: .init(title: String(localized: "Show History"), identifier: "show-history") { [weak self] in self?.go(to: .history) }).fill(middle)
+                PaneNote(symbol: WorkspaceTool.changes.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here.")).fill(middle)
             case .history where key == "no-commit":
                 PaneNote(symbol: "clock", title: String(localized: "No commit chosen"), hint: String(localized: "Pick one from the commits beside this.")).fill(middle)
             case .changes, .history:

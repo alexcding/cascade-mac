@@ -29,9 +29,6 @@ enum CompactTabMetrics {
     static let minActiveTabWidth: CGFloat = 180
     static let iconTabWidth: CGFloat = 36
     static let tabSpacing: CGFloat = 2
-    /// The address's side padding, and the leading slot inside it that holds its icon while it is typed.
-    static let tabPadding: CGFloat = 6
-    static let closeSlotWidth: CGFloat = 24
     static let pillInset: CGFloat = 2
     /// What a tab's own 22-point buttons take of its trailing end.
     static func buttons(_ count: Int) -> CGFloat { count == 0 ? 0 : 8 + 22 * CGFloat(count) }

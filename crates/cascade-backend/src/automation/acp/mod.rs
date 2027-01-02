@@ -111,7 +111,7 @@ pub(super) async fn start(
         let prepare = async {
             schedule::validate(&mut automation.schedule.clone()).map_err(anyhow::Error::msg)?;
             let agent = Agent::of(&automation.schedule.cli).context("Unknown automation agent")?;
-            let program = agent.acp_program();
+            let program = agent.profile().command;
             ensure!(
                 cli::find(program).is_some(),
                 "Install {program} on your login PATH to run this automation."
@@ -412,7 +412,7 @@ pub(super) async fn execute(
                     .await
                     .context("Worktree setup failed. See Activity for details.")?;
             }
-            worker::drive(&mut run, &crate::chat::CliSpawner, prompt, check).await
+            worker::drive(&mut run, std::sync::Arc::new(crate::chat::CliSpawner), prompt, check).await
         } => result,
     };
     match result {

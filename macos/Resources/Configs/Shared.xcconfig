@@ -33,6 +33,8 @@ ENABLE_APP_SANDBOX = NO
 SWIFT_VERSION = 6.0
 // Emit source keys so new UI copy can be found and translated in the string catalog.
 SWIFT_EMIT_LOC_STRINGS = YES
+// The compiled strings as binary property lists: each language's table is 40% smaller than the default UTF-16 XML.
+STRINGS_FILE_OUTPUT_ENCODING = binary
 ALWAYS_SEARCH_USER_PATHS = NO
 // Embedded dynamic frameworks (Sparkle) must resolve in standalone app launches.
 LD_RUNPATH_SEARCH_PATHS = $(inherited) @loader_path/../Frameworks

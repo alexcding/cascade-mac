@@ -333,7 +333,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         if let page = history.first(where: { $0.id == id }) { return .page(page) }
         return fileHistory.first(where: { $0.id == id }).map(WorkspaceVisit.file)
     } }
-    var fileVisits: [WorkspaceVisit] { visits.filter { if case .file = $0 { true } else { false } } }
     func tab(_ id: String) -> WorkspaceTab? {
         if let page = pages.first(where: { $0.id == id }) { return .page(page) }
         if let tool = WorkspaceToolTab(id: id), tools.contains(tool) { return .tool(tool) }
@@ -739,6 +738,10 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     /// Whether the file's contents are in `saved`, or there was no file. A file that was not read
     /// is never written over: it is set aside first.
     @ObservationIgnored private var readFromDisk = false
+    /// The write a change asked for, half a second on: a page's title, address and loading state each change, and the file
+    /// holds every context's snapshot, so one write is made for a run of them. Written at once on stop and quit.
+    @ObservationIgnored private var pendingWrite: Task<Void, Never>?
+    @ObservationIgnored private var quitObserver: (any NSObjectProtocol)?
     /// Why the last write failed, for the app to show; nil while writes succeed.
     @ObservationIgnored private(set) var lastError: String?
     /// What happened to a saved file that could not be read, told once at startup. Unlike
@@ -771,6 +774,11 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         fileOpen = documentFactory.fileOpen()
         fileOpenCoordinator = documentFactory.fileOpenCoordinator()
         fileOpenCoordinator.bind(fileOpen, activeContext: { [weak self] in self?.active })
+        if cacheURL != nil {
+            quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushPageTabs() }
+            }
+        }
         guard let cacheURL, FileManager.default.fileExists(atPath: cacheURL.path) else {
             // No file: nothing saved on this Mac yet.
             readFromDisk = true
@@ -966,9 +974,20 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     private func save(_ context: WorkspaceContext) {
         saved[context.id] = context.snapshot
-        cache()
+        guard cacheURL != nil, pendingWrite == nil else { return }
+        pendingWrite = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            pendingWrite = nil
+            cache()
+        }
+    }
+    /// A change not written yet is written now.
+    func flushPageTabs() {
+        if pendingWrite != nil { cache() }
     }
     private func cache() {
+        pendingWrite?.cancel(); pendingWrite = nil
         guard let cacheURL else { return }
         if !readFromDisk, FileManager.default.fileExists(atPath: cacheURL.path) {
             // Unread at startup (an I/O error), still here now: set aside, never written over.
@@ -990,8 +1009,13 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         active?.error = message
     }
     func stop() async {
+        flushPageTabs()
         fileOpenCoordinator.enabled = false
         sleeper.stop()
         api = nil
+    }
+    isolated deinit {
+        pendingWrite?.cancel()
+        if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
     }
 }

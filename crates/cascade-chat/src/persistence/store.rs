@@ -209,7 +209,7 @@ impl ChatStore {
         mut before: Option<OrchestrationThread>,
         mut after: OrchestrationThread,
         sequence: u64,
-    ) -> Result<()> {
+    ) -> Result<OrchestrationThread> {
         self.call(move |connection| {
             let tx = connection.transaction()?;
             save_thread(&tx, before.as_mut(), &mut after)?;
@@ -219,7 +219,7 @@ impl ChatStore {
                 params![after.id.as_str(), sequence as i64],
             )?;
             tx.commit()?;
-            Ok(())
+            Ok(after)
         })
         .await
     }

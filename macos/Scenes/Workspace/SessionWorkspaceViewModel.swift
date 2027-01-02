@@ -628,15 +628,6 @@ extension WorkspaceServing {
         _ = openInBrowser(url)
     }
 
-    /// Another web page: the new one on show, else one opened, its
-    /// address field ready to type in.
-    func openWebPage() {
-        guard canOpenTab, let context else { return }
-        if let blank = context.replaceableBlank, context.emptyPage == nil { blank.controls.setEditingAddress(true); return }
-        newTab()
-        context.replaceableBlank?.controls.setEditingAddress(true)
-    }
-
     /// Whether there is a worktree for the Files picker to list. The scratch Terminal has none, but
     /// can still open files, from the terminal's links.
     var listsWorktree: Bool { session?.worktree.isEmpty == false }

@@ -1062,7 +1062,7 @@ mod tests {
         let app = Path::new("/Applications/Cascade.app/Contents");
         assert_eq!(helpers_of(&app.join("MacOS/Cascade")), Some(app.join("Helpers")));
         assert_eq!(helpers_of(Path::new("/usr/local/bin/cascade-backend")), None);
-        assert_eq!(bundled("codex-acp"), None);
+        assert_eq!(bundled("cascade-ptyd"), None);
         assert_eq!(find("sh"), Some(PathBuf::from(resolve("sh", search_path()))));
     }
 

@@ -141,6 +141,7 @@ import Testing
     let shown = viewer.select(id: "task:two", url: "https://example.com/two", title: "Two")
     hidden.setPane(.off)
     #expect(hidden.pane == .off && shown.pane == .term)
+    viewer.flushPageTabs()
 
     let relaunched = ViewerStore(cacheURL: cache)
     #expect(relaunched.restore(id: "task:one", url: "https://example.com/one", title: "One").pane == .off)
@@ -159,6 +160,7 @@ import Testing
     #expect(viewer.lastError == nil)
     let live = viewer.select(id: "task:one", url: "session:one", title: "One")
     _ = try #require(live.open("https://example.com/live", title: "Live"))
+    viewer.flushPageTabs()
     #expect(try String(contentsOf: cache.appendingPathExtension("broken"), encoding: .utf8) == "not a cache")
     struct Cache: Decodable { let snapshots: [String: ContextSnapshot] }
     let written = try JSONDecoder().decode(Cache.self, from: Data(contentsOf: cache))
@@ -177,4 +179,20 @@ import Testing
     blank.controls.address = "example"
     let offered = BrowserAddressSuggestions(context: two).items.filter { $0.kind == .history }.map(\.url)
     #expect(offered == ["https://example.com/two-page"], "only this session's page: \(offered)")
+}
+
+/// A run of changes is one write, half a second after the first, and a change not written yet is written on stop.
+@MainActor @Test func pageTabChangesAreWrittenOnceForARunAndOnStop() async throws {
+    let cache = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-tabs-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: cache) }
+    let viewer = ViewerStore(cacheURL: cache)
+    let context = viewer.select(id: "task:one", url: "session:one", title: "One")
+    context.setPane(.off)
+    context.setPane(.term)
+    #expect(!FileManager.default.fileExists(atPath: cache.path), "not written for each change")
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(ViewerStore(cacheURL: cache).restore(id: "task:one", url: "session:one", title: "One").pane == .term)
+    context.setPane(.off)
+    await viewer.stop()
+    #expect(ViewerStore(cacheURL: cache).restore(id: "task:one", url: "session:one", title: "One").pane == .off)
 }

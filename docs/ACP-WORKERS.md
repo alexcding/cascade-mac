@@ -8,16 +8,12 @@ Cascade uses the Agent Client Protocol (ACP) automatically for these runs.
 session options of existing schedules. To use the other workflow, create a separate
 automation. The schedule switch controls automatic starts. Turning it off also stops an active scheduled run.
 
-## Set up an adapter
+## Set up the agent
 
-The adapter is a separate executable from the interactive CLI. The app brings Codex's own, and uses it before any other. For Claude Code install its adapter on the login PATH, then restart Cascade. These are the versions used for the ACP v1 handshake checks.
-
-| Agent | Adapter command | Installation with npm |
-| --- | --- | --- |
-| Claude Code | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2` |
-| Codex | `codex-acp` | Comes with the app. For a backend that runs by itself: `npm install -g @agentclientprotocol/codex-acp@2.18.0` |
-
-Sign in with your provider before starting a run. Cascade checks for the executable before creating the worktree. It never downloads an adapter or silently switches to the terminal.
+A run uses the built-in ACP the chats use, driving the agent's own CLI headless: install `claude` or `codex` on the
+login PATH and sign in. Nothing else is installed, and the app bundles no ACP adapter. Each run starts the CLI in its
+worktree in its Auto mode: Codex writes inside the worktree's sandbox and Claude Code runs on its own permission
+classifier. Cascade checks for the CLI before creating the worktree, and never downloads one.
 
 ## Try one run
 
@@ -63,7 +59,7 @@ verified test and the same code before and after the check.
 
 ## Boundaries
 
-- Use trusted repositories, adapters and test commands. A worktree isolates edits but shares the repository and user account. The adapter and test command can use their own tools and inherited environment. Cascade declines ACP permission requests and immediately stops the worker. It offers no ACP filesystem or terminal services. These limits do not sandbox the child.
+- Use trusted repositories and test commands. A worktree isolates edits but shares the repository and user account. The agent and test command can use their own tools and inherited environment. When the agent asks for a permission or a person's answer, Cascade declines and immediately stops the run. Beyond the agent's own Auto mode, these limits do not sandbox it.
 - Only one project automation can run at a time in each project. Pausing automations, changing a schedule or deleting it stops the run, even during a precheck. Resuming automations cannot restart that run. Inspect any partial edits before running again.
 - The latest worker checkpoint is in the durable store. A restart marks unfinished runs interrupted and preserves the task. There is no automatic replay or continuation. **Run Now** creates a new run.
-- This mode ends at local validation. Cascade does not create issues, push commits, open PRs or merge as part of the loop. Those actions would need separate policies. Agent tools are subject to the adapter's own permissions.
+- This mode ends at local validation. Cascade does not create issues, push commits, open PRs or merge as part of the loop. Those actions would need separate policies. Agent tools are subject to the agent's own Auto mode.

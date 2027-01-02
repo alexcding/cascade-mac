@@ -4,7 +4,8 @@
 [ChatDriver](../crates/cascade-chat/src/provider/driver.rs) and a per-chat
 [native session](../crates/cascade-chat/src/provider/acp/native.rs). Install and sign in to the
 provider CLI. Chats have no external ACP path: the stdio client for `claude-agent-acp` and `codex-acp`,
-and its Settings switches, were removed on 2026-12-30. Upstream behaviour is ported into `acp/ports/`.
+and its Settings switches, were removed on 2026-12-30. Project Automations run on the same native session since
+2027-01-01 (`automation/acp/worker.rs`), and the app no longer bundles `codex-acp`. Upstream behaviour is ported into `acp/ports/`.
 
 The native interface uses the [ACP v1 schema](https://agentclientprotocol.com/protocol/v1/overview)
 in process. Provider I/O and history still use the existing Rust transports. Coverage is limited to

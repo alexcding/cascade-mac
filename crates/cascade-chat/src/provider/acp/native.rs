@@ -47,6 +47,11 @@ impl Frame {
         &self.message
     }
 
+    /// Whether it is a subagent's: Codex names the parent turn, Claude only the parent thread.
+    pub fn is_child(&self) -> bool {
+        is_child(&self.metadata)
+    }
+
     pub fn request_id(&self) -> Option<ApprovalRequestId> {
         self.metadata.request_id.as_ref().map(|id| ApprovalRequestId::new(id.as_str()))
     }
@@ -265,6 +270,7 @@ impl Session {
             // The CLI resolves its own requests. A background agent can still
             // be waiting for an answer after its parent's turn has finished.
             let session = &self.opened.session_id;
+            let child = is_child(&event);
             let message = match (&mut event.body, id) {
                 (Body::RequestOpened(open), Some(id)) => {
                     let call = event
@@ -331,7 +337,7 @@ impl Session {
                     self.questions.clear();
                     Message::Extension
                 }
-                (Body::TurnCompleted(end), _) if end.state != RuntimeTurnState::Failed && event.parent_turn_id.is_none() => {
+                (Body::TurnCompleted(end), _) if end.state != RuntimeTurnState::Failed && !child => {
                     Message::Finished(updates::result(end.state, end.stop_reason.as_ref().and_then(|s| s.as_deref())))
                 }
                 _ => match updates::update(self.agent, &mut event) {
@@ -395,6 +401,10 @@ impl Session {
             }
         }
     }
+}
+
+fn is_child(event: &ProviderRuntimeEvent) -> bool {
+    event.parent_turn_id.is_some() || event.provider_refs.as_ref().is_some_and(|refs| refs.provider_parent_thread_id.is_some())
 }
 
 pub(crate) fn start(

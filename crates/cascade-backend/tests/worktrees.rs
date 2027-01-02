@@ -960,7 +960,7 @@ async fn the_shared_folder_is_listed_and_its_leftovers_removed() {
 }
 
 /// Run in a child with its own PATH so this test cannot contact a real model or
-/// change another test's executable resolution. Only the adapter is simulated.
+/// change another test's executable resolution. Only Codex is simulated.
 #[cfg(target_os = "macos")]
 #[test]
 fn acp_run_now_repairs_in_one_isolated_worktree() {
@@ -968,32 +968,40 @@ fn acp_run_now_repairs_in_one_isolated_worktree() {
     const CHILD: &str = "CASCADE_TEST_ACP_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let bin = tempfile::tempdir().unwrap();
-        let adapter = bin.path().join("codex-acp");
+        // Codex's app-server, as the built-in ACP drives it.
+        let adapter = bin.path().join("codex");
         fs::write(&adapter, r#"#!/usr/bin/python3
 import json, pathlib, sys
-pathlib.Path("adapter-started").touch()
+assert sys.argv[1:2] == ["app-server"], sys.argv
 turns = 0
+def send(message):
+    print(json.dumps(message), flush=True)
+def turn(status):
+    return {"id": "turn-%d" % turns, "items": [], "status": status, "error": None}
 for line in sys.stdin:
     request = json.loads(line)
-    method = request["method"]
+    method, id = request.get("method"), request.get("id")
+    if id is None or method is None:
+        continue
     if method == "initialize":
         assert pathlib.Path("ready").read_text().splitlines() == ["ready"]
-        result = {"protocolVersion": 1, "agentCapabilities": {}}
-    elif method == "session/new":
+        send({"id": id, "result": {}})
+    elif method == "thread/start":
         assert pathlib.Path(request["params"]["cwd"]).samefile(".")
-        result = {"sessionId": "fixture"}
-    elif method == "session/prompt":
-        assert request["params"]["sessionId"] == "fixture"
-        if request["params"]["prompt"][0]["text"] == "wait":
+        send({"id": id, "result": {"thread": {"id": "fixture"}, "model": "fixture-model"}})
+    elif method == "turn/start":
+        assert request["params"]["threadId"] == "fixture"
+        if request["params"]["input"][0]["text"].strip() == "wait":
+            send({"id": id, "result": {"turn": turn("inProgress")}})
             pathlib.Path("waiting").touch()
             sys.stdin.read()
             break
         turns += 1
         pathlib.Path("answer").write_text(str(turns))
-        result = {"stopReason": "end_turn"}
+        send({"id": id, "result": {"turn": turn("inProgress")}})
+        send({"method": "turn/completed", "params": {"threadId": "fixture", "turn": turn("completed")}})
     else:
-        raise RuntimeError(method)
-    print(json.dumps({"jsonrpc":"2.0", "id":request["id"], "result":result}), flush=True)
+        send({"id": id, "error": {"code": -32601, "message": "not in the fixture"}})
 "#).unwrap();
         fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
@@ -1007,7 +1015,7 @@ for line in sys.stdin:
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let (app, dir) = app().await;
         let checkout = repo(dir.path());
-        // The adapter requires setup to have finished exactly once before initialization.
+        // Codex requires setup to have finished exactly once before initialization.
         let setup = r#"if test -f "$CASCADE_ROOT_PATH/fail-setup"; then exit 7; fi
                        sleep 0.3; echo ready >> "$CASCADE_WORKTREE_PATH/ready""#;
         let (_, project) = post(&app, "/api/projects", json!({
@@ -1068,7 +1076,7 @@ for line in sys.stdin:
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
 
-        // The next run blocks inside session/prompt. A delayed stop from the
+        // The next run blocks inside its turn. A delayed stop from the
         // previous run cannot interrupt it, but the current key can.
         let (_, second) = post(&app, &url, json!({})).await;
         assert_eq!(second["status"], "running", "{second}");

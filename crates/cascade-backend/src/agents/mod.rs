@@ -185,22 +185,6 @@ impl Agent {
         cli.is_empty() || Self::of(cli).is_some()
     }
 
-    /// Optional ACP executables for headless automation only.
-    pub(crate) fn acp_program(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude-agent-acp",
-            Agent::Codex => "codex-acp",
-        }
-    }
-
-    /// What `acp_program` is told of the person's own CLI. The app's `codex-acp` brings no Codex with it.
-    pub(crate) fn acp_env(self) -> Vec<(String, String)> {
-        match self {
-            Agent::Claude => vec![],
-            Agent::Codex => vec![("CODEX_PATH".into(), self.profile().command.into())],
-        }
-    }
-
     pub fn profile(self) -> Profile {
         match self {
             Agent::Claude => claude::Claude::PROFILE,

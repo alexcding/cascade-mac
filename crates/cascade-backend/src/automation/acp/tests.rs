@@ -165,73 +165,44 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
     let spawner = ScriptedSpawner::new();
     let server = spawner.clone();
     let path = task.worktree.clone();
+    // Codex's app-server, as the built-in ACP drives it.
     let agent = tokio::spawn(async move {
-        let mut child = server.next().await;
-        assert_eq!(child.spec.program, "codex-acp");
-        assert_eq!(child.spec.env, [("CODEX_PATH".to_owned(), "codex".to_owned())]);
-        assert_eq!(child.spec.cwd.unwrap().to_str(), Some(path.as_str()));
-        let mut lines = BufReader::new(child.stdin).lines();
+        let child = server.next().await;
+        assert_eq!(child.spec.cwd.as_ref().and_then(|cwd| cwd.to_str()), Some(path.as_str()));
+        let mut cli = FakeCodex { from: BufReader::new(child.stdin).lines(), to: child.stdout };
+        let request = cli.request("initialize").await.unwrap();
+        cli.answer(&request, json!({})).await;
+        let request = cli.request("thread/start").await.unwrap();
+        assert_eq!(request["params"]["cwd"], path);
+        assert_eq!(request["params"]["sandbox"], "workspace-write", "the run's Auto mode");
+        cli.answer(&request, json!({"thread":{"id":"codex-thread"},"model":"gpt-6-astra"})).await;
         let mut prompts = 0;
-        while let Some(line) = lines.next_line().await.unwrap() {
-            let request: Value = serde_json::from_str(&line).unwrap();
-            let result = match request["method"].as_str().unwrap() {
-                "initialize" => json!({"protocolVersion":1,"agentCapabilities":{}}),
-                "session/new" => {
-                    assert_eq!(request["params"]["cwd"], path);
-                    assert_eq!(prompts, 0);
-                    json!({"sessionId":"worker-A"})
-                }
-                "session/prompt" => {
-                    assert_eq!(request["params"]["sessionId"], "worker-A");
-                    let prompt = request["params"]["prompt"][0]["text"].as_str().unwrap();
-                    if prompts == 0 {
-                        assert_eq!(prompt, "fix it");
-                    } else {
-                        let evidence = if matches!(case, Scenario::Assertions) {
-                            "1 test, 2 failures"
-                        } else {
-                            "claim"
-                        };
-                        assert!(prompt.contains(evidence));
-                        assert!(!prompt.contains("private log"));
-                    }
-                    prompts += 1;
-                    if matches!(case, Scenario::Denied) {
-                        let ask = json!({"jsonrpc":"2.0","method":"session/request_permission","id":74,
-                          "params":{"sessionId":"worker-A","toolCall":{"toolCallId":"1"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_always"}]}});
-                        child
-                            .stdout
-                            .write_all(format!("{ask}\n").as_bytes())
-                            .await
-                            .unwrap();
-                        let answer: Value =
-                            serde_json::from_str(&lines.next_line().await.unwrap().unwrap())
-                                .unwrap();
-                        assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
-                        // Never answer session/prompt. The client must close the
-                        // connection on its own after sending the denial.
-                        while let Some(line) = lines.next_line().await.unwrap() {
-                            let message: Value = serde_json::from_str(&line).unwrap();
-                            assert_eq!(message["method"], "$/cancel_request");
-                        }
-                        break;
-                    }
-                    let stop = if matches!(case, Scenario::Cancelled) {
-                        "cancelled"
-                    } else {
-                        "end_turn"
-                    };
-                    json!({"stopReason":stop})
-                }
-                method => panic!("unexpected method {method}"),
-            };
-            let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
-            child
-                .stdout
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
+        while let Some(request) = cli.request("turn/start").await {
+            let prompt = request["params"]["input"][0]["text"].as_str().unwrap().to_owned();
+            if prompts == 0 {
+                assert!(prompt.contains("fix it"), "{prompt}");
+            } else {
+                let evidence = if matches!(case, Scenario::Assertions) { "1 test, 2 failures" } else { "claim" };
+                assert!(prompt.contains(evidence), "{prompt}");
+                assert!(!prompt.contains("private log"));
+            }
+            prompts += 1;
+            cli.answer(&request, json!({"turn":turn("inProgress")})).await;
+            cli.tell("turn/started", json!({"threadId":"codex-thread","turn":turn("inProgress")})).await;
+            let command = json!({"type":"commandExecution","id":format!("exec-{prompts}"),"command":"ls","cwd":path,"status":"inProgress",
+                                 "commandActions":[],"source":"agent"});
+            cli.tell("item/started", json!({"threadId":"codex-thread","turnId":"codex-turn","item":command})).await;
+            if matches!(case, Scenario::Denied) {
+                cli.send(&json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":"codex-thread","turnId":"codex-turn",
+                    "itemId":format!("exec-{prompts}"),"command":"rm -rf build","cwd":path}})).await;
+                // Never answered: the run ends the agent, which closes its input.
+                while cli.read().await.is_some() {}
+                break;
+            }
+            let status = if matches!(case, Scenario::Cancelled) { "interrupted" } else { "completed" };
+            cli.tell("turn/completed", json!({"threadId":"codex-thread","turn":turn(status)})).await;
         }
+        let _ = child.exit.send(Some(0));
         prompts
     });
     let mut run = Run {
@@ -243,7 +214,7 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
     };
     let result = cli::scoped(
         Arc::new(runner),
-        worker::drive(&mut run, &spawner, "fix it".into(), "cargo test"),
+        worker::drive(&mut run, Arc::new(spawner), "fix it".into(), "cargo test"),
     )
     .await;
     let prompts = agent.await.unwrap();
@@ -256,6 +227,49 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
         }
     );
     (result, trace, prompts)
+}
+
+fn turn(status: &str) -> Value {
+    json!({"id":"codex-turn","items":[],"status":status,"error":null})
+}
+
+/// The CLI's side of the pipes: reads what the adapter writes, and answers.
+struct FakeCodex {
+    from: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    to: tokio::io::DuplexStream,
+}
+
+impl FakeCodex {
+    async fn read(&mut self) -> Option<Value> {
+        let line = tokio::time::timeout(Duration::from_secs(10), self.from.next_line()).await.expect("the adapter went quiet").ok()??;
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    async fn send(&mut self, message: &Value) {
+        let _ = self.to.write_all(format!("{message}\n").as_bytes()).await;
+    }
+
+    async fn tell(&mut self, method: &str, params: Value) {
+        self.send(&json!({"method":method,"params":params})).await;
+    }
+
+    async fn answer(&mut self, request: &Value, result: Value) {
+        self.send(&json!({"id":request["id"],"result":result})).await;
+    }
+
+    /// The next request for `method`, refusing any other the adapter asks (`account/read`, `model/list`); None once its input closes.
+    async fn request(&mut self, method: &str) -> Option<Value> {
+        loop {
+            let message = self.read().await?;
+            match message.get("method").and_then(Value::as_str) {
+                Some(found) if found == method && message.get("id").is_some() => return Some(message),
+                Some(_) if message.get("id").is_some() => {
+                    self.send(&json!({"id":message["id"],"error":{"code":-32601,"message":"not here"}})).await;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -306,4 +320,42 @@ async fn changed_candidate_discards_evidence() {
     let (result, _, prompts) = simulate(Scenario::Changed).await;
     assert!(result.unwrap_err().to_string().contains("changed"));
     assert_eq!(prompts, 1);
+}
+
+/// A real run with the agent's real CLI, signed in as the person: a file made and checked in a throwaway repository.
+/// `CASCADE_LIVE_AGENT=codex cargo test live_run -- --ignored --nocapture` (or `claude`; add `CASCADE_LIVE_SUBAGENT=1` for a subagent first).
+#[tokio::test]
+#[ignore = "runs the real agent CLI"]
+async fn live_run_with_the_real_agent() {
+    let cli_name = std::env::var("CASCADE_LIVE_AGENT").unwrap_or_else(|_| "codex".into());
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("test_hello.py"), "import pathlib, unittest\n\nclass Hello(unittest.TestCase):\n    def test_file(self):\n        self.assertEqual(pathlib.Path('hello.txt').read_text().strip(), 'hi')\n\nif __name__ == '__main__':\n    unittest.main()\n").unwrap();
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test"]);
+    let app = AppState::new(Database::open(dir.path()).unwrap(), None);
+    let mut job = automation();
+    job.schedule.cli = cli_name.clone();
+    let project = app.db.add_project(json!({"name":"live"}).as_object().unwrap()).await.unwrap();
+    job.schedule.project = project.id.clone();
+    let task = Session { id: "task".into(), worktree: repo.to_string_lossy().into(), ..Default::default() };
+    let mut trace = schedule::initial_trace(&app, &job, "manual:live", "manual").await;
+    claim(&app.db, &job, &trace.event_key).await.unwrap();
+    store::record_run(&app.db, &trace).await.unwrap();
+    let mut run = Run { app: &app, automation: &job, task: &task, project: &project, trace: &mut trace };
+    let mut prompt = "Create a file named hello.txt in this folder containing exactly the word hi and a newline. Change nothing else.".to_owned();
+    // A subagent's own turn ending must not end the run: `CASCADE_LIVE_SUBAGENT=1` has one look first.
+    if std::env::var_os("CASCADE_LIVE_SUBAGENT").is_some() {
+        prompt = format!("First use a subagent (the Task or Agent tool) to list the files in this folder and report them. Once it has answered: {prompt}");
+    }
+    let result = worker::drive(&mut run, Arc::new(crate::chat::CliSpawner), prompt, "python3 -m unittest -v").await;
+    for step in &trace.steps {
+        println!("{} · {} · {}", step.label, step.status, step.detail);
+    }
+    result.unwrap();
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap().trim(), "hi");
+    assert_eq!(trace.steps.last().unwrap().status, "passed");
 }

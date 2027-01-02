@@ -81,7 +81,7 @@ CloudKit record stays valid across restarts), served through `axum-server` with 
 | Auth layer | Tower middleware: constant-time compare of `Authorization: Bearer` with the secret; `401` otherwise. Applied to every route including the relays. The sim relay additionally accepts a cookie minted by `POST /sim/{udid}/ticket` because `WKWebView` cannot add headers to subresource requests |
 | Allowlist | An explicit `Router` that maps each permitted path to the same handler function used in `build_app`. It does **not** nest or fall through to the loopback router. Adding a route to the phone is a deliberate one-line change plus a `route_contract`-style test listing what is served |
 | Origin | The relay strips any `Origin` header before invoking a handler so `foreign_origin` cannot be reasoned about from the phone side; the allowlist is the boundary |
-| Rate limits | `POST /api/poll` and the ticket endpoint are limited (one per 10 s per client) |
+| Rate limits | The ticket endpoint is limited (one per 10 s per client) |
 | Events | `GET /api/stream` is served from the same broadcast channel as the loopback SSE |
 | Control routes (loopback only, in `build_app`) | `GET /api/remote` (status), `POST /api/remote/enable`, `/disable`, `/rotate`, `PUT /api/remote/presence`. Added to `Routes.swift` and the route contract |
 

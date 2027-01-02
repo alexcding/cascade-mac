@@ -26,8 +26,6 @@ pub mod k {
     pub const PICKED: f32 = 1.;
     /// `transition-[width,opacity] duration-[90ms] ease-out`.
     pub const TURN: f64 = 0.09;
-    pub const CARD: f32 = 256.;
-    pub const CARD_GAP: f32 = 8.;
     /// A message gone to stands this far down the page.
     pub const LANDS: f32 = 0.2;
     // Alma.

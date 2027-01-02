@@ -143,8 +143,7 @@ final class ReviewBody: NSViewController {
             part = files ? ThinSplitViewController(ViewHolder(view), .init(min: 200), ViewHolder(FileTreePanel(ChangedFilesSource(diff))),
                                                    .init(min: 120, ideal: 240, max: 400)) : ViewHolder(view)
         case .unchanged:
-            part = ViewHolder(PaneNote(symbol: WorkspaceTool.changes.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here."),
-                                       step: .init(title: String(localized: "Show History"), identifier: "show-history") { [context] in context.setReviewSection(.history) }))
+            part = ViewHolder(PaneNote(symbol: WorkspaceTool.changes.symbol, title: String(localized: "No changes"), hint: String(localized: "Edits in this worktree show here.")))
         case .nothing: break
         }
         switch next { case .changes, .unchanged: break; case .history, .nothing: pane = nil }

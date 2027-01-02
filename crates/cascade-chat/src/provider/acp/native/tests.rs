@@ -301,3 +301,25 @@ async fn the_bridge_runs_its_commands() {
     claude.command(SessionCommand::SendTurn { input: typed("/context"), reply: oneshot::channel().0 });
     assert!(matches!(cli.try_recv(), Ok(SessionCommand::SendTurn { input, .. }) if input.input.as_deref() == Some("/context")));
 }
+
+/// Claude names a subagent's events only by their thread: its turn ending is not the prompt's answer, the parent's is.
+#[tokio::test]
+async fn a_subagents_turn_ending_is_not_the_prompts_answer() {
+    let agent = AcpAgent::Claude;
+    let (mut session, sink, _) = endpoint(agent);
+    let mut child = event(agent, "turn.completed", json!({"state":"completed"}));
+    child.provider_refs = Some(crate::contracts::provider_runtime::ProviderRefs {
+        provider_thread_id: Some("agent-1".into()),
+        provider_parent_thread_id: Some("thread".into()),
+        ..Default::default()
+    });
+    sink.send(child.clone()).await.unwrap();
+    let frame = session.next().await.unwrap();
+    assert!(frame.is_child());
+    assert!(!matches!(frame.message(), Message::Finished(_)));
+    assert_eq!(frame.into_runtime(), child);
+    sink.send(event(agent, "turn.completed", json!({"state":"completed"}))).await.unwrap();
+    let frame = session.next().await.unwrap();
+    assert!(!frame.is_child());
+    assert!(matches!(frame.message(), Message::Finished(result) if result.stop_reason == acp::StopReason::EndTurn));
+}

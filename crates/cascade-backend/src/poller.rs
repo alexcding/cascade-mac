@@ -368,14 +368,6 @@ impl Poller {
         self.run(app, Job::Scope(project, state.to_owned()), Ask::Now).await;
     }
 
-    pub async fn sync_all_jira(&self, app: &AppState) {
-        if let Ok(projects) = app.db.projects().await {
-            for project in projects {
-                self.sync_board(app, &project).await;
-            }
-        }
-    }
-
     /// Syncs a project's board now: what a refresh, or a change just made to it, asks for.
     pub async fn sync_board(&self, app: &AppState, project: &Project) {
         self.run(app, Job::Board(project.clone()), Ask::Now).await;

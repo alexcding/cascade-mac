@@ -44,11 +44,6 @@ pub mod k {
     /// The spring that lets it go: UIKit's 0.28 s one with damping 1
     /// (`syncBottomContentInset`), as this rate measured from the screen.
     pub const RELEASE: f64 = 35.;
-    /// The entrance of a message sent: Alma's `Motion.snappy`, a spring of 0.28 seconds with no bounce, and when it is over.
-    pub const ENTER: f64 = std::f64::consts::TAU / 0.28;
-    pub const ENTER_TIME: f64 = 0.4;
-    /// Ours: for this long after it is put on screen a chat goes to its end at once, while what was written meanwhile is read.
-    pub const LANDING: f64 = 2.;
 }
 
 /// Where a critically damped spring is `dt` on from `y` going at `v`: exact, so
@@ -63,9 +58,6 @@ pub fn spring(y: f64, v: f64, to: f64, omega: f64, dt: f64) -> (f64, f64) {
     if x * x0 < 0. { return (to, 0.) }
     (to + x, (v - omega * c * t) * e)
 }
-
-/// How far in a message is, from 0 to 1, that long after it came.
-pub fn entrance(at: f64) -> f64 { 1. - (1. + k::ENTER * at) * (-k::ENTER * at).exp() }
 
 /// The page on its way to `to`: starts from rest, and a line arriving while it
 /// moves only steepens it.
@@ -112,8 +104,6 @@ impl Follow {
     }
     /// The finger is up and the page is still.
     pub fn ended(&mut self, y: f64, end: f64) { self.scrolling = false; if end - y <= k::AT_END { self.on = true } }
-    /// The "to the end" button, or a message sent.
-    pub fn to_end(&mut self) { self.on = true }
     /// Whether the page may be moved for the reply now.
     pub fn moves(&self) -> bool { self.on && !self.scrolling }
 }

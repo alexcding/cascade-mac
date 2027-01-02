@@ -555,10 +555,9 @@ bash macos/scripts/bundle-backend.sh \
 ```
 
 The bundle script checks framework resolution, builds the Rust crates, copies the
-PTY helper, `codex-acp`, provider artwork, and dependency licenses, and ad-hoc signs the app.
-`build-codex-acp.sh` downloads `codex-acp` from npm and Bun from GitHub the first time, at
-pinned versions and checksums. The backend is linked into the app executable;
-`Contents/Helpers` contains `cascade-ptyd` and `codex-acp`, not a separate backend executable. OpenCode licenses are copied by the terminal build.
+PTY helper, provider artwork, and dependency licenses, and ad-hoc signs the app.
+The backend is linked into the app executable;
+`Contents/Helpers` contains `cascade-ptyd`, not a separate backend executable. OpenCode licenses are copied by the terminal build.
 
 For a local package, select an output directory that does not already exist:
 

@@ -98,7 +98,7 @@ private final class Changes: DiffService, @unchecked Sendable {
     context.openTool(.changes)
     diff.show()
     try await settle { words().first == "No changes" }
-    #expect(words() == ["No changes", "Edits in this worktree show here.", "Show History"])
+    #expect(words() == ["No changes", "Edits in this worktree show here."])
     try await Task.sleep(for: .milliseconds(300))
     window.picture("empty-diff")
     changes.diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
@@ -107,9 +107,8 @@ private final class Changes: DiffService, @unchecked Sendable {
     #expect(note() == nil && !diff.hasNoChanges, "the changes as they come")
     changes.diff = ""
     diff.reload()
-    try await settle { note()?.button("show-history") != nil }
-    note()?.button("show-history")?.performClick(nil)
-    #expect(context.reviewSection == .history)
+    try await settle { words().first == "No changes" }
+    #expect(words() == ["No changes", "Edits in this worktree show here."], "no button to another section")
 }
 
 /// A new web page says it is empty, or lists the favorites and this session's pages a quiet row each.
