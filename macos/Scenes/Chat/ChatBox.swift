@@ -70,6 +70,7 @@ final class ChatBox: NSView {
         coordinator.textView = text
         coordinator.targeted = { [weak sheet, weak coordinator] in sheet?.ringed = $0 && coordinator?.composer.takesFiles == true }
         composer.field = text
+        composer.suggestions = suggestions
         wire()
         sheet.row.show(leading: [plus], chips: [permission, mode], agent: [notice, model, named, meter, mic], start: [start])
         follow()
@@ -91,17 +92,19 @@ final class ChatBox: NSView {
         leave()
         model.open(false)
         if composer.field === field.textView { composer.field = nil }
+        if composer.suggestions === suggestions { composer.suggestions = nil }
         self.terminal = terminal
         lastDrafts = nil
         sheet.ringed = false
         coordinator.show(next)
         next.field = field.textView
+        next.suggestions = suggestions
         follow()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { composer.field = field.textView } else { leave() }
+        if window != nil { (composer.field, composer.suggestions) = (field.textView, suggestions) } else { leave() }
     }
     /// Dictation ends with the box it writes in. What was said stays written.
     private func leave() {

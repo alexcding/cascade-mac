@@ -53,6 +53,9 @@ enum ChatComposerField {
         /// Files are over the field.
         var targeted: (Bool) -> Void = { _ in }
         weak var textView: ComposerTextView?
+        /// An edit was reported: the menu and the hint it changed are shown with it, not a turn later, when the field would be
+        /// drawn once with the new text and the last hint ("/re" as "/reiew").
+        var reported: () -> Void = {}
         /// Set while the model's message is being put in the field, which is not an edit to report.
         private var applying = false
 
@@ -81,6 +84,7 @@ enum ChatComposerField {
             let selection = textView.selectedRange()
             let caret = selection.length == 0 ? min(selection.location, (content.text as NSString).length) : nil
             chat.edit(content.text, files: content.files, caret: caret)
+            reported()
         }
 
         func textDidChange(_ notification: Notification) {
@@ -135,13 +139,26 @@ enum ChatComposerField {
             textView.insertText("\n", replacementRange: textView.selectedRange())
         }
 
-        /// Return with Command or Control is no text command of AppKit's.
+        /// A keybind of the terminal's (Settings → Shortcuts) does here what its bytes do at a shell's prompt; and Return with Command or
+        /// Control, which is no text command of AppKit's, starts a new line.
         func handles(_ event: NSEvent) -> Bool {
-            guard let textView, textView.isEditable, !textView.hasMarkedText(), event.type == .keyDown, [36, 76].contains(event.keyCode),
-                  !event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
+            guard let textView, textView.isEditable, !textView.hasMarkedText(), event.type == .keyDown else { return false }
+            // One the box cannot do is left to the box, as if there were none.
+            if let bytes = ComposerKeybinds.binding(for: event),
+               ComposerKeybinds.type(bytes, in: textView, send: { [weak self] in self?.send(from: textView) }) {
+                return true
+            }
+            guard [36, 76].contains(event.keyCode), !event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
             insertNewline(in: textView)
             return true
         }
+        /// Return's own: picks in a menu that is up, else sends.
+        private func send(from textView: NSTextView) {
+            guard let chat else { return }
+            if let row = chat.completion.active, chat.completion.returnPicks { chat.complete(with: row) }
+            else if !chat.dictation.takesSend() { Task { await chat.submit() } }
+        }
+
 
         /// Copied files and screenshots become chips at the caret; text pastes as plain text.
         func pasteFiles(from pasteboard: NSPasteboard) -> Bool {
@@ -515,4 +532,99 @@ extension ChatComposing {
     /// In a task of its own: a submission takes no more text, which ends the dictation that asked for it.
     func sendDictation() { if canEdit { Task { await submit() } } }
     func focusForDictation() { requestFocus() }
+}
+
+/// The terminal's keybinds (Settings → Shortcuts → Terminal and Chat Keys), in every message box: the chat's, New Task's and the new-chat forms'.
+@MainActor enum ComposerKeybinds {
+    /// The bytes a terminal keybind sends for this key, read from the saved ones at each key: Settings may have changed them since.
+    static func binding(for event: NSEvent) -> Data? {
+        var style = TerminalStyle()
+        style.keybinds = TerminalStyle.keybinds(fromSetting: UserDefaults.standard.string(forKey: "native.terminalKeybinds"))
+        return style.binding(for: event)
+    }
+    /// What a keybind's bytes do at a shell's prompt, done to the text: text is typed, ESC with Return or a line feed (or the kitty
+    /// keyboard's Return, `ESC [ 13 ; … u`) starts a new line, Return sends, and the line editor's keys edit (^U and ^K clear to
+    /// the line's start and end, ^W takes a word back, ^A and ^E go to the line's start and end, ^B and ^F and the arrows move, with
+    /// Option or Control a word, ESC b and f a word, Delete and ^D delete). A binding with anything else in it is not done at all,
+    /// and false says so: the key then does what it does in the box without one.
+    @discardableResult static func type(_ bytes: Data, in textView: NSTextView, send: () -> Void) -> Bool {
+        guard let steps = steps(bytes) else { return false }
+        for step in steps {
+            switch step {
+            case .text(let words): textView.insertText(words, replacementRange: textView.selectedRange())
+            case .newline: textView.insertText("\n", replacementRange: textView.selectedRange())
+            case .send: send()
+            case .command(let selector): textView.doCommand(by: selector)
+            }
+        }
+        return true
+    }
+
+    enum Step: Equatable { case text(String), newline, send, command(Selector) }
+
+    /// The bytes as steps, or nil when one of them is nothing a message box can do.
+    static func steps(_ bytes: Data) -> [Step]? {
+        var steps: [Step] = [], words = Data()
+        func flush() {
+            if !words.isEmpty { steps.append(.text(String(decoding: words, as: UTF8.self))); words.removeAll() }
+        }
+        func add(_ step: Step) { flush(); steps.append(step) }
+        func run(_ selector: Selector) { add(.command(selector)) }
+        let all = [UInt8](bytes)
+        var at = 0
+        while at < all.count {
+            let byte = all[at]
+            at += 1
+            switch byte {
+            case 0x1b:
+                guard at < all.count else { return nil }
+                let next = all[at]
+                at += 1
+                switch next {
+                case 0x0d, 0x0a: add(.newline)
+                case UInt8(ascii: "b"): run(#selector(NSResponder.moveWordLeft(_:)))
+                case UInt8(ascii: "f"): run(#selector(NSResponder.moveWordRight(_:)))
+                case 0x7f, 0x08: run(#selector(NSResponder.deleteWordBackward(_:)))
+                case UInt8(ascii: "["), UInt8(ascii: "O"):
+                    // A key's sequence: its parameters, then a last byte that says which key.
+                    var parameters = ""
+                    while at < all.count, (0x20...0x3f).contains(all[at]) { parameters.append(Character(UnicodeScalar(all[at]))); at += 1 }
+                    guard at < all.count, (0x40...0x7e).contains(all[at]) else { return nil }
+                    let last = all[at]
+                    at += 1
+                    let numbers = parameters.split(separator: ";").map { Int($0) ?? 0 }
+                    // xterm's modifier parameter less one: 2 Option, 4 Control, 8 Command.
+                    let modifier = numbers.count > 1 ? max(0, numbers[1] - 1) : 0, byWord = modifier & (2 | 4) != 0
+                    switch last {
+                    case UInt8(ascii: "A"): run(#selector(NSResponder.moveUp(_:)))
+                    case UInt8(ascii: "B"): run(#selector(NSResponder.moveDown(_:)))
+                    case UInt8(ascii: "C"): run(byWord ? #selector(NSResponder.moveWordRight(_:)) : #selector(NSResponder.moveRight(_:)))
+                    case UInt8(ascii: "D"): run(byWord ? #selector(NSResponder.moveWordLeft(_:)) : #selector(NSResponder.moveLeft(_:)))
+                    case UInt8(ascii: "H"): run(#selector(NSResponder.moveToBeginningOfLine(_:)))
+                    case UInt8(ascii: "F"): run(#selector(NSResponder.moveToEndOfLine(_:)))
+                    // The kitty keyboard's Return with a modifier: a new line, as Shift-Return is in the box.
+                    case UInt8(ascii: "u") where numbers.first == 13 && modifier != 0: add(.newline)
+                    default: return nil
+                    }
+                default: return nil
+                }
+            case 0x0d: add(.send)
+            case 0x0a: add(.newline)
+            case 0x15: run(#selector(NSResponder.deleteToBeginningOfLine(_:)))
+            case 0x0b: run(#selector(NSResponder.deleteToEndOfLine(_:)))
+            case 0x17: run(#selector(NSResponder.deleteWordBackward(_:)))
+            case 0x01: run(#selector(NSResponder.moveToBeginningOfLine(_:)))
+            case 0x05: run(#selector(NSResponder.moveToEndOfLine(_:)))
+            case 0x02: run(#selector(NSResponder.moveLeft(_:)))
+            case 0x06: run(#selector(NSResponder.moveRight(_:)))
+            case 0x7f, 0x08: run(#selector(NSResponder.deleteBackward(_:)))
+            case 0x04: run(#selector(NSResponder.deleteForward(_:)))
+            case 0x09: words.append(byte)
+            case ..<0x20: return nil
+            default: words.append(byte)
+            }
+        }
+        flush()
+        return steps
+    }
 }

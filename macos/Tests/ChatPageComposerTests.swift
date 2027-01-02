@@ -377,6 +377,17 @@ import UniformTypeIdentifiers
         #expect(box.types.last == "send" && !box.types.contains("key"))
     }
 
+    /// A terminal keybind works in a chat's box: the default Shift+Delete clears the line, as it does at the terminal's prompt.
+    @Test func aTerminalKeybindWorksInTheChatsBox() throws {
+        let field = Field("fix the login"), box = field.box
+        field.text.setSelectedRange(NSRange(location: 13, length: 0))
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0, windowNumber: 0,
+                                                context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51))
+        try #require(ComposerKeybinds.binding(for: key) != nil, "Shift+Delete is bound, as it is by default")
+        #expect(field.coordinator.handles(key))
+        #expect(field.text.string.isEmpty && box.composer.text.isEmpty && !box.types.contains("send"))
+    }
+
     /// Why a dictation failed goes with its chat.
     @Test func aFailureStaysWithItsChat() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation)

@@ -99,6 +99,26 @@ import XCTest
         XCTAssertEqual(box.text, "/")
     }
 
+    /// A letter deleted from a command: a turn late, the field drew the new text with the last hint after it, "/re" as "/reiew".
+    func testTheHintAndTheMenuChangeWithTheKeystroke() async throws {
+        let composer = composer(Sent()), box = composer.box, field = ComposerTextView(frame: .zero)
+        let suggestions = ComposerSuggestions(highlight: { _ in }, pick: { _ in })
+        (box.field, box.suggestions) = (field, suggestions)
+        write("/rev", in: box)
+        try await until("the commands") { field.hint == "iew" }
+        write("/re", in: box)
+        XCTAssertEqual(field.hint, "view", "the field has it before it draws again")
+        write("/", in: box)
+        XCTAssertEqual(field.hint, "review", "the lit row's name")
+        XCTAssertFalse(suggestions.isHidden)
+        write("", in: box)
+        XCTAssertTrue(suggestions.isHidden, "the menu goes with the slash")
+        composer.give(back: "/compact", files: [])
+        XCTAssertNil(box.menu, "a command given back offers no menu, not even for a frame")
+        XCTAssertTrue(suggestions.isHidden)
+        withExtendedLifetime(field) {}
+    }
+
     func testUpGoesBackThroughWhatWasSent() {
         let composer = composer(Sent(), history: ["one", "two"]), box = composer.box
         box.press("ArrowUp"); XCTAssertEqual(box.text, "two")

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -335,4 +336,21 @@ private actor StaleGitFixture: ProjectService {
     editor.draft.initGit = true
     await editor.save()
     #expect(await service.saved.map(\.initGit) == [true])
+}
+
+/// New Project keeps its height whichever way its folder comes, so the sheet does not jump as one is picked; Jira is its last card.
+@MainActor @Test func theNewProjectSheetKeepsItsHeightWhereverItsFolderComesFrom() async throws {
+    let editor = ProjectEditorViewModel(project: nil, service: GitlessFixture(), chooseFolder: { "/tmp/notes" })
+    let controller = NewProjectController(model: editor) {}
+    let view = controller.view
+    var heights: [CGFloat] = []
+    for source in [ProjectEditorViewModel.FolderSource.existing, .new, .clone, .existing] {
+        editor.source = source
+        for _ in 0..<5 { await Task.yield(); try await Task.sleep(for: .milliseconds(10)) }
+        view.layoutSubtreeIfNeeded()
+        heights.append(view.fittingSize.height)
+    }
+    #expect(Set(heights).count == 1, "\(heights)")
+    let sections = (view as? NSStackView)?.arrangedSubviews.compactMap { $0 as? FormSection } ?? []
+    #expect(sections.count == 3 && sections.last?.first(NSTextField.self) { $0.stringValue == "Jira" } != nil)
 }

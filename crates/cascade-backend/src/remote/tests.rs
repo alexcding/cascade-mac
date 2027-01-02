@@ -674,6 +674,18 @@ async fn a_device_reads_what_a_sessions_agent_runs_on_and_has_used() {
 }
 
 #[tokio::test]
+async fn a_device_reads_what_each_agents_plan_has_used_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&host.db, "iPhone").await.unwrap();
+    let weekly = json!({ "weekly": { "usedPct": 20.0, "resetsAt": null } });
+    host.usage.known(json!({ "agents": { "claude": { "limits": weekly, "usage": { "cost": 3.5 } }, "codex": { "limits": null } } }));
+    assert_eq!(call(&status, "GET", "/api/usage", None, None).await.0, 401);
+    let (code, told) = call(&status, "GET", "/api/usage", Some(&token), None).await;
+    assert_eq!((code, told), (200, json!({ "agents": { "claude": { "limits": weekly }, "codex": { "limits": null } }, "refreshing": false })));
+}
+
+#[tokio::test]
 async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;

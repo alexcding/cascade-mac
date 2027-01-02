@@ -67,6 +67,8 @@ impl Item {
         match &self.kind { Kind::User { text, .. } | Kind::Text { text, .. } | Kind::Plan { text } => Some(text), _ => None }
     }
     pub fn is_user(&self) -> bool { matches!(self.kind, Kind::User { .. }) }
+    /// What the person wrote, of one of their messages.
+    pub(crate) fn user_text(&self) -> Option<&str> { if let Kind::User { text, .. } = &self.kind { Some(text) } else { None } }
     pub(crate) fn live(&self) -> bool { matches!(self.kind, Kind::Text { live: true, .. }) }
     /// It moves by itself: a sheen passes over it, and it may count the time.
     pub(crate) fn moves(&self) -> bool {

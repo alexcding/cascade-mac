@@ -191,6 +191,8 @@ enum Request {
     Compose { mac: Mac, compose: Value },
     /// The person's answer to what a task's agent asks.
     Answer { mac: Mac, answer: Value },
+    /// What each agent's plan has used on the Mac, for Settings.
+    Usage { mac: Mac },
     /// What a task's agent runs on and what it has used; with what it can switch to when `models`.
     Agent {
         mac: Mac,
@@ -447,6 +449,7 @@ async fn perform(request: Request) -> Result<Value> {
             // Named by the prompt it answers, and never sent again: it may have been taken.
             mac.request(Method::POST, "/api/session-answer", Some(&answer)).await
         }
+        Request::Usage { mac } => mac.get("/api/usage").await,
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }

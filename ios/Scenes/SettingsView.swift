@@ -30,6 +30,7 @@ struct SettingsView: View {
                         Text("When an agent finishes or needs your answer while Cascade isn’t open. They come through iCloud, without the task’s name.")
                     }
                 }
+                UsageSection(connections: connections)
                 Section("Chat") {
                     Stepper("Text size  \(fontSize)", value: $fontSize, in: ChatTextSize.range)
                     Text("Follow conversations on your Mac.")

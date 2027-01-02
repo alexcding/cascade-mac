@@ -31,7 +31,7 @@ import Testing
         let label = String(localized: "Session log")
         #expect(shell.quotaLabel(for: agent.cli, compact: true) == label)
         #expect(shell.quotaLabel(for: agent.cli).contains(label))
-        #expect(SidebarUsageRing(shell: shell, agent: agent).details.contains(label))
+        #expect(SidebarUsageLine(shell: shell, agent: agent).details.contains(label))
         await shell.stop()
     }
 

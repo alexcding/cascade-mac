@@ -96,6 +96,7 @@ impl Surface {
                 tx.release_stick_bottom("chat");
                 tx.settle();
             } else if sent {
+                s.sent();
                 tx.scroll_to_bottom("chat");
             } else if self.near {
                 if self.landed.elapsed().as_secs_f32() < 0.6 {

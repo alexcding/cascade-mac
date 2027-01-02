@@ -164,6 +164,7 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-step", get(super::sync::session_step))
         .route("/api/session-page", get(super::sync::session_page))
         .route("/api/session-agent", get(session_agent))
+        .route("/api/usage", get(usage))
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
@@ -675,6 +676,19 @@ async fn session_agent(State(state): State<AppState>, Query(asked): Query<Sessio
     }
     answer["status"] = crate::agents::status_of(session.cli, session.worktree, session.id).await;
     Ok(Json(answer))
+}
+
+/// What each agent's plan has used, as last read, for a device's Settings: `{agents: {<cli>: {limits}}, refreshing}`. Only the
+/// allowances, as a session's agent readout has them, nothing of this Mac's token counts or costs; and whether they are being read
+/// again now, so a device asks once more when that is done.
+async fn usage(State(state): State<AppState>) -> Json<Value> {
+    let all = crate::usage::get(State(state.clone())).await.0;
+    let refreshing = state.usage.refreshing();
+    let agents: serde_json::Map<String, Value> = all["agents"]
+        .as_object()
+        .map(|agents| agents.iter().map(|(cli, agent)| (cli.clone(), json!({ "limits": agent["limits"] }))).collect())
+        .unwrap_or_default();
+    Json(json!({ "agents": agents, "refreshing": refreshing }))
 }
 
 /// Each project's name and icon, for the label beside a remote session; nothing of its paths,

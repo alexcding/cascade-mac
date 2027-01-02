@@ -1563,7 +1563,7 @@ final class SidebarRowIcon: NSImageView {
         case .label:
             icon.isHidden = true
             if entry.offersAdd {
-                accessory.image = SidebarIcons.projectActionSymbol("folderClosed")
+                accessory.image = SidebarIcons.projectActionSymbol("plus")
                 accessory.toolTip = String(localized: "New Project")
                 accessory.setAccessibilityLabel(accessory.toolTip)
                 settings.image = SidebarIcons.projectActionSymbol("slider.horizontal.3")

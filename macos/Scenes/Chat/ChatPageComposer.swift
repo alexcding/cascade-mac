@@ -89,6 +89,9 @@ import UniformTypeIdentifiers
 
     /// The field on screen, which a view makes and lets go of.
     @ObservationIgnored weak var field: ComposerTextView?
+    /// The `/` and `@` menu on screen with it. It and the field are given the menu and the hint at once, with the keystroke that
+    /// changed them: a turn later, the field drew the new text with the last hint after it ("/re" as "/reiew"), and the menu its last rows.
+    @ObservationIgnored weak var suggestions: ComposerSuggestions?
     /// Tells what the person did; and the files they added.
     @ObservationIgnored var tell: ([String: JSONValue]) -> Void = { _ in }
     @ObservationIgnored var add: (ChatPageFiles) -> Void = { _ in }
@@ -134,6 +137,8 @@ import UniformTypeIdentifiers
         last = (value, cursor, collapsed)
         caret = cursor
         if text != value { text = value }
+        // Text from elsewhere (dictation, a paired phone's draft) is in the field before the hint worked out from it.
+        if let field, field.string != value { (field.delegate as? ChatPageComposerField.Coordinator)?.show(value, caret: cursor) }
         tell(["type": "edit", "text": .string(value), "cursor": .number(Double(cursor)), "collapsed": .bool(collapsed)])
     }
 
@@ -176,8 +181,16 @@ import UniformTypeIdentifiers
         set(\.editable, true)
     }
     func show(action: Action?) { set(\.action, action) }
-    func show(menu: Menu?) { set(\.menu, menu) }
-    func show(hint: String?) { set(\.hint, hint) }
+    func show(menu: Menu?) {
+        guard menu != self.menu else { return }
+        self.menu = menu
+        suggestions?.show(menu)
+    }
+    func show(hint: String?) {
+        guard hint != self.hint else { return }
+        self.hint = hint
+        field?.hint = hint
+    }
     func show(permission: Permission?) { set(\.permission, permission) }
     func show(model: Model?) { set(\.model, model) }
     func show(meter: Meter?) { set(\.meter, meter) }

@@ -11,14 +11,14 @@ import AppKit
         case .editor: EditorSettings.sections(fonts: model.fonts, icons: model.fileIcons, shell: shell)
         case .worktrees: WorktreeSettings.sections(model)
         case .voice: VoiceSettings.sections(voice)
-        case .shortcuts: ShortcutsSettings.sections(model)
+        case .shortcuts: ShortcutsSettings.sections(model, shell: shell)
         case .remote: RemoteSettings.sections(model.remote)
         case .clis: CLISettings.sections(model)
         case .accounts: AgentAccountSettings.sections(model)
         case .system: [ResourceUsageSettings.section(model.resources), DiagnosticsSettings.section(model.diagnostics)]
         case .activity: [FormSection]() // Not a form; `SettingsDetailController` shows it.
         }
-        return GroupedForm(sections + [problem(model), loading(model)])
+        return GroupedForm(sections + [problem(model), loading(model)], widest: Theme.Size.readableColumn)
     }
 
     private static func problem(_ model: SettingsViewModel) -> FormSection {

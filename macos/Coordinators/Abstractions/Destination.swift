@@ -76,13 +76,10 @@ extension Destination {
     /// child coordinator's screens share their coordinator's toolbar, so its screens have none.
     var windowToolbar: WindowToolbar {
         switch self {
-        case .projectsHomeCoordinator(let coordinator):
-            // The page's name leads: its lists and their filters are all on the page itself.
-            return WindowToolbar(
-                leading: [.title(String(localized: "Dashboard"))],
-                // Offline, or while another sheet is up, it would do nothing, so it says so.
-                trailing: [.words("dashboard-new-project", String(localized: "New Project"), symbol: "plus",
-                                  enabled: coordinator.canCreateProject(), priority: .high) { _ in coordinator.newProject() }])
+        case .projectsHomeCoordinator:
+            // The page's name alone: its lists and their filters are all on the page itself, and a new project is the sidebar's
+            // (Projects' + and its menu) and the File menu's.
+            return WindowToolbar(leading: [.title(String(localized: "Dashboard"))])
         case .pullRequestsCoordinator:
             // The page's name leads; its search, filters and Refresh are the page's own.
             return WindowToolbar(leading: [.title(String(localized: "Pull Requests"))])

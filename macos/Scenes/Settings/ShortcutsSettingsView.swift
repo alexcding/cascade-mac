@@ -1,25 +1,41 @@
 import AppKit
 
 /// Settings → Shortcuts: every command's key, grouped as the menu bar groups them, then each
-/// agent's model presets. A combination another command or macOS holds is refused, never taken.
+/// agent's model presets, then the keys the terminal and the chat's box send. A combination another
+/// command or macOS holds is refused, never taken.
 @MainActor enum ShortcutsSettings {
-    static func sections(_ model: SettingsViewModel, registry: ShortcutRegistry = .shared) -> [FormSection] {
+    static func sections(_ model: SettingsViewModel, shell: ShellStore, registry: ShortcutRegistry = .shared) -> [FormSection] {
         let hint = String(localized: "Click a shortcut, then press the new combination. Delete clears it.")
         let restore = PressButton(String(localized: "Restore Defaults"), press: {}).named("settings-shortcuts-reset")
         let row = FormRow(String(localized: "Keyboard shortcuts"), about: hint, [restore]), top = FormSection(rows: [row])
         let reject: (String?) -> Void = { [weak row] in row?.about = $0 ?? hint }
         restore.press = { registry.resetAll(); reject(nil) }
         top.follow { restore.isEnabled = registry.hasCustom }
-        let groups = ShortcutGroup.allCases.map { group in
+        // The ten session keys are one row while none has a key of its own.
+        let sessionsOwn = ShellCommand.allCases.contains { $0.sessionIndex != nil && registry.isCustom($0) }
+        let groups = ShortcutGroup.allCases.compactMap { group -> FormSection? in
+            let listed = group.commands.filter { listed($0, registry: registry) && (sessionsOwn || $0.sessionIndex == nil) }
+            guard !listed.isEmpty else { return nil }
             let section = FormSection(String(localized: String.LocalizationValue(group.rawValue)))
-            for command in group.commands {
+            for command in listed {
                 let controls = controls(command, registry: registry, catalogs: { [weak model] in model?.agentCatalogs ?? [:] }, in: section, rejected: reject)
                 section.add(FormRow(command.title, controls))
+            }
+            if group == .go, !sessionsOwn {
+                section.add(FormRow(String(localized: "Show Session 1–10"), about: String(localized: "The sessions as the sidebar lists them."),
+                                    [NSTextField.line(String(localized: "⌘1 … ⌘0"))]))
             }
             return section
         }
         // An agent whose models have not been read yet has no section.
         return [top] + groups + SessionAgent.allCases.compactMap { agent in agent.driver.map { presets(agent, name: $0.name, model: model) } }
+            + [TerminalKeybindsSection(shell: shell), .problem({ shell.settingsError })]
+    }
+
+    /// The browser's keys are not listed: they keep their defaults (⌘F, ⌥⌘R), and the page's own buttons and the menus do the rest.
+    /// One someone already gave a key of their own stays listed, so it can be changed or taken off.
+    static func listed(_ command: ShellCommand, registry: ShortcutRegistry) -> Bool {
+        command.group != .browser || registry.isCustom(command)
     }
 
     /// A command's key, and what puts its default back once it has one of its own.

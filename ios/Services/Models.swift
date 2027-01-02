@@ -284,3 +284,13 @@ enum SessionAgent: String, CaseIterable {
         }
     }
 }
+
+/// What each agent's plan has used on a Mac (`GET /api/usage`), by its CLI: nil where the agent says nothing of it.
+struct MacUsage: Decodable, Equatable, Sendable {
+    struct Agent: Decodable, Equatable, Sendable {
+        let limits: SessionAgentReadout.Limits?
+    }
+    let agents: [String: Agent]
+    /// The Mac is reading its agents again: ask once more in a moment. Nil from a Mac that does not say.
+    let refreshing: Bool?
+}

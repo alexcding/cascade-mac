@@ -39,6 +39,9 @@ final class ConnectionsViewModel {
 
     func mac(_ id: String) -> PairedMac? { macs.first { $0.id == id } }
 
+    /// What each agent's plan has used on `mac`, for Settings.
+    func usage(on mac: PairedMac) async throws -> MacUsage { try await remote.usage(on: mac) }
+
     func load() async {
         loading = true
         defer { loading = false }

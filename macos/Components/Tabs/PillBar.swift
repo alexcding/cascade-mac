@@ -182,6 +182,10 @@ final class PillBar: NSView {
             super.init(frame: .zero)
             isBordered = false
             setButtonType(.momentaryChange)
+            // One line, cut short where there is no room: a label never wraps onto a second.
+            cell?.wraps = false
+            cell?.usesSingleLineMode = true
+            cell?.lineBreakMode = .byTruncatingTail
             target = self
             action = #selector(pressed)
         }
@@ -209,14 +213,21 @@ final class PillBar: NSView {
             }
             let text = NSMutableAttributedString(string: segment.title, attributes: [
                 .font: NSFont.systemFont(ofSize: size, weight: .medium), .foregroundColor: chosen ? NSColor.labelColor : ink.ink2.nsColor])
+            defer { text.addAttribute(.paragraphStyle, value: Self.oneLine, range: NSRange(location: 0, length: text.length)); attributedTitle = text }
             func add(_ words: String, _ color: NSColor) { text.append(NSAttributedString(string: "  " + words, attributes: [.font: font, .foregroundColor: color])) }
             if let count = segment.count { add(count.formatted(), chosen ? ink.ink2.nsColor : ink.ink3.nsColor) }
             if let added = segment.added { add("+" + added.formatted(), ink.success.nsColor) }
             if let removed = segment.removed { add("−" + removed.formatted(), ink.danger.nsColor) }
-            attributedTitle = text
             textWidth = ceil(text.size().width)
             name(text.string, chosen: chosen, identifier: identifier)
         }
+
+        private static let oneLine: NSParagraphStyle = {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            style.lineBreakMode = .byTruncatingTail
+            return style
+        }()
 
         private func name(_ words: String, chosen: Bool, identifier: String) {
             describe(words, identifier: identifier)

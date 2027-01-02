@@ -178,11 +178,14 @@ final class GroupedForm: NSView {
     private let page = Page()
     private let scroll = NSScrollView()
     static let inset: CGFloat = 20
+    /// The widest a card gets: nil follows the window; a number holds the cards to it, centred, as a project's page is held.
+    private let widest: CGFloat?
 
-    init(_ sections: [FormSection] = []) {
+    init(_ sections: [FormSection] = [], widest: CGFloat? = nil) {
+        self.widest = widest
         super.init(frame: .zero)
         page.orientation = .vertical
-        page.alignment = .leading
+        page.alignment = widest == nil ? .leading : .centerX
         page.spacing = 10
         page.detachesHiddenViews = true
         page.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset, right: Self.inset)
@@ -203,7 +206,13 @@ final class GroupedForm: NSView {
         // A heading stands clear of the card before it.
         if section.headed, let last = page.arrangedSubviews.last { page.setCustomSpacing(30, after: last) }
         page.addArrangedSubview(section)
-        section.widthAnchor.constraint(equalTo: page.widthAnchor, constant: -2 * Self.inset).isActive = true
+        let full = section.widthAnchor.constraint(equalTo: page.widthAnchor, constant: -2 * Self.inset)
+        if let widest {
+            // Under the window's own hold on its size, or the cards would hold the window narrow.
+            full.priority = .dragThatCannotResizeWindow
+            section.widthAnchor.constraint(lessThanOrEqualToConstant: widest).isActive = true
+        }
+        full.isActive = true
         return section
     }
     func removeAll() { page.arrangedSubviews.forEach { $0.removeFromSuperview() } }

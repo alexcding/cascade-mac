@@ -46,6 +46,9 @@ pub struct Chat {
     copied: Option<(String, std::time::Instant)>,
     step: u32,
     moving: bool,
+    /// The message the person just sent, which rises out of the message box as it comes, as ChatGPT's and Claude's do (`sent`),
+    /// and when: only for a moment, so the row drawn again later, scrolled back to, comes without it.
+    arriving: Option<(String, std::time::Instant)>,
     tell: Rc<dyn Fn(u8, &str)>,
     images: Rc<rune::ImageCache>,
     // ImageCache stores weak references. Retain each row's handles across the
@@ -87,6 +90,7 @@ impl Chat {
             copied: None,
             step: 0,
             moving: false,
+            arriving: None,
             tell: Rc::new(tell),
             pictures: Default::default(),
             math: rune_kit::math::Client::default(),
@@ -167,7 +171,19 @@ impl Chat {
         let mut revisions = Vec::with_capacity(items.len());
         let mut marks: Vec<Mark> = vec![];
         for (row, item) in items.iter().enumerate() {
-            let i = old.remove(&item.id);
+            // A message shown as sending and now in the thread is the same message under another id: it keeps its mount, and
+            // does not come again.
+            let mut i = old.remove(&item.id);
+            if i.is_none()
+                && let Some(text) = item.user_text()
+                && let Some((id, j)) = old
+                    .iter()
+                    .find(|(id, j)| id.starts_with(crate::output::SENDING) && self.items[**j].user_text() == Some(text))
+                    .map(|(id, j)| (id.to_string(), *j))
+            {
+                old.remove(&id);
+                i = Some(j);
+            }
             keys.push(match i {
                 Some(i) => self.keys[i].clone(),
                 None => {
@@ -296,20 +312,33 @@ impl Chat {
         let key = self.keys[i].as_str();
         let math = item.markdown().is_some_and(rune_kit::math::may_have_math);
         let version = math.then(|| rune_kit::math::version(key));
-        rune::memo(key, (self.revisions[i], tick, version), || {
+        let arriving = self.arriving.as_ref().is_some_and(|(sent, at)| sent == key && at.elapsed() < Self::ARRIVAL);
+        rune::memo(key, (self.revisions[i], tick, version, arriving), || {
             let body = if math {
                 rune_kit::math::collect(key, || self.body(i))
             } else {
                 self.body(i)
             };
-            col()
+            let row = col()
                 .w_full()
                 // On the Mac that room is the list's, over its first message whichever that is (`Chat::top`).
                 .pt(if i == 0 && self.metrics.touch { 12. * u } else { 0. })
                 .pb(item.gap * u)
-                .child(body)
+                .child(body);
+            // From behind the message box, where it was written, fading in as it rises; only as it is first drawn.
+            if arriving { row.transition(rune::Transition::offset(0., self.rise()).combined(rune::Transition::opacity())) } else { row }
         })
     }
+    /// How far a message sent rises: from the message box's top, under it, to its place over the box.
+    fn rise(&self) -> f32 {
+        (self.covered.1 * 0.5).clamp(24. * self.metrics.unit, 96. * self.metrics.unit)
+    }
+    /// The person's message just sent, the last of theirs, to rise as it comes.
+    pub(crate) fn sent(&mut self) {
+        self.arriving = self.items.iter().rposition(|row| row.is_user()).map(|i| (self.keys[i].clone(), std::time::Instant::now()));
+    }
+    /// How long a message sent is one arriving: long enough for the thread to bring its own row in its place.
+    const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(2);
 }
 /// What is before the first message there is here, on the Mac: the iPhone says it in its scroll view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -713,6 +742,40 @@ mod tests {
         }
     }
 
+    /// A message sent rises out of the message box, fading in, as the conversation glides up under it; and once the thread has it,
+    /// it is the same row, not drawn again.
+    #[test]
+    fn a_sent_message_rises_from_the_box_and_stays_when_the_thread_has_it() {
+        let size = (800., 600.);
+        let run = |rises: bool| {
+            let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+            chat.configure(size, false, 0xffffff, 14.);
+            chat.set((0..40).map(question).collect(), true);
+            let mut rt = rune::Runtime::new(chat, view, size, rune::Env::default());
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));
+            for _ in 0..60 { rt.frame(1. / 60.); }
+            let sending = Item { id: format!("{}x", crate::output::SENDING), ..question(40) };
+            rt.update(|s, tx| {
+                s.set((0..40).map(question).chain([sending.clone()]).collect(), false);
+                if rises { s.sent() }
+                tx.scroll_to_bottom("chat")
+            });
+            let key = rt.state.keys[40].clone();
+            let mut places = vec![];
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+                places.push(rt.presented(&key).unwrap().0[1]);
+            }
+            (rt, key, places)
+        };
+        let (_, _, still) = run(false);
+        let (mut rt, key, places) = run(true);
+        assert!(places[0] > still[0] + rt.state.rise() * 0.5, "{places:?} against {still:?}");
+        assert!((places[places.len() - 1] - still[still.len() - 1]).abs() < 0.5, "lands where it would: {places:?}");
+        assert!(places.windows(2).all(|w| w[1] <= w[0] + 0.5), "{places:?}");
+        rt.update(|s, _| s.set((0..41).map(question).collect(), false));
+        assert_eq!(rt.state.keys[40], key);
+    }
     #[test]
     fn a_rail_jump_keeps_its_message_key_when_older_messages_arrive() {
         let mut chat = Chat::new(Metrics::MAC, |_, _| {});

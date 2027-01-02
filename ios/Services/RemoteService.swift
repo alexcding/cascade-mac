@@ -55,6 +55,8 @@ protocol RemoteServing: Sendable {
     func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply
     /// What a task's agent runs on and has used; with what it can switch to when `models`.
     func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout
+    /// What each agent's plan has used on the Mac.
+    func usage(on mac: PairedMac) async throws -> MacUsage
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) async throws -> Transcript
     /// `files` are those `sendFile` took to the Mac before.
@@ -277,6 +279,10 @@ struct RemoteService: RemoteServing {
 
     func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout {
         try await perform(Request(op: "agent", mac: mac, task: task, models: models))
+    }
+
+    func usage(on mac: PairedMac) async throws -> MacUsage {
+        try await perform(Request(op: "usage", mac: mac))
     }
 
     func answer(on mac: PairedMac, _ answer: AgentAnswer) async throws {

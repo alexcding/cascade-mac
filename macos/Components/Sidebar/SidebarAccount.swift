@@ -80,7 +80,7 @@ final class SidebarAccountButton: NSButton {
     @objc private func pressed() {
         if drop.isOpen { return drop.close() }
         drop.open(SidebarAccountMenu(shell: shell, settings: settings, sidebarWidth: superview?.bounds.width ?? bounds.width,
-                                     dismiss: { [weak self] in self?.drop.close() }), under: anchor, style: .glass)
+                                     dismiss: { [weak self] in self?.drop.close() }), under: anchor, style: .card)
         shell.refreshProfile(look: true)
         shell.refreshUsage()
     }
@@ -91,6 +91,8 @@ final class SidebarAccountMenu: NSView {
     private let dismiss: () -> Void
     private let openURL: (URL) -> Void
     private var rows: [Row] = []
+    /// Each agent's line, over the actions.
+    private(set) var usage: [SidebarUsageLine] = []
     private var highlighted: Action? { didSet { for row in rows { row.lit = row.shows == highlighted } } }
 
     static let inset = SidebarRowView.plateInset
@@ -124,18 +126,22 @@ final class SidebarAccountMenu: NSView {
         self.dismiss = dismiss
         self.openURL = openURL
         super.init(frame: .zero)
-        let column = ColumnStack(insets: NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0))
+        // What each agent's plan has used, then what it does: a card's list, as a web app's account menu has it.
+        let column = ColumnStack(insets: NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0))
+        usage = AgentDrivers.all.map { SidebarUsageLine(shell: shell, agent: $0) }
+        usage.forEach { column.add($0) }
         rows = Action.allCases.map { action in
             Row(action, hover: { [weak self] inside in
                 if inside { self?.highlighted = action } else if self?.highlighted == action { self?.highlighted = nil }
             }, press: { [weak self] in self?.choose(action) })
         }
+        if !usage.isEmpty {
+            let gap = NSView(), line = NSBox()
+            line.boxType = .separator
+            line.pin(to: gap, insets: NSEdgeInsets(top: 4, left: 16, bottom: 4, right: 16))
+            column.add(gap).heightAnchor.constraint(equalToConstant: 9).isActive = true
+        }
         rows.forEach { column.add($0) }
-        let gap = NSView(), line = NSBox()
-        line.boxType = .separator
-        line.pin(to: gap, insets: NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12))
-        column.add(gap).heightAnchor.constraint(equalToConstant: 9).isActive = true
-        column.add(SidebarUsageRow(shell: shell))
         column.pin(to: self)
         widthAnchor.constraint(equalToConstant: sidebarWidth - 2 * Self.inset).isActive = true
     }
@@ -213,28 +219,13 @@ final class SidebarAccountMenu: NSView {
     }
 }
 
-/// Both usage indicators share one compact row.
-final class SidebarUsageRow: NSView {
-    let rings: [SidebarUsageRing]
-
-    init(shell: ShellStore) {
-        rings = AgentDrivers.all.map { SidebarUsageRing(shell: shell, agent: $0) }
-        super.init(frame: .zero)
-        let row = NSStackView(views: rings)
-        row.spacing = 6
-        row.distribution = .fillEqually
-        row.pin(to: self, insets: NSEdgeInsets(top: 5, left: 16, bottom: 5, right: 16))
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
-/// What is left of an agent's plan: a ring for its session, and the figure beside it.
-final class SidebarUsageRing: NSView {
+/// What an agent's plan has used, as one of the menu's lines: its name, and the share used at the end.
+final class SidebarUsageLine: NSView {
     let agent: any AgentDriver
     private let shell: ShellStore
-    private let ring = Ring()
-    private let title = NSTextField.line(font: .systemFont(ofSize: 12, weight: .medium))
-    private let figure = NSTextField.line(font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular), color: .secondaryLabelColor)
+    private let icon = NSImageView()
+    private let title = NSTextField.line(font: SidebarMetrics.navigationFont)
+    private let figure = NSTextField.line(font: SidebarMetrics.navigationFont, color: .secondaryLabelColor)
     private var observing: Observing?
 
     struct Allowance {
@@ -246,24 +237,20 @@ final class SidebarUsageRing: NSView {
         self.shell = shell
         self.agent = agent
         super.init(frame: .zero)
-        let words = NSStackView(views: [title, figure])
-        words.orientation = .vertical
-        words.alignment = .leading
-        words.spacing = 0
-        words.setClippingResistancePriority(.init(1), for: .vertical)
-        let row = NSStackView(views: [ring, words])
-        row.spacing = 7
-        row.detachesHiddenViews = true
-        row.pin(to: self)
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
-        ring.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        ring.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        icon.image = Self.bars
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        figure.alignment = .right
+        figure.setContentCompressionResistancePriority(.required, for: .horizontal)
+        [icon, title, figure].forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         observing = Observing { [weak self] in self?.show() }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { observing?.end() }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 34) }
     override func accessibilityChildren() -> [Any]? { [] }
 
     var allowances: [Allowance] {
@@ -281,7 +268,27 @@ final class SidebarUsageRing: NSView {
         }
     }
 
-    var ringPercentage: Double? { allowances.first?.remaining }
+    /// Three thin bars, short, tall and between: no symbol draws them as lines.
+    private static let bars: NSImage = {
+        let side = SidebarMetrics.glyphSide
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            SidebarPalette.text2.setStroke()
+            for (x, height) in [(0.22, 0.42), (0.5, 0.78), (0.78, 0.58)] {
+                let bar = NSBezierPath()
+                bar.lineWidth = 1.5
+                bar.lineCapStyle = .round
+                let left = rect.width * x, foot = rect.height * 0.14
+                bar.move(to: NSPoint(x: left, y: foot))
+                bar.line(to: NSPoint(x: left, y: foot + rect.height * height))
+                bar.stroke()
+            }
+            return true
+        }
+        return image
+    }()
+
+    /// The share used of the allowance nearest its end, as the line shows it: the one that would stop the agent first.
+    var used: Int? { allowances.map(\.remaining).min().map { Int((100 - $0).rounded()) } }
 
     var details: String {
         let shared = shell.accountUsage(for: agent.cli) != nil
@@ -297,36 +304,25 @@ final class SidebarUsageRing: NSView {
     }
 
     private func show() {
-        let left = ringPercentage
-        title.stringValue = left == nil && shell.accountUsage(for: agent.cli) != nil
-            ? String(localized: "All accounts") : shell.quotaLabel(for: agent.cli, compact: true)
+        // With no allowance to show, the cost beside it is every account's.
+        title.stringValue = used == nil && shell.accountUsage(for: agent.cli) != nil
+            ? "\(agent.shortName) · \(String(localized: "All accounts"))" : shell.quotaLabel(for: agent.cli)
         toolTip = details
-        ring.isHidden = left == nil
-        ring.part = (left ?? 0) / 100
-        ring.color = agent.sidebarTint
-        ring.lit = (left ?? 100) <= 10 ? Theme.palette.warn.nsColor : agent.sidebarTint
-        figure.stringValue = if let first = allowances.first { "\(Int(first.remaining.rounded()))% \(first.title)" }
+        figure.stringValue = if let used { String(localized: "\(used)% used") }
             else if let usage = shell.usage?.usage(of: agent.cli) { String(localized: "\(UsageStats.money(usage.cost)) today") }
             else { "—" }
+        figure.textColor = (used ?? 0) >= 90 ? Theme.palette.warn.nsColor : .secondaryLabelColor
         setAccessibilityLabel(details)
+        needsLayout = true
     }
 
-    private final class Ring: NSView {
-        var part = 0.0 { didSet { needsDisplay = true } }
-        var color = NSColor.clear { didSet { needsDisplay = true } }
-        var lit = NSColor.clear { didSet { needsDisplay = true } }
-        override func draw(_ dirty: NSRect) {
-            let line: CGFloat = 2.5, centre = NSPoint(x: bounds.midX, y: bounds.midY), radius = bounds.width / 2 - line / 2
-            let track = NSBezierPath(ovalIn: bounds.insetBy(dx: line / 2, dy: line / 2)), arc = NSBezierPath()
-            track.lineWidth = line
-            color.withAlphaComponent(0.2).setStroke()
-            track.stroke()
-            guard part > 0 else { return }
-            arc.appendArc(withCenter: centre, radius: radius, startAngle: 90, endAngle: 90 - 360 * min(1, part), clockwise: true)
-            arc.lineWidth = line
-            arc.lineCapStyle = .round
-            lit.setStroke()
-            arc.stroke()
-        }
+    /// Where a row of the menu has its icon and words (`SidebarAccountMenu.Row`), the figure at the end.
+    override func layout() {
+        super.layout()
+        let slot = 10 + SidebarMetrics.leading, x = slot + SidebarMetrics.iconSlot + SidebarMetrics.iconGap - 2, end = bounds.width - 16
+        icon.frame = NSRect(x: slot, y: 0, width: SidebarMetrics.iconSlot, height: bounds.height)
+        let wide = ceil(figure.fittingSize.width), tall = ceil(figure.fittingSize.height)
+        figure.frame = NSRect(x: end - wide, y: (bounds.height - tall) / 2, width: wide, height: tall)
+        title.frame = NSRect(x: x, y: (bounds.height - tall) / 2, width: max(0, end - wide - 8 - x), height: tall)
     }
 }

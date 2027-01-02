@@ -98,6 +98,8 @@ type Then = Box<dyn FnOnce(&mut Review, std::result::Result<Value, String>)>;
 
 /// How the app names the worktree's own changes as a head, followed by their revision.
 const WORKTREE: &str = "WORKTREE";
+/// Where the local changes' bar begins: after the app's button beside it, 8 points in and 28 wide, and a gap.
+const LOCAL_LEAD: f32 = 48.;
 
 pub struct Review {
     tell: Tell,
@@ -183,6 +185,10 @@ pub struct Review {
     revision: u64,
     focus: Option<String>,
     jump: Option<(String, f32)>,
+    /// How far down the diff is read, as its host last told it (`scrolled`), and where it was left for each thing it showed
+    /// before: the working changes, or a commit. Going back to one goes back to its place.
+    read_at: f32,
+    places: HashMap<String, f32>,
     flash_until: Option<std::time::Instant>,
     ahead_at: Option<std::time::Instant>,
     later: Option<std::time::Instant>,
@@ -286,6 +292,8 @@ impl Review {
             revision: 0,
             focus: None,
             jump: None,
+            read_at: 0.,
+            places: HashMap::new(),
             flash_until: None,
             ahead_at: None,
             later: None,
@@ -432,7 +440,27 @@ impl Review {
         }
     }
 
+    /// Where the diff is read now, told by its host before each change, so it is known when another thing takes its place.
+    pub fn scrolled(&mut self, y: f32) {
+        self.read_at = y;
+    }
+    /// What a place in the diff is kept for: the working changes whatever their revision, or one head.
+    fn place_of(head: &str) -> &str {
+        if head.starts_with(WORKTREE) { WORKTREE } else { head }
+    }
+
     fn take(&mut self, changes: Changes) {
+        // Another thing shown in its place (the working changes, a commit) keeps where this one was read, and is shown where it was.
+        // Local alone: a pull request's new head is the same pull request, read on where it was.
+        if let Some(before) = self.data.as_ref().filter(|before| before.local && changes.local) {
+            let (from, to) = (Self::place_of(&before.pull.head_ref_oid), Self::place_of(&changes.pull.head_ref_oid));
+            if from != to {
+                self.places.insert(from.to_string(), self.read_at);
+                let y = self.places.get(to).copied().unwrap_or(0.);
+                self.read_at = y;
+                self.jump = Some(("patch".into(), y));
+            }
+        }
         let before = self.data.take();
         let moved = before.as_ref().is_some_and(|b| b.pull.head_ref_oid != changes.pull.head_ref_oid);
         if moved && self.range.is_some() && before.as_ref().is_some_and(|b| b.pull.commits != changes.pull.commits) {
@@ -905,6 +933,8 @@ impl Review {
             .gap(8.)
             .h(44.)
             .px(px(MARGIN))
+            // The app's button that hides its panel stands at the start (`CodeController.toggleRoom`).
+            .pl(px(LOCAL_LEAD))
             .bg(h.page)
             .child(div().min_w_0().truncate().text_size(14.).font_weight(600.).text_color(h.fg).child(data.pull.head_ref_name.clone()))
             .when(self.loading, |d| d.child(div().text_size(12.).text_color(h.muted).child("Loading…")))
@@ -1496,7 +1526,7 @@ impl Review {
             if key.is_empty() { tx.blur() } else { tx.focus_when_shown(key, false) }
         }
         if let Some((key, y)) = self.jump.take() {
-            if key == "patch" { tx.scroll_to_instant(key, 0., 0.) } else { tx.scroll_key_to(key, y) }
+            if key == "patch" { tx.scroll_to_instant(key, 0., y) } else { tx.scroll_key_to(key, y) }
         }
         tx.instant();
     }

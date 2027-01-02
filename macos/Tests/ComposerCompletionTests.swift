@@ -210,3 +210,46 @@ private actor SlowCommands {
     #expect(shown() == ["new"])
     #expect(await commands.reads == 2)
 }
+
+/// A letter deleted from a command: the view is told at once, with the hint for the text as it is now. A turn later, the field was
+/// drawn once with the last hint after the new text ("/re" as "/reiew").
+@MainActor @Test func aDeletedLetterGivesItsHintWithTheKeystroke() async throws {
+    let start = await Start()
+    var told: [String?] = []
+    start.coordinator.reported = { told.append(start.model.completion.hint) }
+    start.type("/rev")
+    #expect(try await start.menu() == ["Review", "Code Review"])
+    told = []
+    start.text.deleteBackward(nil)
+    #expect(start.text.string == "/re")
+    #expect(told.last == "view", "told with the keystroke, already worked out")
+}
+
+/// A terminal keybind does in the message box what its bytes do at a shell's prompt: the defaults' ESC Return starts a line and ^U
+/// clears one, ^W takes a word back, ^A goes to the line's start, text is typed, and Return sends.
+@MainActor @Test func aTerminalKeybindEditsTheMessageAsAtAShellsPrompt() throws {
+    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+    view.string = "hello big world"
+    view.setSelectedRange(NSRange(location: 15, length: 0))
+    var sent = 0
+    func type(_ binding: String) throws {
+        ComposerKeybinds.type(try #require(TerminalStyle.bytes(binding)), in: view) { sent += 1 }
+    }
+    try type(#"\x17"#)
+    #expect(view.string == "hello big ")
+    try type(#"\x15"#)
+    #expect(view.string == "")
+    try type(#"one\x1b\rtwo"#)
+    #expect(view.string == "one\ntwo")
+    try type(#"\x01"#)
+    #expect(view.selectedRange().location == 4)
+    try type(#"\r"#)
+    #expect(sent == 1 && view.string == "one\ntwo")
+    // The kitty keyboard's Shift-Return and xterm's Option-Left; one the box cannot do is not done at all, so the key keeps its own.
+    #expect(ComposerKeybinds.steps(try #require(TerminalStyle.bytes(#"\x1b[13;2u"#))) == [.newline])
+    #expect(ComposerKeybinds.steps(try #require(TerminalStyle.bytes(#"\x1b[1;3D"#))) == [.command(#selector(NSResponder.moveWordLeft(_:)))])
+    for unknown in [#"\x1b[5~"#, #"x\x07"#, #"\x1bq"#] {
+        #expect(!ComposerKeybinds.type(try #require(TerminalStyle.bytes(unknown)), in: view) { sent += 1 }, "\(unknown)")
+    }
+    #expect(view.string == "one\ntwo" && sent == 1)
+}

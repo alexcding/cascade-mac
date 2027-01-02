@@ -49,21 +49,27 @@ import AppKit
         box.add = { [weak self] files in self?.add(files) }
         box.begin(placeholder: placeholder, takesFiles: takesFiles, filesLabel: String(localized: "Add files or folders"))
         followMenu()
-        if session.draft.isEmpty { refresh() } else { replace(session.draft); completion.hide() }
+        if session.draft.isEmpty { refresh() } else { replace(session.draft); hideMenu() }
     }
 
     /// The menu's rows come when they are read.
     private func followMenu() {
-        withObservationTracking { box.show(menu: completion.menu); box.show(hint: completion.hint) } onChange: { [weak self] in
+        withObservationTracking { showMenu() } onChange: { [weak self] in
             Task { @MainActor in if let self, !self.closed { self.followMenu() } }
         }
     }
+
+    private func showMenu() { box.show(menu: completion.menu); box.show(hint: completion.hint) }
+    /// Text put back in the box offers no menu: taken down at once, as `replace` put it up at once.
+    private func hideMenu() { completion.hide(); showMenu() }
 
     private var hasContent: Bool { !files.isEmpty || !box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// A terminal takes a message mid-turn: Send stands in Stop's place while there is one.
     private func refresh() {
         session.keep(box.text)
+        // With the text it was worked out from, not a turn after it (`followMenu` is told only once the change is made).
+        showMenu()
         box.show(action: running && !hasContent
             ? .init(kind: .stop, enabled: true, busy: false, label: String(localized: "Stop"))
             : resumes && !hasContent ? .init(kind: .resume, enabled: true, busy: false, label: String(localized: "Resume"))
@@ -178,7 +184,7 @@ import AppKit
     private func clear() {
         files = []; thumbnails = [:]; recalled = nil
         replace("")
-        completion.hide()
+        hideMenu()
     }
 
     /// Something asked of the conversation could not be done.
@@ -210,7 +216,7 @@ import AppKit
             self.thumbnails[file.id.uuidString] = NSImage(contentsOfFile: ChatAttachmentReader.unescape(file.path))
         }
         replace([text, box.text].filter { !$0.isEmpty }.joined(separator: "\n"))
-        completion.hide()
+        hideMenu()
     }
 
     // MARK: Files

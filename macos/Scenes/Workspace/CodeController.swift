@@ -208,8 +208,9 @@ enum CodeSection: String, CaseIterable {
     func choose(_ id: String) { review.choose(id) }
 }
 
-/// Code's one view: what is shown on the leading side, and on the trailing side a panel with Changes, History and Files
-/// in one switch over the changed files, the commits or the worktree's files, and the commit box under the changes.
+/// Code's one view: on the leading side a panel with Changes, History and Files in one switch over the changed files, the commits
+/// or the worktree's files, and the commit box under the changes; beside it what is shown. A button at the top of what is shown
+/// hides the panel and brings it back, as the Pull Requests page's does its files, and the choice is kept.
 @MainActor final class CodeController: NSViewController {
     private let context: WorkspaceContext
     private let model: SessionWorkspaceViewModel
@@ -235,6 +236,7 @@ enum CodeSection: String, CaseIterable {
 
     override func loadView() {
         let root = Root(middle: middle, panel: panel)
+        root.toggled = { UserDefaults.standard.set(!$0, forKey: Self.panelHiddenKey) }
         // Hidden, it follows nothing, so what it lists is there as it was when it is gone back to; shown, it looks again.
         root.hid = { [weak self] in self?.pickedFiles = false; self?.following?.end(); self?.following = nil }
         root.unhid = { [weak self] in self?.follow() }
@@ -242,10 +244,19 @@ enum CodeSection: String, CaseIterable {
         panel.sections.select = { [weak self] id in CodeSection(rawValue: id).map { self?.go(to: $0) } }
         panel.commit = { [weak self] in self?.commit($0) }
         follow()
+        var asked = model.history?.findRequest, asker = model.history.map(ObjectIdentifier.init)
         observing = [
             // What the view draws is read again when the worktree's changes or the chosen commit are.
             Observing(changed: { [weak self] in self?.model.diff?.snapshot }) { [weak self] _ in self?.reread(.changes) },
             Observing(changed: { [weak self] in self?.model.history?.detail?.meta.sha }) { [weak self] _ in self?.reread(.history) },
+            // Find puts the keyboard in History's search, which is in the panel: a hidden panel comes back for it.
+            Observing(changed: { [weak self] in self?.model.history?.findRequest }) { [weak self, weak root] request in
+                // Not for the request there already as it is loaded, or a history made later: only one asked of the same history.
+                let owner = self?.model.history.map(ObjectIdentifier.init)
+                defer { (asked, asker) = (request, owner) }
+                guard owner == asker, request != asked, request != nil else { return }
+                root?.reveal()
+            },
         ]
     }
 
@@ -378,26 +389,79 @@ enum CodeSection: String, CaseIterable {
 
     isolated deinit { observing.forEach { $0.end() }; following?.end() }
 
+    static let panelHiddenKey = "codePanelHidden"
+    /// Where the button that hides the panel stands at the top of what is shown, which leaves it the room (`FilesColumn`, and the
+    /// changes' own bar, `review/mod.rs` `local_toolbar`).
+    static let toggleRoom: CGFloat = 36
+
     /// The panel keeps its width, 260 points, and gives it up only where the middle would have less than it: nothing is ever
     /// drawn over anything else.
     private final class Root: PaintedView {
         var hid: () -> Void = {}
         var unhid: () -> Void = {}
+        /// The panel was shown or hidden with the button.
+        var toggled: (Bool) -> Void = { _ in }
         private let middle: NSView, panel: NSView
+        private lazy var toggle = PanelToggle { [weak self] in self?.flip() }
+        private var panelShown = !UserDefaults.standard.bool(forKey: CodeController.panelHiddenKey)
+        /// The panel is sliding in or out: the frames are the animation's until it ends.
+        private var sliding = false
         init(middle: NSView, panel: NSView) {
             self.middle = middle; self.panel = panel
             super.init(.windowBackgroundColor)
-            [middle, panel].forEach(addSubview)
+            clipsToBounds = true
+            [middle, panel, toggle].forEach(addSubview)
+            toggle.on = panelShown
         }
+        /// The panel slides in from the leading edge or out past it, and what is shown slides beside it, at the wider of its two widths
+        /// while it moves: it is laid out again once, not at every step (the narrower width is taken before it slides in, the
+        /// wider after it slides out, so nothing is left bare while it moves).
+        private func flip() {
+            guard !sliding else { return }
+            panelShown.toggle()
+            if !panelShown { panel.letGoOfKeyboard() }
+            toggle.on = panelShown
+            toggled(panelShown)
+            guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { needsLayout = true; return }
+            let width = panelWidth, height = bounds.height
+            sliding = true
+            panel.isHidden = false
+            panel.frame = NSRect(x: panelShown ? -width : 0, y: 0, width: width, height: height)
+            // Hiding, what is shown takes the whole width now, its end past the edge; showing, it keeps it until the panel is in.
+            middle.frame = NSRect(x: panelShown ? 0 : width, y: 0, width: bounds.width, height: height)
+            middle.layoutSubtreeIfNeeded()
+            let lead = panelShown ? width : 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = true
+                panel.animator().setFrameOrigin(NSPoint(x: panelShown ? 0 : -width, y: 0))
+                middle.animator().setFrameOrigin(NSPoint(x: lead, y: 0))
+                toggle.animator().setFrameOrigin(NSPoint(x: lead + 8, y: toggle.frame.minY))
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sliding = false
+                    self.needsLayout = true
+                }
+            }
+        }
+        /// Shows the panel, if the button hid it.
+        func reveal() { if !panelShown { flip() } }
+        private var panelWidth: CGFloat { min(260, max(0, (bounds.width / 2).rounded())) }
         override var isFlipped: Bool { true }
         override func viewDidHide() { super.viewDidHide(); hid() }
         override func viewDidUnhide() { super.viewDidUnhide(); unhid() }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { hid() } else if !isHiddenOrHasHiddenAncestor { unhid() } }
         override func layout() {
             super.layout()
-            let width = min(260, max(0, (bounds.width / 2).rounded()))
-            panel.frame = NSRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
-            middle.frame = NSRect(x: 0, y: 0, width: bounds.width - width, height: bounds.height)
+            guard !sliding else { return }
+            let width = panelShown ? panelWidth : 0
+            panel.isHidden = !panelShown
+            panel.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+            middle.frame = NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height)
+            let side = PanelToggle.side
+            toggle.frame = NSRect(x: width + 8, y: ((TabRow.height - side) / 2).rounded(), width: side, height: side)
         }
     }
 }
@@ -415,7 +479,8 @@ enum CodeSection: String, CaseIterable {
     override var isFlipped: Bool { true }
     override func layout() {
         super.layout()
-        tabs.frame = NSRect(x: 0, y: 0, width: bounds.width, height: TabRow.height)
+        let room = CodeController.toggleRoom
+        tabs.frame = NSRect(x: room, y: 0, width: max(0, bounds.width - room), height: TabRow.height)
         rule.frame = NSRect(x: 0, y: tabs.frame.maxY, width: bounds.width, height: Theme.Size.hairline)
         file.frame = NSRect(x: 0, y: rule.frame.maxY, width: bounds.width, height: max(0, bounds.height - rule.frame.maxY))
     }
@@ -426,8 +491,9 @@ enum CodeSection: String, CaseIterable {
     let sections = PillBar(label: String(localized: "Code"), identifier: "code-section")
     var commit: (GitChangesActions.Action) -> Void = { _ in }
     private let rule = PaintedView(Theme.palette.border.nsColor)
-    private var list: NSView?
-    private var listKey: String?
+    /// Each section's list, kept while another is up, so going back finds it where it was scrolled to; made again only for
+    /// another model.
+    private var lists: [CodeSection: (key: String, view: NSView)] = [:]
     private let box = CommitBox()
 
     init() {
@@ -450,16 +516,19 @@ enum CodeSection: String, CaseIterable {
         case .history: key = history.map { "history-\(ObjectIdentifier($0).hashValue)" } ?? "history"
         case .files: key = files == nil ? "files" : "files-tree"
         }
-        if key != listKey {
-            listKey = key
-            list?.removeFromSuperview()
-            switch section {
-            case .changes: list = review.map { FileTreePanel(ReviewFilesSource($0)) }
-            case .history: list = history.map { CommitList(history: $0) }
-            case .files: list = files.map { FileTreePanel($0) }
+        if lists[section]?.key != key {
+            lists[section]?.view.removeFromSuperview()
+            let made: NSView? = switch section {
+            case .changes: review.map { FileTreePanel(ReviewFilesSource($0)) }
+            case .history: history.map { CommitList(history: $0) }
+            case .files: files.map { FileTreePanel($0) }
             }
-            if let list { addSubview(list) }
+            lists[section] = made.map { (key, $0) }
+            if let made { addSubview(made) }
         }
+        for (shown, list) in lists where shown != section { list.view.letGoOfKeyboard() }
+        if section != .changes || actions == nil { box.letGoOfKeyboard() }
+        for (shown, list) in lists { list.view.isHidden = shown != section }
         box.isHidden = section != .changes || actions == nil
         box.show(actions, count: review?.files.count ?? 0, ahead: ahead)
         needsLayout = true
@@ -469,12 +538,12 @@ enum CodeSection: String, CaseIterable {
         super.layout()
         // Level with the files' tabs beside it (`FilesColumn`), so going from section to section moves nothing.
         let side: CGFloat = 8, tall = Theme.Size.toolbarControl, top = ((TabRow.height - tall) / 2).rounded()
-        rule.frame = NSRect(x: 0, y: 0, width: Theme.Size.hairline, height: bounds.height)
+        rule.frame = NSRect(x: bounds.width - Theme.Size.hairline, y: 0, width: Theme.Size.hairline, height: bounds.height)
         sections.frame = NSRect(x: side, y: top, width: max(0, bounds.width - 2 * side), height: tall)
         let boxHeight: CGFloat = box.isHidden ? 0 : box.height
         box.frame = NSRect(x: 0, y: bounds.height - boxHeight, width: bounds.width, height: boxHeight)
         let listTop = sections.frame.maxY + 8
-        list?.frame = NSRect(x: 0, y: listTop, width: bounds.width, height: max(0, bounds.height - listTop - boxHeight))
+        for list in lists.values { list.view.frame = NSRect(x: 0, y: listTop, width: bounds.width, height: max(0, bounds.height - listTop - boxHeight)) }
     }
 }
 
@@ -642,7 +711,8 @@ enum CodeSection: String, CaseIterable {
             Observing(reading: { history.findRequest }) { [weak self] request in
                 guard request != asked else { return }
                 asked = request
-                self.map { _ = $0.window?.makeFirstResponder($0.search.field) }
+                // On the next turn: a hidden panel is shown for it first (`Root.reveal`), and a hidden field takes no keyboard.
+                DispatchQueue.main.async { self.map { _ = $0.window?.makeFirstResponder($0.search.field) } }
             },
         ]
     }
@@ -722,5 +792,36 @@ enum CodeSection: String, CaseIterable {
             detail.frame = NSRect(x: 4, y: 21, width: bounds.width - 8, height: 15)
         }
         override var isFlipped: Bool { true }
+    }
+}
+
+/// Shows or hides Code's panel: a list's symbol on a grey plate while the panel is shown, as the Pull Requests page's files button.
+@MainActor private final class PanelToggle: NSView {
+    static let side: CGFloat = 28
+    var on = true { didSet { plate.isHidden = !on; button.describe(on ? String(localized: "Hide Panel") : String(localized: "Show Panel"), identifier: "code-panel-toggle"); button.toolTip = on ? String(localized: "Hide Panel") : String(localized: "Show Panel") } }
+    private let plate = PaintedView(Theme.palette.surfaceHover.nsColor)
+    private let button: GlyphButton
+
+    init(press: @escaping () -> Void) {
+        button = GlyphButton("list.bullet", size: 13, weight: .regular, side: Self.side, label: String(localized: "Hide Panel"),
+                             identifier: "code-panel-toggle", press: press)
+        super.init(frame: .zero)
+        plate.radius = 6
+        button.contentTintColor = Theme.palette.textSecondary.nsColor
+        [plate, button].forEach(addSubview)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layout() {
+        super.layout()
+        plate.frame = bounds
+        button.frame = bounds
+    }
+}
+
+private extension NSView {
+    /// Gives up the keyboard if what has it is in here: a view kept but hidden would go on taking what is typed.
+    func letGoOfKeyboard() {
+        guard let window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: self) else { return }
+        window.makeFirstResponder(nil)
     }
 }

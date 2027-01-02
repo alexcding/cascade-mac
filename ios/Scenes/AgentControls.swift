@@ -25,6 +25,13 @@ final class AgentControls {
     var model: AgentCatalog.Model? { catalog.model(current?.model) }
     var name: String? { model?.name ?? current?.model }
     var effort: String? { model?.efforts.first { $0.id == current?.effort }?.name }
+    /// How full the conversation is, in words: "42% · 84K of 200K".
+    var context: String? {
+        guard let status = readout?.status else { return nil }
+        let count = { (value: Int) in value.formatted(.number.notation(.compactName)) }
+        let tokens = status.window.map { "\(count(status.tokens)) of \(count($0))" } ?? "\(count(status.tokens)) tokens"
+        return [status.percent.map { "\(Int($0.rounded()))%" }, tokens].compactMap { $0 }.joined(separator: " · ")
+    }
     /// Nothing is shown of an agent that said nothing yet, or on a Mac that does not tell.
     var known: Bool { current != nil }
     var canSwitch: Bool { readout?.busy == false && !switching && !catalog.models.isEmpty }
@@ -68,71 +75,55 @@ final class AgentControls {
     }
 }
 
-/// The agent's model and how full its conversation is, after the message box's +. Its menu changes the model and tells the rest.
+/// The agent's model, after the message box's +. Its menu changes the model and its effort; how full the conversation is and what
+/// is used of the plan are the chat title's (`AgentInfo`).
 struct AgentButton: View {
     let agent: AgentControls
     let choose: (AgentSelection) -> Void
 
-    private var status: AgentStatus? { agent.readout?.status }
-
     var body: some View {
+        // With no models to pick from, the model alone, never a menu with nothing in it.
+        if agent.catalog.models.isEmpty {
+            label.accessibilityElement(children: .ignore).accessibilityLabel("Model").accessibilityValue(title)
+        } else {
+            menu
+        }
+    }
+
+    private var menu: some View {
         Menu {
-            // Buttons that do nothing: text alone is drawn as one that is off.
-            Section("Context") { Button(context) {} }
-            if !allowances.isEmpty {
-                Section("Plan Usage") { ForEach(allowances, id: \.self) { Button($0) {} } }
-            }
-            if !agent.catalog.models.isEmpty {
-                Section(agent.canSwitch ? "Model" : "Model · change it when the agent is idle") {
-                    ForEach(agent.catalog.models) { model in
-                        Toggle(model.name, isOn: Binding { agent.model?.id == model.id } set: { _ in choose(agent.selection(of: model)) })
-                    }
-                    if let model = agent.model, !model.efforts.isEmpty {
-                        Menu {
-                            ForEach(model.efforts) { level in
-                                Toggle(level.name, isOn: Binding { agent.current?.effort == level.id } set: { _ in choose(.init(model: model.id, effort: level.id)) })
-                            }
-                        } label: {
-                            Text("Effort")
-                            if let effort = agent.effort { Text(effort) }
+            Section(agent.canSwitch ? "Model" : "Model · change it when the agent is idle") {
+                ForEach(agent.catalog.models) { model in
+                    Toggle(model.name, isOn: Binding { agent.model?.id == model.id } set: { _ in choose(agent.selection(of: model)) })
+                }
+                if let model = agent.model, !model.efforts.isEmpty {
+                    Menu {
+                        ForEach(model.efforts) { level in
+                            Toggle(level.name, isOn: Binding { agent.current?.effort == level.id } set: { _ in choose(.init(model: model.id, effort: level.id)) })
                         }
+                    } label: {
+                        Text("Effort")
+                        if let effort = agent.effort { Text(effort) }
                     }
-                }.disabled(!agent.canSwitch)
-            }
+                }
+            }.disabled(!agent.canSwitch)
         } label: {
-            HStack(spacing: 6) {
-                Text("\(Text(agent.name ?? "").foregroundStyle(.primary)) \(agent.effort ?? "")").font(.footnote.weight(.medium)).lineLimit(1).frame(maxWidth: 170)
-                if let percent = status?.percent { ContextRing(percent: percent).frame(width: 16, height: 16) }
-            }
-            .foregroundStyle(.secondary).padding(.horizontal, 8).frame(minWidth: 34, minHeight: 38).contentShape(.rect)
+            label
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Model and usage").accessibilityValue([title, context].joined(separator: ", "))
+        .accessibilityLabel("Model").accessibilityValue(title)
+    }
+
+    private var label: some View {
+        Text("\(Text(agent.name ?? "").foregroundStyle(.primary)) \(agent.effort ?? "")").font(.footnote.weight(.medium)).lineLimit(1).frame(maxWidth: 170)
+            .foregroundStyle(.secondary).padding(.horizontal, 8).frame(minWidth: 34, minHeight: 38).contentShape(.rect)
     }
 
     private var title: String { [agent.name, agent.effort].compactMap { $0 }.joined(separator: " ") }
-
-    private var context: String {
-        guard let status else { return "" }
-        let count = { (value: Int) in value.formatted(.number.notation(.compactName)) }
-        let tokens = status.window.map { "\(count(status.tokens)) of \(count($0))" } ?? "\(count(status.tokens)) tokens"
-        return [status.percent.map { "\(Int($0.rounded()))%" }, tokens].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var allowances: [String] {
-        guard let limits = agent.readout?.limits else { return [] }
-        let named = [("Session", limits.session), ("Week", limits.weekly)] + (limits.scoped ?? []).map { ($0.label ?? "Other", $0) }
-        return named.compactMap { name, used in
-            used.map { used in
-                let again = used.resetsAt.flatMap { Date(mac: $0) }.map { ", resets \($0.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))" }
-                return "\(name): \(Int(used.usedPct))% used\(again ?? "")"
-            }
-        }
-    }
 }
 
-/// As the Mac's message box has it.
-private struct ContextRing: View {
+/// How full the conversation is, as the Mac's message box has it.
+struct ContextRing: View {
     let percent: Double
 
     var body: some View {
@@ -143,5 +134,36 @@ private struct ContextRing: View {
                 .stroke(share >= 0.9 ? Color.orange : Color.primary.opacity(0.7), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
+    }
+}
+
+/// Opened from the chat's title: what the session's agent runs on, how full its conversation is and what is used of its plan.
+struct AgentInfo: View {
+    let agent: AgentControls
+
+    var body: some View {
+        let lines = agent.readout?.limits.map { UsageSection.allowances($0) } ?? []
+        VStack(alignment: .leading, spacing: 12) {
+            if let name = agent.name {
+                LabeledContent("Model", value: [name, agent.effort].compactMap { $0 }.joined(separator: " "))
+            }
+            if let context = agent.context {
+                LabeledContent("Context") {
+                    HStack(spacing: 6) {
+                        Text(context).monospacedDigit()
+                        if let percent = agent.readout?.status?.percent { ContextRing(percent: percent).frame(width: 14, height: 14) }
+                    }
+                }
+            }
+            if !lines.isEmpty {
+                Divider()
+                Text("Plan Usage").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(lines) { UsageRow(line: $0) }
+            }
+            if agent.name == nil, agent.context == nil, lines.isEmpty {
+                Text("The agent hasn’t said what it runs on yet.").foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline).padding(20).frame(minWidth: 280, alignment: .leading)
     }
 }

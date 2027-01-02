@@ -341,6 +341,54 @@ fn the_patch_scrolls_in_a_short_window() {
 }
 
 #[test]
+fn the_working_changes_and_a_commit_are_each_shown_where_they_were_left() {
+    let mut p = Page::new(vec![]);
+    p.resize(1340., 320.);
+    p.draw();
+    for _ in 0..4 {
+        p.rt.wheel_xy(800., 200., 0., -40.);
+        p.draw();
+    }
+    let read = |p: &Page| p.rt.scroll_offset_f64("patch").unwrap().1 as f32;
+    let pushed = read(&p);
+    assert!(pushed > 0.);
+    // As the app's host does, the place is told with each change.
+    let show = |p: &mut Page, head: &str, local: bool| {
+        let y = read(p);
+        p.change(|page| {
+            page.scrolled(y);
+            page.refresh()
+        });
+        let mut answer = with(changes(vec![]), "/pull/headRefOid", json!(head));
+        answer["local"] = json!(local);
+        p.answer("pullRequests.changes", answer);
+    };
+    // A pull request pushed to is read on where it was.
+    show(&mut p, "oid4", false);
+    assert_eq!(read(&p), pushed);
+    // The Code view's (a page of its own, never a pull request's): a commit, then the working changes.
+    show(&mut p, "oid3", true);
+    for _ in 0..4 {
+        p.rt.wheel_xy(800., 200., 0., -40.);
+        p.draw();
+    }
+    let left = read(&p);
+    assert!(left > 0.);
+    show(&mut p, "WORKTREE-1", true);
+    assert_eq!(read(&p), 0.);
+    // The working changes change: they stay where they are read.
+    p.rt.wheel_xy(800., 200., 0., -20.);
+    p.draw();
+    let worktree = read(&p);
+    show(&mut p, "WORKTREE-2", true);
+    assert_eq!(read(&p), worktree);
+    show(&mut p, "oid3", true);
+    assert_eq!(read(&p), left);
+    show(&mut p, "WORKTREE-3", true);
+    assert_eq!(read(&p), worktree);
+}
+
+#[test]
 fn a_file_folds_and_all_of_them() {
     let mut p = Page::new(vec![]);
     p.click("fold/src/a.swift");

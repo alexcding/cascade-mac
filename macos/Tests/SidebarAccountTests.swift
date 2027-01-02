@@ -26,7 +26,9 @@ import Testing
             let menu = SidebarAccountMenu(shell: ShellStore(), settings: {}, sidebarWidth: width)
             let size = menu.fittingSize
             #expect(size.width == width - 20)
-            #expect((122...124).contains(size.height))
+            // Each agent's line, the rule, then the actions, all of a row's height.
+            let lines = CGFloat(menu.usage.count + SidebarAccountMenu.Action.allCases.count)
+            #expect(abs(size.height - (12 + 34 * lines + (menu.usage.isEmpty ? 0 : 9))) <= 1, "\(size.height)")
         }
     }
 
@@ -77,12 +79,10 @@ import Testing
         var openedSettings = false
         let menu = SidebarAccountMenu(shell: shell, settings: { openedSettings = true })
         #expect(SidebarAccountMenu.Action.allCases == [.settings, .mobile])
-        let view = SidebarUsageRow(shell: shell)
-        #expect(view.fittingSize.height == 36)
-        #expect(view.rings.map(\.agent.cli) == AgentDrivers.choices.map(\.key))
-        for ring in view.rings {
-            #expect(ring.ringPercentage == 68)
-            #expect(ring.details.contains("68") && ring.details.contains("27"))
+        #expect(menu.usage.map(\.agent.cli) == AgentDrivers.choices.map(\.key))
+        for line in menu.usage {
+            #expect(line.used == 73, "the week, nearer its end than the session")
+            #expect(line.details.contains("68") && line.details.contains("27"))
         }
         menu.choose(.settings)
         #expect(openedSettings)

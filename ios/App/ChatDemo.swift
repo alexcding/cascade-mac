@@ -131,6 +131,12 @@ enum ChatDemo {
                 return .init(draft: draft, caret: draft.count)
             }
         }
+        func usage(on mac: PairedMac) -> MacUsage {
+            MacUsage(agents: ["claude": .init(limits: .init(session: .init(usedPct: 38, resetsAt: nil, label: nil),
+                                                             weekly: .init(usedPct: 12, resetsAt: nil, label: nil), scoped: nil)),
+                              "codex": .init(limits: .init(session: nil, weekly: .init(usedPct: 54, resetsAt: nil, label: nil), scoped: nil))],
+                     refreshing: false)
+        }
         func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
             let levels = [("low", "Low"), ("medium", "Medium"), ("high", "High")].map { AgentCatalog.Effort(id: $0.0, name: $0.1) }
             return SessionAgentReadout(status: AgentStatus(model: "opus", effort: "high", tokens: 84_000, window: 200_000, percent: 42), busy: task == "demo",

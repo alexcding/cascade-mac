@@ -573,15 +573,35 @@ private struct Late<Content: View>: View {
     }
 }
 
-/// The task's title, on glass of its own: the bar draws none under what is in its middle.
+/// The task's name over its chat, on glass of its own (the bar draws none under what is in its middle), with how full its agent's
+/// conversation is after it. With an agent it is a button, and tapped it tells what the agent runs on, its context and what is used of
+/// its plan (`AgentInfo`); without one (a chat, a stopped task) it is only the name, never a disabled button's dimmed one.
 private struct SessionTitle: View {
     let title: String
+    let agent: AgentControls?
+    @State private var showing = false
 
     var body: some View {
-        Text(title).font(.subheadline).lineLimit(1).truncationMode(.tail)
-            .padding(.horizontal, 16).frame(height: 44)
-            .glassEffect(.regular, in: .capsule)
-            .accessibilityAddTraits(.isHeader)
+        if let agent {
+            Button { showing = true } label: { label(agent) }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHint("Shows the agent’s model, context and usage")
+                .popover(isPresented: $showing) { AgentInfo(agent: agent).presentationCompactAdaptation(.popover) }
+        } else {
+            label(nil)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private func label(_ agent: AgentControls?) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.subheadline).lineLimit(1).truncationMode(.tail)
+            if let percent = agent?.readout?.status?.percent { ContextRing(percent: percent).frame(width: 14, height: 14) }
+        }
+        .padding(.horizontal, 16).frame(height: 44).contentShape(.capsule)
     }
 }
 
@@ -607,7 +627,7 @@ private struct SessionDetail: View {
         .toolbar {
             if let session = workspace.selected {
                 ToolbarItem(placement: .principal) {
-                    SessionTitle(title: session.label)
+                    SessionTitle(title: session.label, agent: workspace.composer?.agent)
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) { actions }

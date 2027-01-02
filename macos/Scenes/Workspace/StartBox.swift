@@ -46,6 +46,7 @@ final class StartBox: NSView {
         coordinator.textView = text
         coordinator.chat = model
         coordinator.targeted = { [weak sheet] in sheet?.ringed = $0 }
+        coordinator.reported = { [weak self] in self?.showMenu() }
         plus.press = { [weak self] in
             guard let self else { return }
             pickFiles(over: self) { urls in
@@ -57,8 +58,7 @@ final class StartBox: NSView {
         observing = [
             Observing(changed: { model.dictation.active && (!model.canEdit || DictationButton.microphoneInUse) }) { if $0 { model.dictation.drop() } },
             Observing { [weak self] in self?.show() },
-            Observing { [weak self] in self?.suggestions.show(model.completion.menu) },
-            Observing { [weak self] in self?.field.textView.hint = model.completion.hint },
+            Observing { [weak self] in self?.showMenu() },
             Observing(reading: { model.focusRequest }) { [weak self] _ in self?.takeKeyboard() },
         ]
     }
@@ -69,6 +69,11 @@ final class StartBox: NSView {
         super.viewDidMoveToWindow()
         // Dictation ends with the box it writes in. What was said stays written.
         if window == nil { model.dictation.drop() } else { takeKeyboard() }
+    }
+
+    private func showMenu() {
+        suggestions.show(model.completion.menu)
+        field.textView.hint = model.completion.hint
     }
 
     private func show() {

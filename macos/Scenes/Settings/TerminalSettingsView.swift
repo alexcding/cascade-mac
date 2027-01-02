@@ -11,7 +11,7 @@ import AppKit
          ThemeSettings.section("terminal", names: { _ in TerminalStyle.themeNames }, chosen: { $0 ? shell.terminalDarkTheme : shell.terminalLightTheme }) { [weak shell] dark, name in
              if dark { shell?.setTerminalTheme(dark: name) } else { shell?.setTerminalTheme(light: name) }
          },
-         rendering(shell), TerminalKeybindsSection(shell: shell), .problem({ shell.settingsError })]
+         rendering(shell), .problem({ shell.settingsError })]
     }
 
     private static func rendering(_ shell: ShellStore) -> FormSection {
@@ -65,8 +65,8 @@ final class TerminalKeybindsSection: FormSection {
         add = PressButton(String(localized: "Add Keybind"), press: {}).named("settings-terminal-keybind-add")
         reset = PressButton(String(localized: "Reset to Defaults")) { [weak shell] in _ = shell?.setTerminalKeybinds(TerminalStyle.defaultKeybinds) }
         foot = NSStackView.bar([add], [reset])
-        super.init(String(localized: "Keybindings"),
-                   footer: NSTextField.row(String(localized: "Enter modifiers and a key followed by “=text:” and the text to send. Use `\\x1b` for Escape. The defaults make Shift+Return insert a newline and Shift+Delete clear the line. Press Return to save a row.").replacingOccurrences(of: "`", with: ""),
+        super.init(String(localized: "Terminal and Chat Keys"),
+                   footer: NSTextField.row(String(localized: "Enter modifiers and a key followed by “=text:” and the text to send. Use `\\x1b` for Escape. The defaults make Shift+Return insert a newline and Shift+Delete clear the line. In a chat’s message box each does what it would at a shell’s prompt. Press Return to save a row.").replacingOccurrences(of: "`", with: ""),
                                            font: .preferredFont(forTextStyle: .subheadline), color: .secondaryLabelColor))
         add.press = { [unowned self] in
             lines.append(line(""))

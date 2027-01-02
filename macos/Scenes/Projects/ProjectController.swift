@@ -177,13 +177,22 @@ final class ProjectEditorView: NSView {
         failure.words.isSelectable = true
         failure.words.lineBreakMode = .byWordWrapping
         failure.words.maximumNumberOfLines = 3
-        let delete = PressButton(String(localized: "Delete Project…")) { model.requestDeletion() }
+        // Deleting is the form's last card, a row of its own as Settings has it, away from what saves.
+        let delete = PressButton(String(localized: "Delete…")) { model.requestDeletion() }
         delete.hasDestructiveAction = true
+        delete.attributedTitle = NSAttributedString(string: delete.title, attributes: [
+            .foregroundColor: Theme.palette.danger.nsColor, .font: delete.font ?? .systemFont(ofSize: NSFont.systemFontSize)])
+        delete.setAccessibilityLabel(String(localized: "Delete Project…"))
+        if model.id != nil {
+            form.add(FormSection(rows: [FormRow(String(localized: "Delete Project"),
+                                                about: String(localized: "Removes the project from Cascade, with its sessions and their worktrees. Its folder stays."),
+                                                [delete])]))
+        }
         let revert = PressButton(String(localized: "Revert")) { model.revert() }, spinner = NSProgressIndicator.small()
         let save = PressButton(model.id == nil ? String(localized: "Create Project") : String(localized: "Save Project")) { Task { await model.save() } }
-        save.bezelColor = .controlAccentColor
-        // Under the form, level with its sections' edges.
-        let foot = NSStackView.bar(model.id == nil ? [] : [delete], model.id == nil ? [spinner, save] : [saved, revert, spinner, save]), under = ColumnStack(spacing: 12)
+        // Under the form, level with its sections' edges: what saves, there only while there is something to save.
+        let foot = NSStackView.bar([], model.id == nil ? [spinner, save] : [saved, revert, spinner, save]), under = ColumnStack(spacing: 12)
+        foot.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
         under.add(failure)
         under.add(foot)
         form.translatesAutoresizingMaskIntoConstraints = false
@@ -223,9 +232,14 @@ final class ProjectEditorView: NSView {
             failure.isHidden = model.error == nil
             delete.isEnabled = model.canDelete
             saved.isHidden = !model.saved || model.dirty
+            let changed = model.id == nil || model.dirty || busy
+            revert.isHidden = model.id == nil || !changed
             revert.isEnabled = model.dirty && !busy
             spinner.turn(busy)
+            save.isHidden = !changed
             save.isEnabled = model.canSave
+            // Blue only when it can be pressed: a disabled blue button's words are lost in it.
+            save.bezelColor = save.isEnabled ? .controlAccentColor : nil
         }
     }
 }

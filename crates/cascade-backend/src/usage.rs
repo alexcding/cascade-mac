@@ -12,6 +12,13 @@ use std::{
 pub struct Usage {
     state: Mutex<Cache>,
 }
+impl Usage {
+    /// Whether its CLIs are being read now: what `get` gave may be about to change.
+    pub fn refreshing(&self) -> bool {
+        self.state.lock().unwrap().busy
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     value: Option<Value>,

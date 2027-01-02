@@ -7,9 +7,10 @@ final class SessionQuickMenu: NSView {
     static let width: CGFloat = 40
     /// Its Run and Stop, which only a person or their spoken phrase may press (`AppControl.runsBuild`).
     static let buildIdentifiers: Set<String> = ["session-quick-run", "session-quick-stop"]
-    /// Right under the toolbar's Chat button, its middle under the icon's, and `below` under the button, as far as it stood from the
-    /// edge (`place`). Where the button cannot be found, `trailing` from the edge and `top` from the page's top, as the button ends `under` over
-    /// the page with the pane open (measured, macOS 27.3). Clear of the conversation, and of its scroll bar's thumb.
+    /// Under the toolbar's pane toggle (`sidebar.right`), its middle under the icon's as far as it stays `trailing` from the chat's edge, clear
+    /// of the scroll bar's thumb (`place`); with the pane open, the toggle standing over the pane, at that edge. Always `top` from the page's top,
+    /// `below` under where the toolbar's buttons end, `under` over the page (measured, macOS 27.3); where the toggle cannot be found, at the edge.
+    /// Clear of the conversation.
     static let trailing: CGFloat = 13, below: CGFloat = 13, under: CGFloat = 8, top = below - under, gap: CGFloat = 8
     private static let inset: CGFloat = 4, ruled: CGFloat = 9
 
@@ -19,27 +20,29 @@ final class SessionQuickMenu: NSView {
         (chat - ComposerMetrics.width) / 2 >= right + gap
     }
 
-    /// Its frame over a chat page `page` of this size, in that page's coordinates: under the toolbar's Chat button where the window shows it.
+    /// Its frame over a chat page `page` of this size, in that page's coordinates: under the toolbar's pane toggle where the window shows it.
     static func place(_ size: NSSize, in page: NSView) -> NSRect { place(size, in: page, at: anchor(in: page)) }
 
-    /// Where the Chat button is over a page, kept as its middle's distance from the page's right edge and its foot: the button
+    /// Where the pane toggle is over a page, kept as its middle's distance from the page's right edge and its foot: the button
     /// stands that far from the column's trailing edge whatever the window's width, so a page being resized places the strip
     /// from what was measured, in the same pass. Measured then, it would be a frame late, as the toolbar lays out after the page.
     struct Anchor: Equatable { var fromRight: CGFloat, foot: CGFloat }
     static func anchor(in page: NSView) -> Anchor? {
         guard page.isFlipped, let window = page.window,
-              let item = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "agent-mode" })?.view, item.window === window,
-              let button = switchIn(item)?.frameInWindow(of: AgentView.chat.id) else { return nil }
-        let under = page.convert(button, from: nil)
+              let item = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "pane-controls" })?.view, item.window === window,
+              let toggle = toggleIn(item), !toggle.isHiddenOrHasHiddenAncestor else { return nil }
+        let under = page.convert(toggle.convert(toggle.bounds, to: nil), from: nil)
         return Anchor(fromRight: page.bounds.width - under.midX, foot: under.maxY)
     }
     static func place(_ size: NSSize, in page: NSView, at anchor: Anchor?) -> NSRect {
         guard let anchor else { return NSRect(x: page.bounds.width - trailing - size.width, y: top, width: size.width, height: size.height) }
-        let x = min((page.bounds.width - anchor.fromRight - size.width / 2).rounded(), page.bounds.width - size.width)
-        return NSRect(x: x, y: anchor.foot + below, width: size.width, height: size.height)
+        let x = min((page.bounds.width - anchor.fromRight - size.width / 2).rounded(), page.bounds.width - trailing - size.width)
+        // The toggle's own frame is its glass's, taller than the symbol's: the strip keeps the toolbar's line whichever button is over it.
+        return NSRect(x: x, y: top, width: size.width, height: size.height)
     }
-    private static func switchIn(_ view: NSView) -> IconSwitch? {
-        view as? IconSwitch ?? view.subviews.lazy.compactMap(switchIn).first
+    static let toggleIdentifier = "pane-visibility"
+    private static func toggleIn(_ view: NSView) -> NSView? {
+        view.accessibilityIdentifier() == toggleIdentifier ? view : view.subviews.lazy.compactMap(toggleIn).first
     }
 
     private(set) var model: SessionWorkspaceViewModel

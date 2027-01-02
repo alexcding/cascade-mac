@@ -127,9 +127,17 @@ enum ChatPageComposerField {
 
         // MARK: ComposerTextHandling
 
-        /// Return with ⌘ or ⌃, which sends as Return does, and the second of two slashes.
+        /// A terminal keybind (`ComposerKeybinds`), Return with ⌘ or ⌃, which sends as Return does, and the second of two slashes.
         func handles(_ event: NSEvent) -> Bool {
             guard let textView, !textView.hasMarkedText() else { return false }
+            // One the box cannot do is left to the box, as if there were none.
+            if event.type == .keyDown, textView.isEditable, let bytes = ComposerKeybinds.binding(for: event),
+               ComposerKeybinds.type(bytes, in: textView, send: { [self] in
+                   report()
+                   if composer.menu != nil || !composer.dictation.takesSend() { composer.press("Enter") }
+               }) {
+                return true
+            }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if [36, 76].contains(event.keyCode), !modifiers.isDisjoint(with: [.command, .control]) {
                 report()

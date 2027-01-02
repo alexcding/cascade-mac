@@ -65,7 +65,14 @@ fn changes(id: u32, f: impl FnOnce(&mut DiffPage)) {
 fn review(id: u32, f: impl FnOnce(&mut Review)) {
     view(id, |v| {
         if let Shown::Review(s) = v {
-            s.edit(f)
+            // Where the diff is read, so that what comes in its place keeps it for when it is back.
+            let y = s.runtime().and_then(|rt| rt.scroll_offset_f64("patch")).map(|o| o.1 as f32);
+            s.edit(|r| {
+                if let Some(y) = y {
+                    r.scrolled(y)
+                }
+                f(r)
+            })
         }
     })
 }

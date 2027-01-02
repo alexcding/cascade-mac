@@ -107,7 +107,7 @@ final class TranscriptChatOverlay: PaintedView {
         if let quick { addSubview(quick) }
         needsLayout = true
     }
-    /// Where the toolbar's Chat button was last seen over this page (`SessionQuickMenu.Anchor`), with the page against the
+    /// Where the toolbar's pane toggle was last seen over this page (`SessionQuickMenu.Anchor`), with the page against the
     /// window's trailing edge (the pane hidden) and with the pane beside it: the button stands at another distance from the edge in each.
     private var anchors: [Bool: SessionQuickMenu.Anchor] = [:]
 

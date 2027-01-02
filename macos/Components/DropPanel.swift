@@ -5,7 +5,8 @@ import AppKit
 /// window closing takes it down; a click on the view it hangs under is left to that view, so a button that opens it closes it too.
 /// What it holds sizes itself by its constraints, and the panel follows.
 @MainActor final class DropPanel {
-    enum Style { case standard, glass }
+    /// `card`: the picker's face with rounder corners, for a menu that stands on the page as a card does.
+    enum Style { case standard, glass, card }
     /// It is down, whoever closed it.
     var closed: () -> Void = {}
     var isOpen: Bool { panel != nil }
@@ -132,6 +133,7 @@ import AppKit
             let face: NSView
             switch style {
             case .standard: face = PanelFace(radius: 10)
+            case .card: face = PanelFace(radius: 16)
             case .glass:
                 let glass = NSGlassEffectView()
                 glass.cornerRadius = 13

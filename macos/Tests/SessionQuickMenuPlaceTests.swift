@@ -4,9 +4,9 @@ import XCTest
 
 /// XCTest, run apart from the others: it hands the app's events out while it waits.
 @MainActor final class SessionQuickMenuPlaceTests: XCTestCase {
-    /// The chat's quick menu hangs right under the toolbar's Chat button, its middle under the icon's, as far below the button as it stood
-    /// from the edge, whether the pane beside the chat is open or not (shut, its toggle takes the corner and the button moves in).
-    func testTheStripHangsUnderTheChatButton() async throws {
+    /// The chat's quick menu hangs right under the toolbar's pane toggle, its middle under the icon's, with the pane shut; with it open the
+    /// toggle stands over the pane, and the strip at the chat's trailing edge, as far below the toolbar's buttons.
+    func testTheStripHangsUnderThePaneToggle() async throws {
         for paneOpen in [true, false] {
             let controller = MainToolbarController {
                 WindowToolbar(leading: [.title("Session")], trailing: [.agentMode(showsChat: true, of: 1) { _ in }],
@@ -31,15 +31,19 @@ import XCTest
             // As the screen's column places a page: under the toolbar.
             page.frame = chat.view.safeAreaRect
 
-            let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "agent-mode" }?.view)
-            let bar = try XCTUnwrap(Self.find(IconSwitch.self, in: item))
-            let button = page.convert(try XCTUnwrap(bar.frameInWindow(of: AgentView.chat.id)), from: nil)
-            let terminal = page.convert(try XCTUnwrap(bar.frameInWindow(of: AgentView.terminal.id)), from: nil)
-            XCTAssertEqual(terminal.maxX, button.minX, accuracy: 0.5, "the two segments side by side")
+            let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "pane-controls" }?.view)
+            let toggle = try XCTUnwrap(Self.find(identifier: SessionQuickMenu.toggleIdentifier, in: item))
+            let button = page.convert(toggle.convert(toggle.bounds, to: nil), from: nil)
             let strip = SessionQuickMenu.place(NSSize(width: SessionQuickMenu.width, height: 100), in: page)
-            XCTAssertEqual(strip.midX, button.midX, accuracy: 0.5, "open \(paneOpen): \(strip) under \(button)")
-            XCTAssertEqual(strip.minY - button.maxY, SessionQuickMenu.below, accuracy: 0.5, "open \(paneOpen): \(strip) under \(button)")
-            if paneOpen { XCTAssertEqual(button.maxY, -SessionQuickMenu.under, accuracy: 0.5, "the fallback's measure") }
+            let edge = page.bounds.width - SessionQuickMenu.trailing
+            if paneOpen {
+                XCTAssertGreaterThan(button.minX, page.bounds.maxX, "the toggle stands over the pane")
+                XCTAssertEqual(strip.maxX, edge, accuracy: 0.5, "\(strip) at the chat's edge")
+            } else {
+                XCTAssertEqual(strip.midX, min(button.midX, edge - strip.width / 2), accuracy: 0.5, "\(strip) under \(button)")
+                XCTAssertLessThan(abs(strip.midX - button.midX), 8, "\(strip) under \(button)")
+            }
+            XCTAssertEqual(strip.minY, SessionQuickMenu.top, accuracy: 0.5, "open \(paneOpen): on the toolbar's line")
         }
     }
 
@@ -49,8 +53,8 @@ import XCTest
         controller.view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 300))
         return controller
     }
-    private static func find<Found: NSView>(_ type: Found.Type, in view: NSView) -> Found? {
-        view as? Found ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+    private static func find(identifier: String, in view: NSView) -> NSView? {
+        view.accessibilityIdentifier() == identifier ? view : view.subviews.lazy.compactMap { find(identifier: identifier, in: $0) }.first
     }
     private func wait(_ milliseconds: Int) async throws {
         for _ in 0..<max(1, milliseconds / 10) {

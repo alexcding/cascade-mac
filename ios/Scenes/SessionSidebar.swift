@@ -43,6 +43,8 @@ struct StatusDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     private typealias Style = SidebarStatusStyle
+    /// The working ring, larger than the Mac's: it stands beside the phone's larger text. The dots keep the Mac's size.
+    private static let ring: CGFloat = 16, line: CGFloat = 2, slot: CGFloat = 18
 
     private func tint(_ agent: SessionAgent?) -> Color {
         switch agent {
@@ -56,16 +58,16 @@ struct StatusDot: View {
         Group {
             switch indicator {
             case .working(let agent):
-                Circle().strokeBorder(lineWidth: Style.line).opacity(Style.trackOpacity)
+                Circle().strokeBorder(lineWidth: Self.line).opacity(Style.trackOpacity)
                     .overlay {
                         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in
                             let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Style.revolution)
-                            Circle().inset(by: Style.line / 2).trim(from: 0, to: 0.25)
-                                .stroke(style: StrokeStyle(lineWidth: Style.line, lineCap: .round))
+                            Circle().inset(by: Self.line / 2).trim(from: 0, to: 0.25)
+                                .stroke(style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
                                 .rotationEffect(.degrees(reduceMotion ? -90 : 360 * phase / Style.revolution - 90))
                         }
                     }
-                    .frame(width: Style.ring, height: Style.ring)
+                    .frame(width: Self.ring, height: Self.ring)
                     .foregroundStyle(tint(agent))
                     .accessibilityLabel("Working")
             case .needsInput:
@@ -76,13 +78,15 @@ struct StatusDot: View {
                     .frame(width: Style.dot, height: Style.dot).accessibilityLabel("Done")
             }
         }
-        .frame(width: Style.slot, height: Style.slot)
+        .frame(width: Self.slot, height: Self.slot)
     }
 }
 
 /// Where the sidebar's text begins, and what a pressed or chosen row's plate reaches past it.
 private enum SidebarMetrics {
     static let edge: CGFloat = 28, plate: CGFloat = 12, row: CGFloat = 50
+    /// A session's name as the Mac sidebar's vibrant material softens it (`CocoaSidebar` `blendsTitle`).
+    static func titleOpacity(_ scheme: ColorScheme) -> Double { scheme == .dark ? 0.92 : 0.75 }
 }
 
 /// A row with no plate until it is pressed or is the one shown.
@@ -210,10 +214,10 @@ private struct HostSection: View {
         HStack(spacing: 0) {
             Button { host.folded.toggle() } label: {
                 HStack(spacing: 8) {
-                    // A paired Mac is the cloud it is reached through, in outline, and its name is quiet, as the Mac sidebar's headings are.
-                    Image(systemName: "cloud").frame(width: 26).foregroundStyle(.secondary)
+                    // A paired Mac is the cloud it is reached through, in outline. Its name is not faded: only a session's is (`SessionRow`).
+                    Image(systemName: "cloud").frame(width: 26)
                     VStack(alignment: .leading) {
-                        Text(model.mac.name).lineLimit(1).foregroundStyle(.secondary)
+                        Text(model.mac.name).lineLimit(1)
                         if directory.connected.contains(where: { $0 !== host && $0.model.mac.name == model.mac.name }) {
                             Text(model.mac.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -301,8 +305,10 @@ private struct SessionRow: View {
         let preview = previews ? state?.preview : nil
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                if session.chatID != nil { Image(systemName: "bubble.left").font(.caption) }
-                Text(session.label).font(.body).lineLimit(1)
+                Group {
+                    if session.chatID != nil { Image(systemName: "bubble.left").font(.caption) }
+                    Text(session.label).font(.body).lineLimit(1)
+                }.opacity(SidebarMetrics.titleOpacity(scheme))
                 Spacer(minLength: 0)
                 if preview == nil, let indicator { StatusDot(indicator: indicator) } else if let state, state.active != nil {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in

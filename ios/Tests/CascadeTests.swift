@@ -200,6 +200,7 @@ actor Remote: RemoteServing {
     var switched: [SessionCommand.Arguments] = []
     var interrupted = [String]()
     func runs(_ status: AgentStatus) { running = status }
+    func usage(on mac: PairedMac) -> MacUsage { MacUsage(agents: [:], refreshing: false) }
     func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
         let levels = ["medium", "high"].map { AgentCatalog.Effort(id: $0, name: $0.capitalized) }
         return SessionAgentReadout(status: running, busy: false, limits: nil, models: models ? [

@@ -15,6 +15,8 @@ class TerminalChatPage: ComposerPage {
 
     private let surface = ChatSurfaceHost()
     private let fade = FootFade()
+    /// The page's colour behind the box's lower corners, where the blur fades out and the text would show past the curve.
+    private let corners = PaintedView(.windowBackgroundColor)
     private let column = ClearStack()
     private let toEnd = ToEndButton()
     private let failure = ChatFailure()
@@ -38,6 +40,7 @@ class TerminalChatPage: ComposerPage {
         super.init(suggestions: box.suggestions)
         surface.fill(self)
         addSubview(fade)
+        addSubview(corners)
         column.orientation = .vertical
         column.spacing = 8
         column.detachesHiddenViews = true
@@ -105,7 +108,12 @@ class TerminalChatPage: ComposerPage {
 
     override func layout() {
         super.layout()
-        fade.frame = NSRect(x: 0, y: bounds.height - ComposerMetrics.foot, width: max(0, bounds.width - Self.scrollBar), height: ComposerMetrics.foot)
+        let fadeHeight = ComposerMetrics.foot + FootFade.reach
+        fade.frame = NSRect(x: 0, y: bounds.height - fadeHeight, width: max(0, bounds.width - Self.scrollBar), height: fadeHeight)
+        // The box, or the panel in its place, stands on the column's foot, as wide as it.
+        let column = column.frame, band = ComposerMetrics.radius
+        corners.frame = NSRect(x: column.minX, y: isFlipped ? column.maxY - band : column.minY, width: column.width, height: band)
+        corners.isHidden = fade.isHidden || place.subviews.allSatisfy(\.isHidden)
     }
 
     /// What stands over the conversation's foot, told once it is laid out: one gone back to stays as it was left until then, or it
@@ -113,6 +121,8 @@ class TerminalChatPage: ComposerPage {
     override func settled() {
         let foot = panel.map { $0.frame.height + ComposerMetrics.foot } ?? (readOnly ? 0 : box.frame.height + ComposerMetrics.foot)
         fade.isHidden = foot == 0
+        // Not by laying out again: that tells `settled` once more, for ever.
+        corners.isHidden = fade.isHidden || place.subviews.allSatisfy(\.isHidden)
         chat.transcript.setFoot(foot)
     }
 
@@ -146,12 +156,48 @@ class TerminalChatPage: ComposerPage {
     private final class ClearView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { let hit = super.hitTest(point); return hit === self ? nil : hit }
     }
-    /// The conversation is gone at the foot of the margin under the box, and the box covers what
-    /// is behind it (`RaisedSheet`). It ends where the scroll bar starts, which goes to the foot of the page.
+    /// The conversation is blurred and gone at the foot of the margin under the box, and the box covers what
+    /// is behind it (`RaisedSheet`). The blur reaches up behind the box's rounded corners, where the text would show past
+    /// them, and fades out there. It ends where the scroll bar starts, which goes to the foot of the page.
     private final class FootFade: NSView {
+        /// How far over the margin it reaches: the box's corners.
+        static let reach = ComposerMetrics.radius
+        private let blur = NSVisualEffectView()
+        private let wash = Wash()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            blur.blendingMode = .withinWindow
+            // Of the materials a window's own content can show, the header's is the one that blurs what is behind it; the
+            // window background's is a flat fill.
+            blur.material = .headerView
+            blur.state = .active
+            blur.autoresizingMask = [.width, .height]
+            wash.autoresizingMask = [.width, .height]
+            addSubview(blur)
+            addSubview(wash)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func draw(_ dirtyRect: NSRect) {
-            NSGradient(starting: .windowBackgroundColor, ending: NSColor.windowBackgroundColor.faded(0))?.draw(in: bounds, angle: 90)
+        override func layout() {
+            super.layout()
+            blur.frame = bounds
+            wash.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - Self.reach))
+            // Whole under the box, fading out over its corners.
+            let size = bounds.size, whole = size.height > 0 ? (size.height - Self.reach) / size.height : 1
+            blur.maskImage = NSImage(size: size, flipped: false) { rect in
+                NSGradient(colors: [.black, .black, .clear], atLocations: [0, whole, 1], colorSpace: .sRGB)?.draw(in: rect, angle: 90)
+                return true
+            }
+        }
+
+        /// The window's colour at the page's foot, clear at the box's.
+        private final class Wash: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+            override func draw(_ dirtyRect: NSRect) {
+                NSGradient(starting: .windowBackgroundColor, ending: NSColor.windowBackgroundColor.faded(0))?.draw(in: bounds, angle: 90)
+            }
         }
     }
 }
